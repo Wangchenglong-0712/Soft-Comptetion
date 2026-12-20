@@ -1,16 +1,20 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { api } from '../api'
 import { connectWS, onWSMessage, onWSStatus } from '../ws'
 import StatusBadge from '../components/StatusBadge.vue'
 import DecisionCardItem from '../components/DecisionCardItem.vue'
 
-const tab = ref('watch') // watch=蹲守列表 new=新建委托
 const wsOk = ref(false)
 const orders = ref([])
 const cards = ref([])
+const toast = ref('')
+const bookingLink = ref('')
+let offMsg = null
+let offStatus = null
 
-// 新建表单
+// 新建委托弹层
+const sheetOpen = ref(false)
 const draftText = ref('')
 const parsedSpec = ref(null)
 const parsing = ref(false)
@@ -18,28 +22,64 @@ const submitting = ref(false)
 const parseError = ref('')
 const createError = ref('')
 
-// 操作结果提示
-const toast = ref('')
-const bookingLink = ref('')  // 真实源：官方渠道支付链接
-
 const EXAMPLES = [
-  '帮我蹲2月14日MU5108福州到成都的晚班机票，预算800，两张，2月10日前有效',
-  '帮我蹲后天MU5209福州到成都的特价机票，预算800，一张，出现先问我',
-  '帮我蹲2月15日福州飞成都的机票，预算900，一张，2月12日前有效',
+  '帮我盯后天福州到成都的特价机票，800 以内，一张，出现先问我',
+  '帮我盯 2 月 14 日 MU5108 福州到成都的晚班机票，预算 800，两张，2 月 10 日前有效',
+  '帮我盯 2 月 15 日福州飞成都的机票，预算 900，一张，2 月 12 日前有效',
 ]
 
+const ACTIVE = ['draft', 'watching', 'triggered']
 const pendingCards = computed(() => cards.value.filter((c) => c.status === 'pending'))
-const historyCards = computed(() => cards.value.filter((c) => c.status !== 'pending'))
+const activeOrders = computed(() => orders.value.filter((o) => ACTIVE.includes(o.status)))
+const finishedOrders = computed(() => orders.value.filter((o) => !ACTIVE.includes(o.status)))
 
 async function refresh() {
-  const [ordersRes, cardsRes] = await Promise.all([api.listOrders(), api.listCards()])
-  orders.value = ordersRes.orders
-  cards.value = cardsRes.cards
+  const [o, c] = await Promise.all([api.listOrders(), api.listCards()])
+  orders.value = o.orders
+  cards.value = c.cards
 }
 
 function showToast(text) {
   toast.value = text
-  setTimeout(() => (toast.value = ''), 6000)
+  setTimeout(() => (toast.value = ''), 4500)
+}
+
+function notify(title, body) {
+  if (window.Notification && Notification.permission === 'granted') {
+    new Notification(title, { body })
+  }
+}
+
+function formatDate(dateStr) {
+  if (!dateStr) return ''
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateStr))
+  return m ? `${Number(m[2])}月${Number(m[3])}日` : String(dateStr)
+}
+
+function orderMeta(o) {
+  const parts = []
+  const c = o.conditions || {}
+  if (c.date) parts.push(formatDate(c.date))
+  if (c.time_pref) parts.push({ 早: '早班', 午: '中午', 晚: '晚班' }[c.time_pref] || c.time_pref)
+  if (o.quantity != null) parts.push(`${o.quantity} 张`)
+  if (o.budget_max != null) parts.push(`预算 ¥${o.budget_max} 以内`)
+  return parts.join(' · ')
+}
+
+function specDate(spec) {
+  const d = spec.conditions && spec.conditions.date
+  return d ? formatDate(d) : '不限'
+}
+
+function openSheet() {
+  parsedSpec.value = null
+  parseError.value = ''
+  createError.value = ''
+  sheetOpen.value = true
+}
+
+function closeSheet() {
+  sheetOpen.value = false
 }
 
 async function parseDraft() {
@@ -64,11 +104,11 @@ async function submitOrder() {
     const spec = { ...parsedSpec.value, user_id: 'u_demo' }
     const { order } = await api.createOrder(spec)
     await api.activateOrder(order.id)
-    parsedSpec.value = null
+    sheetOpen.value = false
     draftText.value = ''
-    tab.value = 'watch'
+    parsedSpec.value = null
+    showToast('好，开始帮你盯了')
     await refresh()
-    showToast(`已挂机：${order.target} ✓`)
   } catch (e) {
     createError.value = e.message
   } finally {
@@ -78,23 +118,19 @@ async function submitOrder() {
 
 async function onConfirm(card) {
   try {
-    const { booking, order } = await api.confirmCard(card.id)
+    const { booking } = await api.confirmCard(card.id)
     if (booking.mode === 'booking_link') {
       bookingLink.value = booking.url
-      showToast('✅ 已按 ¥' + booking.unit_price + ' 锁定意向，请打开链接完成官方支付')
-      if (window.Notification && Notification.permission === 'granted') {
-        new Notification('替你等 · 已锁定意向价', { body: '请在飞猪官方链接完成支付' })
-      }
+      showToast('已帮你锁定，最后去官方页面付款')
+      notify('替你等 · 已帮你锁定', '请到飞猪官方页面完成付款')
     } else {
       bookingLink.value = ''
-      showToast(`✅ 成交 ${booking.order_no} · 总价 ¥${booking.total_price}`)
-      if (window.Notification && Notification.permission === 'granted') {
-        new Notification('替你等 · 已成交', { body: `${booking.order_no} 总价 ¥${booking.total_price}` })
-      }
+      showToast(`订好了，订单号 ${booking.order_no}`)
+      notify('替你等 · 订好了', booking.order_no)
     }
     await refresh()
   } catch (e) {
-    showToast(`❌ ${e.message}`)
+    showToast(e.message)
     await refresh()
   }
 }
@@ -102,10 +138,10 @@ async function onConfirm(card) {
 async function onReject(card) {
   try {
     await api.rejectCard(card.id)
-    showToast('已放弃，继续蹲守')
+    showToast('好的，先不要这个，继续帮你盯')
     await refresh()
   } catch (e) {
-    showToast(`❌ ${e.message}`)
+    showToast(e.message)
     await refresh()
   }
 }
@@ -113,63 +149,52 @@ async function onReject(card) {
 async function cancelOrder(id) {
   try {
     await api.cancelOrder(id)
+    showToast('已经取消了')
   } catch (e) {
-    showToast(`❌ ${e.message}`)
+    showToast(e.message)
   }
   await refresh()
 }
 
-function enableNotifications() {
-  if (window.Notification) Notification.requestPermission()
-}
-
 onMounted(async () => {
   connectWS()
-  onWSMessage(async (msg) => {
+  offMsg = onWSMessage(async (msg) => {
     if (msg.type === 'card') {
-      const c = msg.card
-      if (window.Notification && Notification.permission === 'granted') {
-        new Notification('替你等：蹲到了！', { body: c.title })
-      }
+      notify('替你等 · 蹲到了', msg.card.title)
       await refresh()
     }
-    if (msg.type === 'blocked') {
-      // 黄牛事件不打扰手机端——这里静默即可，看板会显示
-    }
     if (msg.type === 'deadline_warning') {
-      showToast(`⏰ 「${msg.target}」将在 ${msg.hours_left} 小时后到期，仍未成交`)
+      showToast(`「${msg.target}」快到期了，还没蹲到`)
       await refresh()
     }
     if (msg.type === 'event' || msg.type === 'card_update') {
       await refresh()
     }
   })
-  onWSStatus((ok) => (wsOk.value = ok))
+  offStatus = onWSStatus((ok) => (wsOk.value = ok))
   await refresh()
+})
+
+onUnmounted(() => {
+  offMsg?.()
+  offStatus?.()
 })
 </script>
 
 <template>
-  <div class="mobile">
-    <header class="m-header">
-      <div>
-        <div class="m-title">替你等</div>
-        <div class="muted m-sub">等待即服务 · 成了才来找你</div>
+  <div class="m-page">
+    <header class="m-head">
+      <div class="m-brand">
+        <span class="logo">等</span>
+        <div class="m-brand-text">
+          <h1>替你等</h1>
+          <p>你说一句，剩下的交给我</p>
+        </div>
       </div>
-      <div class="m-right">
-        <router-link class="m-link" to="/board">🖥 PC 看板</router-link>
-        <span class="muted"><i class="ws-dot" :class="{ ok: wsOk }" />{{ wsOk ? '在线' : '离线' }}</span>
-        <button class="btn ghost small" @click="enableNotifications">🔔 通知</button>
-      </div>
+      <span class="conn"><i class="dot" :class="{ on: wsOk }" />{{ wsOk ? '在线' : '连接中' }}</span>
     </header>
 
-    <div v-if="toast" class="toast">{{ toast }}</div>
-    <a v-if="bookingLink" :href="bookingLink" target="_blank" rel="noopener" class="pay-link">
-      🛒 打开飞猪官方链接完成支付 →
-    </a>
-
-    <div v-if="pendingCards.length" class="panel incoming">
-      <div class="panel-title">📲 决策卡待确认</div>
+    <section v-if="pendingCards.length" class="m-section">
       <DecisionCardItem
         v-for="c in pendingCards"
         :key="c.id"
@@ -177,154 +202,286 @@ onMounted(async () => {
         @confirm="onConfirm"
         @reject="onReject"
       />
+    </section>
+
+    <section v-if="bookingLink" class="pay-banner">
+      <div class="pay-text">
+        <strong>已帮你锁定，差最后一步</strong>
+        <p>请到飞猪官方页面完成付款</p>
+      </div>
+      <a class="btn green small" :href="bookingLink" target="_blank" rel="noopener">去付款 →</a>
+    </section>
+
+    <section class="m-section">
+      <div class="sec-head">
+        <h2>正在帮你盯</h2>
+        <span class="count">{{ activeOrders.length }}</span>
+      </div>
+      <div v-if="!activeOrders.length" class="empty">
+        <p class="empty-main">现在还没在盯什么</p>
+        <p class="empty-sub">点下面的按钮，说一句就行</p>
+      </div>
+      <div v-for="o in activeOrders" :key="o.id" class="o-card">
+        <div class="o-main">
+          <div class="o-title">{{ o.target }}</div>
+          <div class="o-meta">{{ orderMeta(o) }}</div>
+        </div>
+        <div class="o-side">
+          <StatusBadge :status="o.status" />
+          <button class="link-btn" @click="cancelOrder(o.id)">取消</button>
+        </div>
+      </div>
+    </section>
+
+    <section v-if="finishedOrders.length" class="m-section">
+      <div class="sec-head"><h2>已经结束的</h2></div>
+      <div v-for="o in finishedOrders" :key="o.id" class="o-card done">
+        <div class="o-main">
+          <div class="o-title">{{ o.target }}</div>
+          <div class="o-meta">{{ orderMeta(o) }}</div>
+        </div>
+        <StatusBadge :status="o.status" />
+      </div>
+    </section>
+
+    <p class="foot-note">只走官方渠道 · 一人一单 · 每一步都有记录</p>
+
+    <div class="m-bottom">
+      <button class="btn primary block" @click="openSheet">＋ 说一句，让它帮我盯</button>
     </div>
 
-    <nav class="tabs">
-      <button :class="{ active: tab === 'watch' }" @click="tab = 'watch'">蹲守中（{{ orders.length }}）</button>
-      <button :class="{ active: tab === 'new' }" @click="tab = 'new'">＋ 新建委托</button>
-    </nav>
+    <div v-if="sheetOpen" class="sheet-mask" @click.self="closeSheet">
+      <div class="sheet">
+        <div class="sheet-head">
+          <h2>你想让它盯什么？</h2>
+          <button class="x" @click="closeSheet">✕</button>
+        </div>
 
-    <section v-if="tab === 'watch'">
-      <div class="panel">
-        <div v-if="!orders.length" class="empty">还没有委托单<br />去「＋ 新建委托」说一句话开始</div>
-        <div v-for="o in orders" :key="o.id" class="order-row">
-          <div class="order-main">
-            <div class="order-target">{{ o.target }}</div>
-            <div class="muted order-meta">
-              {{ o.quantity }} 张/位<template v-if="o.budget_max != null"> · ≤¥{{ o.budget_max }}</template>
-              · 至 {{ o.valid_until_local }}
-            </div>
+        <template v-if="!parsedSpec">
+          <textarea
+            v-model="draftText"
+            rows="3"
+            placeholder="比如：帮我盯后天福州到成都的机票，800 以内，两张"
+          ></textarea>
+          <div class="examples">
+            <button v-for="(e, i) in EXAMPLES" :key="i" class="ex" @click="draftText = e">{{ e }}</button>
           </div>
-          <div class="order-side">
-            <StatusBadge :status="o.status" />
-            <a
-              v-if="o.status === 'executed'"
-              class="cal-link"
-              :href="`/api/orders/${o.id}/calendar.ics`"
-            >📅 日历</a>
-            <button
-              v-if="['draft', 'watching', 'triggered'].includes(o.status)"
-              class="btn danger small"
-              @click="cancelOrder(o.id)"
-            >
-              终止
+          <p v-if="parseError" class="err">{{ parseError }}</p>
+          <button
+            class="btn primary block"
+            :disabled="parsing || !draftText.trim()"
+            @click="parseDraft"
+          >
+            {{ parsing ? '正在理解…' : '看看我理解得对不对' }}
+          </button>
+        </template>
+
+        <template v-else>
+          <div class="preview">
+            <div class="pv-row"><span>盯什么</span><b>{{ parsedSpec.target || '—' }}</b></div>
+            <div class="pv-row"><span>哪天</span><b>{{ specDate(parsedSpec) }}</b></div>
+            <div class="pv-row"><span>要几张</span><b>{{ parsedSpec.quantity != null ? parsedSpec.quantity + ' 张' : '—' }}</b></div>
+            <div class="pv-row"><span>每张最多</span><b>{{ parsedSpec.budget_max != null ? '¥' + parsedSpec.budget_max : '不限' }}</b></div>
+          </div>
+          <ul v-if="parsedSpec.follow_up_questions && parsedSpec.follow_up_questions.length" class="followups">
+            <li v-for="q in parsedSpec.follow_up_questions" :key="q">{{ q }}</li>
+          </ul>
+          <p v-if="createError" class="err">{{ createError }}</p>
+          <div class="sheet-actions">
+            <button class="btn ghost" @click="parsedSpec = null">重新说</button>
+            <button class="btn primary grow" :disabled="submitting" @click="submitOrder">
+              {{ submitting ? '正在开始…' : '就按这个，开始盯' }}
             </button>
           </div>
-        </div>
+        </template>
       </div>
+    </div>
 
-      <div v-if="historyCards.length" class="panel">
-        <div class="panel-title">历史决策卡</div>
-        <div v-for="c in historyCards" :key="c.id" class="history-card">
-          <div class="d-title muted">{{ c.title }}</div>
-          <StatusBadge :status="c.status" />
-        </div>
-      </div>
-    </section>
-
-    <section v-else class="panel">
-      <div class="panel-title">说出你要蹲什么</div>
-      <textarea v-model="draftText" rows="3" placeholder="例：帮我蹲周六的梵高光影艺术展退票，预算200，两张，出现先问我，周五前有效"></textarea>
-
-      <div class="examples">
-        <button
-          v-for="(e, i) in EXAMPLES"
-          :key="i"
-          class="btn ghost small"
-          @click="draftText = e"
-        >
-          示例{{ i + 1 }}
-        </button>
-      </div>
-
-      <button class="btn primary parse-btn" :disabled="parsing || !draftText.trim()" @click="parseDraft">
-        {{ parsing ? '解析中…' : '🤖 AI 解析委托' }}
-      </button>
-
-      <p v-if="parseError" class="error">{{ parseError }}</p>
-
-      <div v-if="parsedSpec" class="preview panel-inner">
-        <div class="preview-title">解析预览 <span class="muted">（{{ parsedSpec.parse_mode === 'llm' ? 'DeepSeek' : '规则模板' }}）</span></div>
-        <div class="preview-grid">
-          <div><span class="muted">目标</span><b>{{ parsedSpec.target }}</b></div>
-          <div><span class="muted">数量</span><b>{{ parsedSpec.quantity ?? '—' }}</b></div>
-          <div><span class="muted">单件预算</span><b>{{ parsedSpec.budget_max != null ? '¥' + parsedSpec.budget_max : '不限' }}</b></div>
-          <div><span class="muted">类别</span><b>{{ { ticket: '票务', restaurant: '餐厅', flight: '机票', other: '其他' }[parsedSpec.category] }}</b></div>
-        </div>
-        <ul v-if="parsedSpec.follow_up_questions && parsedSpec.follow_up_questions.length" class="followups">
-          <li v-for="q in parsedSpec.follow_up_questions" :key="q">❓ {{ q }}</li>
-        </ul>
-        <p v-if="createError" class="error">{{ createError }}</p>
-        <button class="btn green submit-btn" :disabled="submitting" @click="submitOrder">
-          {{ submitting ? '提交中…' : '✓ 确认挂机，开始蹲守' }}
-        </button>
-      </div>
-    </section>
-
-    <footer class="m-footer muted">只走官方渠道 · 一人一单 · 随时可终止</footer>
+    <div v-if="toast" class="toast">{{ toast }}</div>
   </div>
 </template>
 
 <style scoped>
-.mobile { max-width: 430px; margin: 0 auto; min-height: 100vh; padding: 16px 14px 60px; position: relative; }
-.m-header { display: flex; justify-content: space-between; align-items: center; }
-.m-title { font-size: 20px; font-weight: 700; }
-.m-sub { font-size: 12px; margin-top: 2px; }
-.m-right { display: flex; gap: 8px; align-items: center; font-size: 12px; }
-.m-link { color: var(--accent); text-decoration: none; font-size: 13px; }
+.m-page {
+  max-width: 480px;
+  margin: 0 auto;
+  min-height: 100vh;
+  padding: 18px 16px 96px;
+  position: relative;
+}
+
+.m-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 6px 2px 16px;
+}
+.m-brand { display: flex; align-items: center; gap: 10px; }
+.m-brand-text h1 { font-size: 20px; line-height: 1.2; }
+.m-brand-text p { font-size: 12.5px; color: var(--text-3); margin-top: 2px; }
+.conn { font-size: 12px; color: var(--text-3); white-space: nowrap; }
+
+.m-section { margin-bottom: 18px; }
+.sec-head { display: flex; align-items: center; gap: 6px; margin: 0 2px 8px; }
+.sec-head h2 { font-size: 15px; font-weight: 700; }
+.count {
+  font-size: 12px;
+  color: var(--text-3);
+  background: var(--bg-soft);
+  border-radius: 999px;
+  padding: 0 8px;
+  line-height: 1.7;
+}
+
+.empty {
+  background: var(--card);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  padding: 34px 16px;
+  text-align: center;
+}
+.empty-main { font-size: 15px; color: var(--text-2); }
+.empty-sub { font-size: 13px; color: var(--text-3); margin-top: 4px; }
+
+.o-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: var(--card);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  padding: 14px;
+  margin-bottom: 10px;
+}
+.o-card.done { opacity: 0.72; }
+.o-main { flex: 1; min-width: 0; }
+.o-title { font-size: 15px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.o-meta { font-size: 12.5px; color: var(--text-3); margin-top: 3px; }
+.o-side { display: flex; align-items: center; gap: 8px; flex: none; }
+.link-btn { font-size: 13px; color: var(--text-3); padding: 4px 2px; }
+.link-btn:hover { color: var(--red); }
+
+.pay-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: var(--green-soft);
+  border: 1px solid #bfe8d4;
+  border-radius: var(--radius);
+  padding: 12px 14px;
+  margin-bottom: 14px;
+}
+.pay-text strong { display: block; font-size: 14px; color: #0b6b47; }
+.pay-text p { font-size: 12.5px; color: #2f7f5f; margin-top: 2px; }
+
+.foot-note { text-align: center; font-size: 12px; color: var(--text-3); margin: 22px 0 8px; }
+
+.m-bottom {
+  position: fixed;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: 0;
+  width: 100%;
+  max-width: 480px;
+  padding: 10px 16px calc(12px + env(safe-area-inset-bottom, 0px));
+  background: linear-gradient(180deg, rgba(244, 245, 247, 0), var(--bg) 35%);
+}
+.m-bottom .btn {
+  height: 48px;
+  font-size: 16px;
+  box-shadow: 0 6px 18px rgba(47, 109, 246, 0.28);
+}
 
 .toast {
-  position: fixed; top: 14px; left: 50%; transform: translateX(-50%);
-  background: var(--green); color: #06281c; font-weight: 600;
-  padding: 10px 18px; border-radius: 999px; z-index: 10; font-size: 13px;
-  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.4);
-  max-width: 92vw; text-align: center;
+  position: fixed;
+  top: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: #1b2430;
+  color: #fff;
+  font-size: 13.5px;
+  padding: 10px 16px;
+  border-radius: 12px;
+  z-index: 50;
+  max-width: 90vw;
+  text-align: center;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
 }
 
-.pay-link {
-  display: block; margin: 10px auto 0; text-align: center;
-  background: var(--amber); color: #33200a; font-weight: 700;
-  padding: 10px 16px; border-radius: 10px; text-decoration: none; font-size: 13px;
+.sheet-mask {
+  position: fixed;
+  inset: 0;
+  background: rgba(16, 24, 40, 0.42);
+  z-index: 40;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
 }
-
-.incoming { margin-top: 14px; border-color: var(--green); box-shadow: 0 0 24px rgba(47, 208, 140, 0.15); }
-
-.tabs { display: flex; gap: 8px; margin: 14px 0; }
-.tabs button {
-  flex: 1; background: var(--panel); color: var(--muted);
-  border: 1px solid var(--line); padding: 10px 0; border-radius: 10px;
+.sheet {
+  width: 100%;
+  max-width: 480px;
+  background: var(--card);
+  border-radius: 20px 20px 0 0;
+  padding: 18px 18px calc(18px + env(safe-area-inset-bottom, 0px));
+  max-height: 88vh;
+  overflow: auto;
 }
-.tabs button.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+.sheet-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
+.sheet-head h2 { font-size: 17px; }
+.x { color: var(--text-3); font-size: 16px; padding: 4px 6px; }
 
-.order-row {
-  display: flex; align-items: center; gap: 10px;
-  padding: 10px 12px; border: 1px solid var(--line);
-  border-radius: 10px; margin-bottom: 8px; background: var(--panel-2);
+textarea {
+  width: 100%;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 11px 12px;
+  font-size: 14.5px;
+  line-height: 1.55;
+  resize: vertical;
+  outline: none;
 }
-.order-main { flex: 1; min-width: 0; }
-.order-target { font-weight: 600; }
-.order-meta { font-size: 12px; margin-top: 3px; }
-.order-side { display: flex; gap: 6px; align-items: center; }
+textarea:focus { border-color: var(--primary); background: #fff; }
 
-.history-card {
-  display: flex; justify-content: space-between; gap: 8px;
-  padding: 8px 10px; border-bottom: 1px dashed var(--line);
+.examples { display: flex; flex-direction: column; gap: 6px; margin: 10px 0 12px; }
+.ex {
+  text-align: left;
+  font-size: 12.5px;
+  color: var(--text-2);
+  background: var(--bg);
+  border-radius: 10px;
+  padding: 8px 10px;
+  line-height: 1.45;
 }
-.d-title { font-size: 12.5px; }
+.ex:hover { background: var(--primary-soft); color: var(--primary); }
 
-.examples { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; }
-.parse-btn { width: 100%; padding: 11px 0; font-size: 14px; margin-top: 4px; }
+.err { color: var(--red); font-size: 13px; margin-top: 8px; }
 
-.panel-inner { margin-top: 12px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; padding: 12px; }
-.preview-title { font-weight: 600; margin-bottom: 8px; }
-.preview-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; font-size: 13px; }
-.preview-grid div { display: flex; justify-content: space-between; background: var(--panel); border-radius: 8px; padding: 6px 10px; }
-.preview-grid span { font-size: 12px; }
-.followups { margin: 10px 0 0; padding-left: 4px; list-style: none; }
-.followups li { color: var(--amber); font-size: 12.5px; margin-bottom: 4px; }
-.submit-btn { width: 100%; margin-top: 12px; padding: 11px 0; font-size: 14px; }
+.preview { background: var(--bg); border-radius: 12px; padding: 4px 12px; margin-bottom: 10px; }
+.pv-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 14px;
+}
+.pv-row:last-child { border-bottom: none; }
+.pv-row span { color: var(--text-3); }
+.pv-row b { font-weight: 600; text-align: right; }
 
-.error { color: var(--red); font-size: 12.5px; }
-.m-footer { position: fixed; bottom: 12px; left: 50%; transform: translateX(-50%); font-size: 11px; }
-.cal-link { font-size: 12px; color: var(--accent); text-decoration: none; }
+.followups {
+  background: var(--amber-soft);
+  color: var(--amber);
+  border-radius: 10px;
+  padding: 8px 10px;
+  font-size: 13px;
+  margin-bottom: 10px;
+}
+.followups li { margin-bottom: 2px; }
+
+.sheet-actions { display: flex; gap: 10px; margin-top: 12px; }
+.sheet-actions .btn { padding: 12px 16px; }
+.grow { flex: 1; }
 </style>

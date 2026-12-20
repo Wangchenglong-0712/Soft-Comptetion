@@ -4,29 +4,29 @@ import { computed } from 'vue'
 const props = defineProps({ status: { type: String, required: true } })
 
 const LABELS = {
-  draft: ['草稿', ''],
-  watching: ['蹲守中', 'blue'],
-  triggered: ['已触发·等确认', 'amber'],
-  executing: ['执行中', 'amber'],
-  executed: ['已成交', 'green'],
-  expired: ['已过期', ''],
-  cancelled: ['已终止', ''],
-  pending: ['待确认', 'amber'],
+  draft: ['待确认', ''],
+  watching: ['盯着中', 'blue'],
+  triggered: ['等你确认', 'amber'],
+  executing: ['处理中', 'amber'],
+  executed: ['已订好', 'green'],
+  expired: ['已到期', ''],
+  cancelled: ['已取消', ''],
+  pending: ['等你确认', 'amber'],
   confirmed: ['已确认', 'green'],
-  rejected: ['已拒绝', ''],
-  created: ['创建', ''],
-  activated: ['生效', 'blue'],
-  matched: ['事件匹配', 'blue'],
-  notified: ['已推送', 'blue'],
-  updated: ['自动更新', 'blue'],
-  blocked: ['已拦截', 'red'],
-  execution_failed: ['执行失败', 'red'],
+  rejected: ['不要了', ''],
+  created: ['新建委托', ''],
+  activated: ['开始盯了', 'blue'],
+  matched: ['蹲到了', 'blue'],
+  notified: ['已通知', 'blue'],
+  updated: ['数量有变', 'blue'],
+  blocked: ['已拦下', 'red'],
+  execution_failed: ['下单没成', 'red'],
+  card_expired: ['超时放下', 'amber'],
 }
 
-const label = computed(() => (LABELS[props.status] || [props.status, ''])[0])
-const cls = computed(() => (LABELS[props.status] || ['', ''])[1])
+const pair = computed(() => LABELS[props.status] || [props.status, ''])
 </script>
 
 <template>
-  <span class="badge" :class="cls">{{ label }}</span>
+  <span class="badge" :class="pair[1]">{{ pair[0] }}</span>
 </template>
