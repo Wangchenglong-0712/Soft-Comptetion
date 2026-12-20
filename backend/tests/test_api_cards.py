@@ -104,3 +104,48 @@ def test_demo_reset_clears_everything(client):
     assert client.get("/api/orders").json()["orders"] == []
     assert client.get("/api/cards").json()["cards"] == []
     assert client.get("/api/receipts").json()["receipts"] == []
+
+
+def test_calendar_ics_export_after_execution(client):
+    order = _create_watching_order(client, TICKET_TEXT)
+    client.post("/api/demo/inject/refund_exhibition")
+    card = client.get("/api/cards").json()["cards"][0]
+    client.post(f"/api/cards/{card['id']}/confirm")
+
+    resp = client.get(f"/api/orders/{order['id']}/calendar.ics")
+    assert resp.status_code == 200
+    assert resp.headers["content-type"].startswith("text/calendar")
+    assert "BEGIN:VCALENDAR" in resp.text
+    assert "TK-" in resp.text  # 官方订单号随行
+    assert "梵高光影艺术展" in resp.text
+
+    # 未成交订单不给日历
+    order2 = _create_watching_order(client, FLIGHT_TEXT)
+    assert client.get(f"/api/orders/{order2['id']}/calendar.ics").status_code == 409
+    assert client.get("/api/orders/999/calendar.ics").status_code == 404
+
+
+def test_short_window_card_times_out_and_releases(client):
+    """deadline_minutes=0 注入 → 手动触发清扫 → 卡片过期、订单回蹲守。"""
+    order = _create_watching_order(client, TICKET_TEXT)
+
+    client.post("/api/demo/inject/refund_exhibition?deadline_minutes=0")
+    card = client.get("/api/cards").json()["cards"][0]
+    assert card["remaining_seconds"] == 0
+
+    stats = client.post("/api/demo/sweep").json()["stats"]
+    assert stats["cards_expired"] == 1
+
+    assert client.get(f"/api/orders/{order['id']}").json()["order"]["status"] == "watching"
+    refreshed = client.get("/api/cards").json()["cards"][0]
+    assert refreshed["status"] == "expired"
+
+    receipts = client.get(f"/api/orders/{order['id']}/receipts").json()["receipts"]
+    assert receipts[-1]["action"] == "card_expired"
+
+
+def test_inject_without_deadline_uses_default_window(client):
+    _create_watching_order(client, TICKET_TEXT)
+    client.post("/api/demo/inject/refund_exhibition")
+    card = client.get("/api/cards").json()["cards"][0]
+    assert 14 * 60 <= card["remaining_seconds"] <= 15 * 60

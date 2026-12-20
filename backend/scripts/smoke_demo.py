@@ -100,6 +100,28 @@ def main() -> int:
             f"继续蹲 {partial['order']['quantity']} 张 (状态 {partial['order']['status']})"
         )
 
+        # 6.5) 成交订单导出日历（.ics）
+        ics = client.get(f"/api/orders/{order['id']}/calendar.ics")
+        assert ics.status_code == 200 and "BEGIN:VCALENDAR" in ics.text
+        print(f"[6.5] 日历导出: /api/orders/{order['id']}/calendar.ics ✓ (含订单号 {booking['order_no']})")
+
+        # 7) 短窗决策卡超时 → 自动释放回蹲（"你不确认，它绝不乱买"）
+        spec3 = client.post("/api/orders/parse", json={"text": TICKET_TEXT}).json()["spec"]
+        spec3["user_id"] = "u_bob"
+        order3 = client.post("/api/orders", json=spec3).json()["order"]
+        client.post(f"/api/orders/{order3['id']}/activate")
+        client.post("/api/demo/inject/refund_exhibition?deadline_minutes=0")
+        stats = client.post("/api/demo/sweep").json()["stats"]
+        order3_now = client.get(f"/api/orders/{order3['id']}").json()["order"]
+        bob_card = next(
+            c for c in client.get("/api/cards").json()["cards"] if c["order_id"] == order3["id"]
+        )
+        if stats["cards_expired"] < 1 or order3_now["status"] != "watching" or bob_card["status"] != "expired":
+            print(f"!! 失败：超时释放异常 stats={stats} order={order3_now['status']} card={bob_card['status']}")
+            ok = False
+        else:
+            print(f"[7] 超时释放: 短窗卡过期 → 订单回蹲守 (清扫统计 {stats})")
+
         # 收尾：现场清空，方便下次彩排
         client.post("/api/demo/reset")
 

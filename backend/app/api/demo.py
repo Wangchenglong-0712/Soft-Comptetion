@@ -20,13 +20,32 @@ _SCENARIOS = {
 
 
 @router.post("/inject/{scenario}")
-async def inject_event(scenario: str, rt: Runtime = Depends(get_runtime)) -> dict:
-    """现场注入事件（演示高光），驱动全链路。"""
+async def inject_event(
+    scenario: str,
+    deadline_minutes: int | None = None,
+    rt: Runtime = Depends(get_runtime),
+) -> dict:
+    """现场注入事件（演示高光），驱动全链路。
+
+    deadline_minutes：临时缩短确认窗口（演示"超时自动释放"用），
+    注入完成即恢复默认 15 分钟。
+    """
     attr = _SCENARIOS.get(scenario)
     if attr is None:
         raise HTTPException(status_code=404, detail=f"未知演示场景: {scenario}")
-    event = getattr(rt.injector, attr)()
+    if deadline_minutes is not None:
+        rt.card_generator.window = deadline_minutes
+    try:
+        event = getattr(rt.injector, attr)()
+    finally:
+        rt.card_generator.window = 15  # 恢复默认确认窗口
     return {"event": event}
+
+
+@router.post("/sweep")
+async def sweep_now(rt: Runtime = Depends(get_runtime)) -> dict:
+    """手动触发一轮清扫（演示超时释放不必等 30 秒调度）。"""
+    return {"stats": rt.sweeper.sweep_once()}
 
 
 @router.post("/reset")
