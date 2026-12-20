@@ -96,12 +96,25 @@ async function pollRealFlights() {
   })
   try {
     const { stats } = await api.pollRealFlights()
-    pushFeed({
-      kind: stats.events > 0 ? 'card' : 'seed',
-      icon: stats.events > 0 ? '📲' : '🔍',
-      title: `真实巡检完成：查询 ${stats.queries} 条航线，命中 ${stats.events} 个预算内价格`,
-      meta: stats.events > 0 ? '决策卡已推送手机端（真实价格 + 官方预订链接）' : '暂无预算内变化，继续蹲守',
-    })
+    const failed = stats.failed || 0
+    if (failed > 0 && failed >= stats.queries) {
+      pushFeed({
+        kind: 'error',
+        icon: '⚠️',
+        title: '真实巡检失败：数据源暂时不可用（已自动重试）',
+        meta: '不影响 Mock 演示；稍后再点，或等待后台 5 分钟自动巡检',
+      })
+    } else {
+      pushFeed({
+        kind: stats.events > 0 ? 'card' : 'seed',
+        icon: stats.events > 0 ? '📲' : '🔍',
+        title: `真实巡检完成：查询 ${stats.queries} 条航线 · 直达 ${stats.directs ?? 0} 班 · 命中 ${stats.events} 个预算内价格`,
+        meta:
+          stats.events > 0
+            ? '决策卡已推送手机端（真实价格 + 同航线竞品对比 + 官方预订链接）'
+            : '暂无预算内新低价，继续蹲守',
+      })
+    }
     await Promise.all([refreshOrders(), refreshReceipts()])
   } catch (e) {
     pushFeed({ kind: 'error', icon: '⚠️', title: `真实巡检不可用：${e.message}`, meta: '' })
