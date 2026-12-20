@@ -22,6 +22,11 @@ class Settings(BaseSettings):
     # 高德开放平台（W5 真实公共 API 点缀预留）
     gaode_api_key: str | None = None
 
+    # 真实盯票（飞猪 FlyAI CLI，dasai 环境内全局 npm 包）
+    real_flight_enabled: bool = False
+    real_flight_interval_seconds: float = 300.0
+    flyai_cli_path: str = "C:/miniconda3/envs/dasai/flyai.cmd"
+
     model_config = SettingsConfigDict(
         env_file=".env", env_file_encoding="utf-8", extra="ignore"
     )
