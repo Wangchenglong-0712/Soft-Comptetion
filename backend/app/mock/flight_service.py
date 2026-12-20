@@ -24,6 +24,10 @@ class MockFlightService(MockServiceBase):
         self._inventory[(flight_no, date)] = {"price": price, "seats": seats}
         return event
 
+    def reset(self) -> None:
+        """演示重置：清空内部余票。"""
+        self._inventory.clear()
+
     def book_flight(self, flight_no: str, date: str, quantity: int) -> BookingResult:
         """官方渠道下单；余票不足抛 MockSoldOutError（演示"降价但只剩一张"）。"""
         entry = self._inventory.get((flight_no, date))

@@ -1,0 +1,105 @@
+"""运行时装配：把引擎、服务、Mock 集群组装成一个可用后端。
+
+生产（演示）与测试共用同一装配函数，测试传内存库 + 不带 LLM，
+保证"测的就是跑的"。
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass
+from typing import Any
+
+from sqlalchemy.orm import sessionmaker
+
+from app.config import Settings, get_settings
+from app.engines.executor import Executor
+from app.engines.monitor_engine import MonitorEngine
+from app.engines.order_parser import OrderParser
+from app.enums import OrderCategory
+from app.mock import (
+    DemoInjector,
+    MockFlightService,
+    MockRestaurantService,
+    MockScalperSource,
+    MockTicketService,
+)
+from app.services.event_bus import EventBus
+from app.services.llm_client import DeepSeekClient
+from app.services.order_service import OrderService
+from app.services.ws_notifier import ConnectionManager, WSNotifier
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class Runtime:
+    settings: Settings
+    session_factory: sessionmaker
+    bus: EventBus
+    ws_manager: ConnectionManager
+    ws_notifier: WSNotifier
+    parser: OrderParser
+    order_service: OrderService
+    monitor_engine: MonitorEngine
+    executor: Executor
+    mock_ticket: MockTicketService
+    mock_restaurant: MockRestaurantService
+    mock_flight: MockFlightService
+    scalper: MockScalperSource
+    injector: DemoInjector
+
+
+def build_runtime(
+    session_factory: sessionmaker,
+    *,
+    settings: Settings | None = None,
+    with_llm: bool = False,
+) -> Runtime:
+    settings = settings or get_settings()
+
+    bus = EventBus()
+    ws_manager = ConnectionManager()
+    ws_notifier = WSNotifier(ws_manager)
+
+    llm = DeepSeekClient(settings) if with_llm else None
+    parser = OrderParser(llm)
+    order_service = OrderService(session_factory)
+
+    # 监视引擎订阅事件总线，触发决策卡时实时广播
+    monitor_engine = MonitorEngine(session_factory, bus, notifier=ws_notifier)
+
+    mock_ticket = MockTicketService(session_factory, bus)
+    mock_restaurant = MockRestaurantService(session_factory, bus)
+    mock_flight = MockFlightService(session_factory, bus)
+    scalper = MockScalperSource(session_factory, bus)
+    injector = DemoInjector(mock_ticket, mock_restaurant, mock_flight, scalper)
+
+    executor = Executor(
+        session_factory,
+        {
+            OrderCategory.TICKET: mock_ticket,
+            OrderCategory.RESTAURANT: mock_restaurant,
+            OrderCategory.FLIGHT: mock_flight,
+        },
+    )
+
+    # 看板时间线：所有原始事件（含黄牛）都广播给前端
+    bus.subscribe(ws_notifier.push_event)
+
+    return Runtime(
+        settings=settings,
+        session_factory=session_factory,
+        bus=bus,
+        ws_manager=ws_manager,
+        ws_notifier=ws_notifier,
+        parser=parser,
+        order_service=order_service,
+        monitor_engine=monitor_engine,
+        executor=executor,
+        mock_ticket=mock_ticket,
+        mock_restaurant=mock_restaurant,
+        mock_flight=mock_flight,
+        scalper=scalper,
+        injector=injector,
+    )

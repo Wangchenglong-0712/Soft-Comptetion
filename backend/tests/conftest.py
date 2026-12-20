@@ -1,12 +1,16 @@
-"""pytest 公共夹具：内存 SQLite + 会话工厂（测试零落盘）。"""
+"""pytest 公共夹具：内存 SQLite + 会话工厂 + 应用运行时（测试零落盘、零网络）。"""
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 import app.models  # noqa: F401  # 确保全部模型注册进 Base.metadata
+from app.config import Settings
+from app.main import create_app
 from app.models.base import Base
+from app.runtime import build_runtime
 
 
 @pytest.fixture()
@@ -33,3 +37,17 @@ def db_engine():
 @pytest.fixture()
 def session_factory(db_engine):
     return sessionmaker(bind=db_engine, expire_on_commit=False)
+
+
+@pytest.fixture()
+def runtime(session_factory):
+    """测试运行时：内存库 + 不接 LLM（解析走规则兜底，零网络）。"""
+    return build_runtime(session_factory, settings=Settings(database_url="sqlite://"))
+
+
+@pytest.fixture()
+def client(runtime):
+    """触发 lifespan 的 TestClient（WS 广播桥绑定事件循环）。"""
+    app = create_app(runtime=runtime)
+    with TestClient(app) as test_client:
+        yield test_client

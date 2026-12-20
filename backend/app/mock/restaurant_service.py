@@ -29,6 +29,10 @@ class MockRestaurantService(MockServiceBase):
         self._tables[(restaurant, date, time_slot)] = {"seats": seats}
         return event
 
+    def reset(self) -> None:
+        """演示重置：清空内部空位。"""
+        self._tables.clear()
+
     def book_table(self, restaurant: str, date: str, time_slot: str, party_size: int) -> BookingResult:
         """官方渠道订位；人数超出空桌容量抛 MockSoldOutError。"""
         entry = self._tables.get((restaurant, date, time_slot))

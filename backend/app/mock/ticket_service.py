@@ -26,6 +26,10 @@ class MockTicketService(MockServiceBase):
         item["qty"] += quantity
         return event
 
+    def reset(self) -> None:
+        """演示重置：清空内部库存。"""
+        self._inventory.clear()
+
     def book(self, target: str, show_date: str, quantity: int) -> BookingResult:
         """官方渠道预订；库存不足抛 MockSoldOutError（不做任何风控对抗）。"""
         item = self._inventory.get((target, show_date))
