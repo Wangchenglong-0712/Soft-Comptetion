@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -78,9 +80,19 @@ def poll_real_flights(rt: Runtime = Depends(get_runtime)) -> dict:
     return {"stats": rt.real_flight_poller.poll_once()}
 
 
-@router.post("/reset")
-def reset_demo(rt: Runtime = Depends(get_runtime)) -> dict:
-    """清空演示数据 + Mock 库存（含价格快照/巡检日志），彩排可反复进行。"""
+@contextmanager
+def _demo_guard(rt: Runtime) -> Iterator[None]:
+    """重置/预置与真实巡检互斥：避免巡检结果写回刚清空的演示现场。"""
+    poller = rt.real_flight_poller
+    if poller is not None:
+        with poller.exclusive():
+            yield
+    else:
+        yield
+
+
+def _reset_demo_locked(rt: Runtime) -> None:
+    """调用方需已持有 _demo_guard。"""
     rt.mock_ticket.reset()
     rt.mock_restaurant.reset()
     rt.mock_flight.reset()
@@ -94,6 +106,15 @@ def reset_demo(rt: Runtime = Depends(get_runtime)) -> dict:
             FlightPollLog,
         ):
             session.query(model).delete()
+    # SQLite 清空表后会复用自增 id：同步清掉清扫器的内存提醒去重状态
+    rt.sweeper.reset_state()
+
+
+@router.post("/reset")
+def reset_demo(rt: Runtime = Depends(get_runtime)) -> dict:
+    """清空演示数据 + Mock 库存（含价格快照/巡检日志），彩排可反复进行。"""
+    with _demo_guard(rt):
+        _reset_demo_locked(rt)
     return {"status": "reset"}
 
 
@@ -160,11 +181,12 @@ def _seed_specs() -> list[tuple[str, dict]]:
 @router.post("/seed")
 def seed_demo(rt: Runtime = Depends(get_runtime)) -> dict:
     """重置 + 预置 3 条蹲守中的示例委托单（看板开场画面）。"""
-    reset_demo(rt)
     created = []
-    for user_id, fields in _seed_specs():
-        spec = ParsedOrderSpec(**fields, parse_mode="rules")
-        order = rt.order_service.create_from_spec(spec, user_id=user_id)
-        rt.order_service.activate(order.id)
-        created.append(order.id)
+    with _demo_guard(rt):
+        _reset_demo_locked(rt)
+        for user_id, fields in _seed_specs():
+            spec = ParsedOrderSpec(**fields, parse_mode="rules")
+            order = rt.order_service.create_from_spec(spec, user_id=user_id)
+            rt.order_service.activate(order.id)
+            created.append(order.id)
     return {"status": "seeded", "orders": created}

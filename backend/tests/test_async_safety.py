@@ -95,3 +95,32 @@ def test_window_override_is_scoped_and_thread_isolated(session_factory):
         release.set()
         thread.join(3)
     assert other["deadline_at"] == datetime(2027, 1, 1, 0, 15, 0)
+
+
+def test_demo_reset_waits_for_inflight_poll(runtime):
+    """演示重置与真实巡检互斥：巡检进行中时 reset 会等待，避免结果写回已清空的现场。"""
+    from app.api.demo import reset_demo
+    from app.services.real_flight import RealFlightPoller
+
+    class _EmptySource:
+        def search_flights(self, origin, dest, date):
+            return []
+
+    runtime.real_flight_poller = RealFlightPoller(
+        runtime.session_factory, runtime.bus, _EmptySource()
+    )
+    done = threading.Event()
+
+    def worker() -> None:
+        reset_demo(runtime)
+        done.set()
+
+    try:
+        with runtime.real_flight_poller.exclusive():
+            thread = threading.Thread(target=worker)
+            thread.start()
+            assert not done.wait(0.2)  # 巡检锁被占用：重置在等待
+        assert done.wait(2)  # 释放后重置完成
+        thread.join(2)
+    finally:
+        runtime.real_flight_poller = None

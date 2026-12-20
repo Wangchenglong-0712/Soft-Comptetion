@@ -44,6 +44,11 @@ class Sweeper:
         self._warned: set[int] = set()
         self._departure_warned: set[int] = set()
 
+    def reset_state(self) -> None:
+        """清空内存里的提醒去重状态（演示重置/预置时调用，避免 SQLite id 复用后漏提醒）。"""
+        self._warned.clear()
+        self._departure_warned.clear()
+
     def sweep_once(self) -> dict[str, int]:
         """执行一轮清扫，返回统计。"""
         stats = {
@@ -124,6 +129,11 @@ class Sweeper:
                     if pusher is not None:
                         pusher(order, text)
                     stats["departure_warnings"] += 1
+
+            # 清理已不在蹲守中的 id（成交/取消/到期），防止去重集合无限增长
+            watching_ids = {order.id for order in watching}
+            self._warned &= watching_ids
+            self._departure_warned &= watching_ids
 
         for card, order in released:
             self._notifier.push_card_update(card, order)

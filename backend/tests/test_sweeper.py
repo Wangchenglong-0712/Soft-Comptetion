@@ -183,3 +183,33 @@ def test_no_departure_warning_for_far_flight(session_factory, sweeper, recorder)
 
     assert sweeper.sweep_once()["departure_warnings"] == 0
     assert recorder.departure_warnings == []
+
+
+def test_warned_state_is_pruned_and_resettable(session_factory, sweeper, recorder):
+    """提醒去重集合：reset_state 清空（防 id 复用漏提醒）；离开蹲守的旧 id 自动清理。"""
+    with session_factory.begin() as session:
+        order = make_order()
+        order.status = OrderStatus.WATCHING
+        order.valid_until = now_utc() + timedelta(hours=5)
+        session.add(order)
+        session.flush()
+        order_id = order.id
+
+    assert sweeper.sweep_once()["deadline_warnings"] == 1
+    assert order_id in sweeper._warned
+
+    # 演示重置：内存状态清空，同一 id 仍可再次提醒
+    sweeper.reset_state()
+    assert sweeper._warned == set() and sweeper._departure_warned == set()
+    assert sweeper.sweep_once()["deadline_warnings"] == 1
+
+    # 订单取消（不再蹲守）后：旧 id 从去重集合中清理，避免集合无限增长
+    with session_factory.begin() as session:
+        session.get(DelegationOrder, order_id).status = OrderStatus.CANCELLED
+    sweeper.sweep_once()
+    assert order_id not in sweeper._warned
+    assert sweeping_warned_empty(sweeper)
+
+
+def sweeping_warned_empty(sweeper) -> bool:
+    return len(sweeper._warned) == 0 and len(sweeper._departure_warned) == 0

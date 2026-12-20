@@ -235,6 +235,47 @@ def test_poll_emits_event_for_in_budget_flight(session_factory, bus):
         assert session.get(DelegationOrder, order_id).status is OrderStatus.TRIGGERED
 
 
+def test_concurrent_poll_once_is_serialized(session_factory, bus):
+    """后台定时巡检与手动「立即巡检」并发触发：互斥串行，不会并发重复查询/重复写日志。"""
+    import threading
+    import time
+
+    MonitorEngine(session_factory, bus)
+    _watching_order_id(session_factory, budget=400)  # 预算内无航班 → 订单保持 WATCHING
+    entered = threading.Event()
+    release = threading.Event()
+    calls: list[tuple[str, str, str]] = []
+
+    class SlowSource:
+        def search_flights(self, origin, dest, date):
+            calls.append((origin, dest, date))
+            entered.set()
+            release.wait(3)
+            return [_flight("ZH9494", 500)]  # 超预算：不触发，保证第二次也能查到
+
+    poller = RealFlightPoller(session_factory, bus, SlowSource())
+    results: list[dict] = []
+
+    def run() -> None:
+        results.append(poller.poll_once())
+
+    first = threading.Thread(target=run)
+    first.start()
+    assert entered.wait(2)
+    second = threading.Thread(target=run)
+    second.start()
+    time.sleep(0.15)
+    assert len(calls) == 1  # 第二次调用被锁挡在查询之外
+    release.set()
+    first.join(4)
+    second.join(4)
+
+    assert len(results) == 2 and len(calls) == 2
+    with session_factory() as session:
+        logs = session.scalars(select(FlightPollLog)).all()
+        assert len(logs) == 2  # 两次各记一条，没有并发重复写入
+
+
 def test_poll_counts_failures_when_source_unavailable(session_factory, bus):
     """数据源失败：静默记 failed，不影响任何状态。"""
 

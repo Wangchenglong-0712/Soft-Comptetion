@@ -16,9 +16,12 @@ import asyncio
 import json
 import logging
 import subprocess
+import threading
 import time
 import uuid
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import contextmanager
 from datetime import date as date_cls
 from datetime import datetime, timedelta
 
@@ -143,10 +146,23 @@ class RealFlightPoller:
         self._session_factory = session_factory
         self._bus = bus
         self._source = source
+        # 可重入互斥锁：后台定时巡检与手动「立即巡检」串行执行，避免并发重复查询/重复写
+        self._lock = threading.RLock()
+
+    @contextmanager
+    def exclusive(self) -> Iterator[None]:
+        """与巡检互斥（演示重置/预置时持有，避免巡检结果写回已清空的现场）。"""
+        with self._lock:
+            yield
 
     # ---- 巡检主流程 ----
 
     def poll_once(self) -> dict[str, int]:
+        """巡检入口：同一实例上的并发调用（定时 + 手动）会排队串行执行。"""
+        with self._lock:
+            return self._poll_once_locked()
+
+    def _poll_once_locked(self) -> dict[str, int]:
         stats = {"queries": 0, "events": 0, "failed": 0, "directs": 0}
         legs = self._watching_legs()
         if not legs:
