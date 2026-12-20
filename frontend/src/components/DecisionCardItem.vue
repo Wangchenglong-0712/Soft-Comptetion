@@ -24,6 +24,12 @@ const actionable = computed(
 )
 
 const total = computed(() => props.card.price * props.card.quantity)
+
+function diffText(c) {
+  if (c.diff > 0) return `贵 ¥${c.diff}`
+  if (c.diff < 0) return `便宜 ¥${-c.diff}`
+  return '同价'
+}
 </script>
 
 <template>
@@ -42,8 +48,22 @@ const total = computed(() => props.card.price * props.card.quantity)
       <span class="badge blue">官方渠道</span>
     </div>
 
+    <div v-if="card.source_note" class="d-src">{{ card.source_note }} · {{ card.order_target }}</div>
+
     <div v-if="card.weather" class="d-line">
       <span class="k">当地天气</span><span>{{ card.weather }}</span>
+    </div>
+
+    <div v-if="card.comparisons && card.comparisons.length" class="d-block">
+      <div class="k">同航线比价</div>
+      <ul>
+        <li v-for="c in card.comparisons" :key="c.flight_no + c.depart_time" class="cmp-row">
+          <span class="cmp-flight">{{ c.flight_no }}<em v-if="c.airline"> {{ c.airline }}</em></span>
+          <span class="cmp-time">{{ c.depart_time }}</span>
+          <span class="cmp-price">¥{{ c.price }}</span>
+          <span class="cmp-diff" :class="{ up: c.diff > 0, down: c.diff < 0 }">{{ diffText(c) }}</span>
+        </li>
+      </ul>
     </div>
 
     <div v-if="card.reasons && card.reasons.length" class="d-block">
@@ -54,7 +74,7 @@ const total = computed(() => props.card.price * props.card.quantity)
     </div>
 
     <div v-if="card.alternatives && card.alternatives.length" class="d-block">
-      <div class="k">参考对比</div>
+      <div class="k">其他选择</div>
       <ul>
         <li v-for="a in card.alternatives" :key="a">{{ a }}</li>
       </ul>
@@ -133,6 +153,26 @@ const total = computed(() => props.card.price * props.card.quantity)
   color: var(--text-3);
   margin-right: 8px;
 }
+.d-src {
+  font-size: 12px;
+  color: var(--text-3);
+  margin: 2px 0 4px;
+}
+.cmp-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--text-2);
+  padding: 3px 0;
+}
+.cmp-flight { flex: 1; min-width: 0; font-weight: 600; color: var(--text); }
+.cmp-flight em { font-style: normal; font-weight: 400; color: var(--text-3); }
+.cmp-time { color: var(--text-3); font-variant-numeric: tabular-nums; }
+.cmp-price { font-weight: 600; font-variant-numeric: tabular-nums; }
+.cmp-diff { font-size: 12px; color: var(--text-3); min-width: 48px; text-align: right; }
+.cmp-diff.up { color: var(--red); }
+.cmp-diff.down { color: var(--green); }
 .d-block {
   margin-top: 10px;
   background: var(--bg);

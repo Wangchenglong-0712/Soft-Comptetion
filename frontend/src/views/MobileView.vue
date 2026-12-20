@@ -9,7 +9,6 @@ const wsOk = ref(false)
 const orders = ref([])
 const cards = ref([])
 const toast = ref('')
-const bookingLink = ref('')
 let offMsg = null
 let offStatus = null
 
@@ -22,16 +21,28 @@ const submitting = ref(false)
 const parseError = ref('')
 const createError = ref('')
 
+// 一句话改委托弹层
+const editOrder = ref(null)
+const editText = ref('')
+const editBusy = ref(false)
+const editError = ref('')
+
 const EXAMPLES = [
   '帮我盯后天福州到成都的特价机票，800 以内，一张，出现先问我',
+  '帮我盯下周福州到成都的机票，哪天便宜哪天走，直飞，经济舱，预算 800，一张',
+  '帮我盯福州到成都的往返机票，预算 1000，去程 2 月 14 日，回程 2 月 21 日，各一张',
   '帮我盯 2 月 14 日 MU5108 福州到成都的晚班机票，预算 800，两张，2 月 10 日前有效',
-  '帮我盯 2 月 15 日福州飞成都的机票，预算 900，一张，2 月 12 日前有效',
 ]
 
-const ACTIVE = ['draft', 'watching', 'triggered']
+const EDIT_EXAMPLES = ['预算改成 700', '改到后天出发', '改成两张', '只要直飞', '改到 3 月 1 日到 5 日之间']
+
+const ACTIVE = ['draft', 'watching', 'triggered', 'awaiting_payment']
+const CAN_CANCEL = ['draft', 'watching', 'triggered', 'awaiting_payment']
+const CAN_EDIT = ['draft', 'watching']
 const pendingCards = computed(() => cards.value.filter((c) => c.status === 'pending'))
 const activeOrders = computed(() => orders.value.filter((o) => ACTIVE.includes(o.status)))
 const finishedOrders = computed(() => orders.value.filter((o) => !ACTIVE.includes(o.status)))
+const payOrder = computed(() => orders.value.find((o) => o.status === 'awaiting_payment' && o.payment))
 
 async function refresh() {
   const [o, c] = await Promise.all([api.listOrders(), api.listCards()])
@@ -41,7 +52,7 @@ async function refresh() {
 
 function showToast(text) {
   toast.value = text
-  setTimeout(() => (toast.value = ''), 4500)
+  setTimeout(() => (toast.value = ''), 5000)
 }
 
 function notify(title, body) {
@@ -52,24 +63,54 @@ function notify(title, body) {
 
 function formatDate(dateStr) {
   if (!dateStr) return ''
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateStr))
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(dateStr))
   return m ? `${Number(m[2])}月${Number(m[3])}日` : String(dateStr)
 }
 
-function orderMeta(o) {
+const TIME_LABEL = { 早: '早班', 午: '中午', 晚: '晚班' }
+const CABIN_LABEL = { economy: '经济舱', business: '商务舱', first: '头等舱' }
+
+function prefParts(c) {
   const parts = []
+  if (c.time_pref) parts.push(TIME_LABEL[c.time_pref] || c.time_pref)
+  if (c.direct_only === 'true') parts.push('只看直飞')
+  if (c.cabin) parts.push(CABIN_LABEL[c.cabin] || c.cabin)
+  if (c.airline) parts.push(c.airline)
+  if (c.flight_no) parts.push(String(c.flight_no).replace(/,/g, '、'))
+  return parts
+}
+
+function orderMeta(o) {
   const c = o.conditions || {}
-  if (c.date) parts.push(formatDate(c.date))
-  if (c.time_pref) parts.push({ 早: '早班', 午: '中午', 晚: '晚班' }[c.time_pref] || c.time_pref)
+  const parts = []
+  if (c.round_trip === '1') {
+    parts.push(`去 ${formatDate(c.date)}`)
+    parts.push(`回 ${formatDate(c.back_date)}`)
+  } else if (c.date_start && c.date_end) {
+    parts.push(`${formatDate(c.date_start)}–${formatDate(c.date_end)} 任一天`)
+  } else if (c.date) {
+    parts.push(formatDate(c.date))
+  }
+  parts.push(...prefParts(c))
   if (o.quantity != null) parts.push(`${o.quantity} 张`)
   if (o.budget_max != null) parts.push(`预算 ¥${o.budget_max} 以内`)
   return parts.join(' · ')
 }
 
-function specDate(spec) {
-  const d = spec.conditions && spec.conditions.date
-  return d ? formatDate(d) : '不限'
+function specWhen(spec) {
+  const c = spec.conditions || {}
+  if (c.round_trip === '1') return `去 ${formatDate(c.date)} · 回 ${formatDate(c.back_date)}`
+  if (c.date_start && c.date_end) return `${formatDate(c.date_start)}–${formatDate(c.date_end)} 任一天`
+  if (c.date) return formatDate(c.date)
+  return '不限'
 }
+
+function specPrefs(spec) {
+  const joined = prefParts(spec.conditions || {}).join(' · ')
+  return joined || '不限'
+}
+
+/* ---------- 新建委托 ---------- */
 
 function openSheet() {
   parsedSpec.value = null
@@ -116,15 +157,15 @@ async function submitOrder() {
   }
 }
 
+/* ---------- 决策卡确认 / 拒绝 ---------- */
+
 async function onConfirm(card) {
   try {
     const { booking } = await api.confirmCard(card.id)
     if (booking.mode === 'booking_link') {
-      bookingLink.value = booking.url
-      showToast('已帮你锁定，最后去官方页面付款')
-      notify('替你等 · 已帮你锁定', '请到飞猪官方页面完成付款')
+      showToast('已帮你锁价，去飞猪官方页面付款吧')
+      notify('替你等 · 已帮你锁价', '请到飞猪官方页面完成付款')
     } else {
-      bookingLink.value = ''
       showToast(`订好了，订单号 ${booking.order_no}`)
       notify('替你等 · 订好了', booking.order_no)
     }
@@ -143,6 +184,77 @@ async function onReject(card) {
   } catch (e) {
     showToast(e.message)
     await refresh()
+  }
+}
+
+/* ---------- 付款闭环 ---------- */
+
+async function confirmPay(order) {
+  try {
+    const { order: updated, done } = await api.confirmPayment(order.id)
+    if (done) showToast('已确认付款，订好了')
+    else showToast(`已确认付款，继续帮你盯剩下的 ${updated.quantity} 张`)
+    await refresh()
+  } catch (e) {
+    showToast(e.message)
+    await refresh()
+  }
+}
+
+async function abandonPay(order) {
+  try {
+    await api.abandonPayment(order.id)
+    showToast('好，没付就继续帮你盯着')
+    await refresh()
+  } catch (e) {
+    showToast(e.message)
+    await refresh()
+  }
+}
+
+/* ---------- 一句话改委托 ---------- */
+
+function openEdit(order) {
+  editOrder.value = order
+  editText.value = ''
+  editError.value = ''
+}
+
+function closeEdit() {
+  editOrder.value = null
+}
+
+function formatChanges(changes) {
+  const label = {
+    budget_max: '预算', quantity: '数量', date: '出发日期', date_start: '起始日', date_end: '结束日',
+    time_pref: '时段', direct_only: '只看直飞', cabin: '舱等', airline: '航司',
+    flight_no: '航班号', valid_until: '有效期', back_date: '回程',
+  }
+  const val = (k, v) => {
+    if (v === null || v === undefined) return '不限'
+    if (k === 'direct_only') return v === 'true' ? '只看直飞' : String(v)
+    if (k === 'cabin') return CABIN_LABEL[v] || String(v)
+    if (k === 'budget_max') return `¥${v}`
+    return String(v)
+  }
+  return Object.entries(changes)
+    .map(([k, pair]) => `${label[k] || k} ${val(k, pair[0])} → ${val(k, pair[1])}`)
+    .join('；')
+}
+
+async function submitEdit() {
+  if (!editOrder.value || !editText.value.trim()) return
+  editBusy.value = true
+  editError.value = ''
+  try {
+    const { changes } = await api.updateOrder(editOrder.value.id, editText.value)
+    showToast(`改好了：${formatChanges(changes)}`)
+    editOrder.value = null
+    await refresh()
+  } catch (e) {
+    editError.value = e.message
+  } finally {
+    editBusy.value = false
   }
 }
 
@@ -167,7 +279,11 @@ onMounted(async () => {
       showToast(`「${msg.target}」快到期了，还没蹲到`)
       await refresh()
     }
-    if (msg.type === 'event' || msg.type === 'card_update') {
+    if (msg.type === 'departure_warning') {
+      showToast(`「${msg.target}」${msg.days_left}就出发了，还没蹲到，要不要放宽点条件？`)
+      await refresh()
+    }
+    if (msg.type === 'event' || msg.type === 'card_update' || msg.type === 'order_update') {
       await refresh()
     }
   })
@@ -204,12 +320,17 @@ onUnmounted(() => {
       />
     </section>
 
-    <section v-if="bookingLink" class="pay-banner">
-      <div class="pay-text">
-        <strong>已帮你锁定，差最后一步</strong>
-        <p>请到飞猪官方页面完成付款</p>
+    <section v-if="payOrder" class="pay-card">
+      <div class="pay-top">
+        <span class="pay-pill">已帮你锁价</span>
+        <span class="pay-amt">¥{{ payOrder.payment.total }}<span class="pay-unit">（{{ payOrder.payment.quantity }} 张）</span></span>
       </div>
-      <a class="btn green small" :href="bookingLink" target="_blank" rel="noopener">去付款 →</a>
+      <p class="pay-tip">{{ payOrder.target }} · 请到飞猪官方页面完成付款（AI 不会替你付钱）</p>
+      <a class="btn green block" :href="payOrder.payment.url" target="_blank" rel="noopener">去飞猪付款 →</a>
+      <div class="pay-actions">
+        <button class="btn ghost small" @click="abandonPay(payOrder)">没付，继续盯</button>
+        <button class="btn primary small" @click="confirmPay(payOrder)">我已经付好了</button>
+      </div>
     </section>
 
     <section class="m-section">
@@ -228,7 +349,10 @@ onUnmounted(() => {
         </div>
         <div class="o-side">
           <StatusBadge :status="o.status" />
-          <button class="link-btn" @click="cancelOrder(o.id)">取消</button>
+          <div class="o-actions">
+            <button v-if="CAN_EDIT.includes(o.status)" class="link-btn" @click="openEdit(o)">改一下</button>
+            <button v-if="CAN_CANCEL.includes(o.status)" class="link-btn" @click="cancelOrder(o.id)">取消</button>
+          </div>
         </div>
       </div>
     </section>
@@ -250,6 +374,7 @@ onUnmounted(() => {
       <button class="btn primary block" @click="openSheet">＋ 说一句，让它帮我盯</button>
     </div>
 
+    <!-- 新建委托弹层 -->
     <div v-if="sheetOpen" class="sheet-mask" @click.self="closeSheet">
       <div class="sheet">
         <div class="sheet-head">
@@ -279,7 +404,8 @@ onUnmounted(() => {
         <template v-else>
           <div class="preview">
             <div class="pv-row"><span>盯什么</span><b>{{ parsedSpec.target || '—' }}</b></div>
-            <div class="pv-row"><span>哪天</span><b>{{ specDate(parsedSpec) }}</b></div>
+            <div class="pv-row"><span>哪天</span><b>{{ specWhen(parsedSpec) }}</b></div>
+            <div class="pv-row"><span>偏好</span><b>{{ specPrefs(parsedSpec) }}</b></div>
             <div class="pv-row"><span>要几张</span><b>{{ parsedSpec.quantity != null ? parsedSpec.quantity + ' 张' : '—' }}</b></div>
             <div class="pv-row"><span>每张最多</span><b>{{ parsedSpec.budget_max != null ? '¥' + parsedSpec.budget_max : '不限' }}</b></div>
           </div>
@@ -294,6 +420,24 @@ onUnmounted(() => {
             </button>
           </div>
         </template>
+      </div>
+    </div>
+
+    <!-- 一句话改委托弹层 -->
+    <div v-if="editOrder" class="sheet-mask" @click.self="closeEdit">
+      <div class="sheet">
+        <div class="sheet-head">
+          <h2>想怎么改「{{ editOrder.target }}」？</h2>
+          <button class="x" @click="closeEdit">✕</button>
+        </div>
+        <textarea v-model="editText" rows="2" placeholder="比如：预算改成 700、改到后天出发、只要直飞"></textarea>
+        <div class="examples">
+          <button v-for="e in EDIT_EXAMPLES" :key="e" class="ex" @click="editText = e">{{ e }}</button>
+        </div>
+        <p v-if="editError" class="err">{{ editError }}</p>
+        <button class="btn primary block" :disabled="editBusy || !editText.trim()" @click="submitEdit">
+          {{ editBusy ? '正在改…' : '就按这个改' }}
+        </button>
       </div>
     </div>
 
@@ -357,23 +501,34 @@ onUnmounted(() => {
 .o-main { flex: 1; min-width: 0; }
 .o-title { font-size: 15px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .o-meta { font-size: 12.5px; color: var(--text-3); margin-top: 3px; }
-.o-side { display: flex; align-items: center; gap: 8px; flex: none; }
-.link-btn { font-size: 13px; color: var(--text-3); padding: 4px 2px; }
-.link-btn:hover { color: var(--red); }
+.o-side { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; flex: none; }
+.o-actions { display: flex; gap: 10px; }
+.link-btn { font-size: 13px; color: var(--text-3); padding: 2px 0; }
+.link-btn:hover { color: var(--primary); }
 
-.pay-banner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  background: var(--green-soft);
-  border: 1px solid #bfe8d4;
-  border-radius: var(--radius);
-  padding: 12px 14px;
-  margin-bottom: 14px;
+/* 待付款卡片 */
+.pay-card {
+  background: #fff;
+  border: 1px solid #f3d9a4;
+  border-radius: 16px;
+  padding: 16px;
+  margin-bottom: 16px;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04), 0 6px 22px rgba(201, 122, 6, 0.12);
 }
-.pay-text strong { display: block; font-size: 14px; color: #0b6b47; }
-.pay-text p { font-size: 12.5px; color: #2f7f5f; margin-top: 2px; }
+.pay-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
+.pay-pill {
+  background: var(--amber-soft);
+  color: var(--amber);
+  font-weight: 700;
+  font-size: 13px;
+  padding: 3px 10px;
+  border-radius: 999px;
+}
+.pay-amt { font-size: 24px; font-weight: 700; }
+.pay-unit { font-size: 12.5px; font-weight: 400; color: var(--text-3); }
+.pay-tip { font-size: 13px; color: var(--text-2); margin-bottom: 12px; }
+.pay-actions { display: flex; justify-content: space-between; gap: 10px; margin-top: 10px; }
+.pay-actions .btn { flex: 1; }
 
 .foot-note { text-align: center; font-size: 12px; color: var(--text-3); margin: 22px 0 8px; }
 
@@ -468,7 +623,7 @@ textarea:focus { border-color: var(--primary); background: #fff; }
   font-size: 14px;
 }
 .pv-row:last-child { border-bottom: none; }
-.pv-row span { color: var(--text-3); }
+.pv-row span { color: var(--text-3); flex: none; }
 .pv-row b { font-weight: 600; text-align: right; }
 
 .followups {

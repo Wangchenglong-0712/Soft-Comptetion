@@ -31,6 +31,9 @@ export const api = {
   getOrder: (id) => request(`/orders/${id}`),
   activateOrder: (id) => request(`/orders/${id}/activate`, { method: 'POST' }),
   cancelOrder: (id) => request(`/orders/${id}/cancel`, { method: 'POST' }),
+  updateOrder: (id, text) => request(`/orders/${id}/update`, { method: 'POST', body: { text } }),
+  confirmPayment: (id) => request(`/orders/${id}/payment/confirm`, { method: 'POST' }),
+  abandonPayment: (id) => request(`/orders/${id}/payment/abandon`, { method: 'POST' }),
   orderReceipts: (id) => request(`/orders/${id}/receipts`),
   // 决策卡
   listCards: () => request('/cards'),
@@ -42,4 +45,5 @@ export const api = {
   resetDemo: () => request('/demo/reset', { method: 'POST' }),
   seedDemo: () => request('/demo/seed', { method: 'POST' }),
   pollRealFlights: () => request('/demo/poll', { method: 'POST' }),
+  listPolls: (limit = 20) => request(`/flight/polls?limit=${limit}`),
 }

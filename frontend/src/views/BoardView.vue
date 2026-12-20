@@ -6,6 +6,8 @@ import StatusBadge from '../components/StatusBadge.vue'
 
 const orders = ref([])
 const receipts = ref([])
+const polls = ref([])
+const rightTab = ref('receipts')
 const wsOk = ref(false)
 const feed = reactive([])
 let offMsg = null
@@ -26,6 +28,9 @@ async function refreshOrders() {
 }
 async function refreshReceipts() {
   receipts.value = (await api.listReceipts(30)).receipts
+}
+async function refreshPolls() {
+  polls.value = (await api.listPolls(20)).polls
 }
 
 function nowText() {
@@ -89,7 +94,7 @@ async function pollRealFlights() {
         meta: `直达 ${stats.directs ?? 0} 班 · 命中 ${stats.events} 个`,
       })
     }
-    await Promise.all([refreshOrders(), refreshReceipts()])
+    await Promise.all([refreshOrders(), refreshReceipts(), refreshPolls()])
   } catch (e) {
     pushFeed({ kind: 'error', title: `真实巡检不可用：${e.message}`, meta: '' })
   }
@@ -98,7 +103,7 @@ async function pollRealFlights() {
 async function resetDemo() {
   await api.resetDemo()
   feed.splice(0)
-  await Promise.all([refreshOrders(), refreshReceipts()])
+  await Promise.all([refreshOrders(), refreshReceipts(), refreshPolls()])
 }
 
 async function seedDemo() {
@@ -109,7 +114,7 @@ async function seedDemo() {
     title: `已预置 ${res.orders.length} 条示例任务`,
     meta: '手机端再说一句，演示你自己的委托',
   })
-  await Promise.all([refreshOrders(), refreshReceipts()])
+  await Promise.all([refreshOrders(), refreshReceipts(), refreshPolls()])
 }
 
 async function cancelOrder(id) {
@@ -121,16 +126,41 @@ async function cancelOrder(id) {
   await refreshOrders()
 }
 
+function _fmtChange(k, v) {
+  if (v === null || v === undefined) return '不限'
+  if (k === 'direct_only') return v === 'true' ? '只看直飞' : String(v)
+  if (k === 'budget_max') return `¥${v}`
+  return String(v)
+}
+
+function formatChanges(changes) {
+  const label = {
+    budget_max: '预算', quantity: '数量', date: '出发日', date_start: '起始日', date_end: '结束日',
+    time_pref: '时段', direct_only: '直飞', cabin: '舱等', airline: '航司', flight_no: '航班号', valid_until: '有效期',
+  }
+  return Object.entries(changes || {})
+    .map(([k, pair]) => `${label[k] || k} ${_fmtChange(k, pair[0])} → ${_fmtChange(k, pair[1])}`)
+    .join('；')
+}
+
 function receiptSummary(r) {
   const d = r.detail || {}
   if (r.action === 'executed') {
     if (d.mode === 'booking_link') {
-      return `¥${d.price} × ${d.quantity} · 已锁定价，等用户到官方页面付款`
+      return `¥${d.price} × ${d.quantity} · 已锁价，等用户到官方页面付款`
     }
     return `订单 ${d.order_no} · 总价 ¥${d.total_price}`
   }
+  if (r.action === 'price_locked') {
+    return `已锁价 ¥${d.price} × ${d.quantity}，等用户去官方页面付款（AI 不代付）`
+  }
+  if (r.action === 'payment_confirmed') return `用户已付款 · ${d.quantity} 张 · 共 ¥${d.total_price}`
+  if (r.action === 'payment_abandoned') return '用户没付款，回蹲守继续盯'
   if (r.action === 'blocked') return (d.violations || []).join('；')
-  if (r.action === 'updated') return `数量 ${d.quantity_before} → ${d.quantity_after}（${d.reason}）`
+  if (r.action === 'updated') {
+    if (d.source === 'user_edit') return `用户改单：${formatChanges(d.changes)}`
+    return `数量 ${d.quantity_before} → ${d.quantity_after}（${d.reason}）`
+  }
   if (r.action === 'execution_failed') return d.reason
   if (r.action === 'matched') return (d.reasons || []).join('；')
   if (r.action === 'created') {
@@ -175,13 +205,20 @@ onMounted(async () => {
         meta: `还有 ${msg.hours_left} 小时，还没蹲到`,
       })
     }
-    if (msg.type === 'card_update') {
+    if (msg.type === 'departure_warning') {
+      pushFeed({
+        kind: 'warn',
+        title: `快出发了：${msg.target}`,
+        meta: `${msg.days_left}就出发，还没蹲到——要不要放宽预算或日期？`,
+      })
+    }
+    if (msg.type === 'card_update' || msg.type === 'order_update') {
       refreshOrders()
       refreshReceipts()
     }
   })
   offStatus = onWSStatus((ok) => (wsOk.value = ok))
-  await Promise.all([refreshOrders(), refreshReceipts()])
+  await Promise.all([refreshOrders(), refreshReceipts(), refreshPolls()])
 })
 
 onUnmounted(() => {
@@ -231,7 +268,7 @@ onUnmounted(() => {
           <div class="o-side">
             <StatusBadge :status="o.status" />
             <button
-              v-if="['draft', 'watching', 'triggered'].includes(o.status)"
+              v-if="['draft', 'watching', 'triggered', 'awaiting_payment'].includes(o.status)"
               class="link-btn"
               @click="cancelOrder(o.id)"
             >取消</button>
@@ -253,13 +290,32 @@ onUnmounted(() => {
       </section>
 
       <section class="panel b-col">
-        <div class="col-head"><h2>操作记录</h2></div>
-        <div v-if="!receipts.length" class="empty">暂无记录</div>
-        <div v-for="r in receipts" :key="r.id" class="r-row">
-          <StatusBadge :status="r.action" />
-          <div class="r-body">{{ receiptSummary(r) }}</div>
-          <span class="ts">{{ r.created_at_local }}</span>
+        <div class="col-head">
+          <h2>{{ rightTab === 'receipts' ? '操作记录' : '巡检记录' }}</h2>
+          <div class="col-tabs">
+            <button class="tab-btn" :class="{ active: rightTab === 'receipts' }" @click="rightTab = 'receipts'">操作</button>
+            <button class="tab-btn" :class="{ active: rightTab === 'polls' }" @click="rightTab = 'polls'">真巡检</button>
+          </div>
         </div>
+        <template v-if="rightTab === 'receipts'">
+          <div v-if="!receipts.length" class="empty">暂无记录</div>
+          <div v-for="r in receipts" :key="r.id" class="r-row">
+            <StatusBadge :status="r.action" />
+            <div class="r-body">{{ receiptSummary(r) }}</div>
+            <span class="ts">{{ r.created_at_local }}</span>
+          </div>
+        </template>
+        <template v-else>
+          <div v-if="!polls.length" class="empty">还没有真实巡检记录。点上面「真实巡检（飞猪）」试试。</div>
+          <div v-for="p in polls" :key="p.id" class="r-row">
+            <div class="r-body">
+              <div class="poll-route">{{ p.route }} · {{ p.date }}</div>
+              <div v-if="p.failed" class="poll-failed">查询失败（已自动重试）</div>
+              <div v-else class="muted">直达 {{ p.directs }} 班 · 最低 ¥{{ p.min_price ?? '—' }} · 命中 {{ p.hits }} 单</div>
+            </div>
+            <span class="ts">{{ p.checked_at_local }}</span>
+          </div>
+        </template>
       </section>
     </main>
 
@@ -321,6 +377,11 @@ onUnmounted(() => {
 .b-col { padding: 14px 14px 10px; max-height: calc(100vh - 230px); overflow: auto; }
 .col-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
 .col-head h2 { font-size: 15px; font-weight: 700; }
+.col-tabs { margin-left: auto; display: flex; gap: 4px; background: var(--bg-soft); padding: 2px; border-radius: 8px; }
+.tab-btn { font-size: 12px; padding: 3px 9px; border-radius: 6px; color: var(--text-3); }
+.tab-btn.active { background: #fff; color: var(--text); font-weight: 600; box-shadow: 0 1px 2px rgba(16, 24, 40, 0.08); }
+.poll-route { font-size: 13px; font-weight: 600; color: var(--text); }
+.poll-failed { color: var(--red); font-size: 12px; }
 .count {
   font-size: 12px;
   color: var(--text-3);
