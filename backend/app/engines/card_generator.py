@@ -69,18 +69,27 @@ class CardGenerator:
         if rule_result.match_level is MatchLevel.PARTIAL:
             alternatives.insert(0, f"部分接受: 先要 {available} {unit}，系统继续蹲剩余")
 
-        # 机票场景：同航线竞品现价对比（涨价世界里的"货比三家"）
-        if self._board is not None and event.get("source") == "flight":
-            route = payload.get("route")
-            if route:
-                for alt in self._board.current_prices(
-                    route, exclude=payload.get("flight_no"), limit=2
-                ):
+        # 机票场景：同航线竞品现价对比（真实源事件自带 competitors 优先）
+        if event.get("source") == "flight":
+            competitors = payload.get("competitors") or []
+            if competitors:
+                for alt in competitors[:2]:
                     time_text = f"（{alt['depart_time']} 起飞）" if alt.get("depart_time") else ""
                     alternatives.insert(
                         0,
                         f"对比 {alt['flight_no']}{time_text}: 现价 ¥{alt['price']} · 余 {alt['seats']} 张",
                     )
+            elif self._board is not None:
+                route = payload.get("route")
+                if route:
+                    for alt in self._board.current_prices(
+                        route, exclude=payload.get("flight_no"), limit=2
+                    ):
+                        time_text = f"（{alt['depart_time']} 起飞）" if alt.get("depart_time") else ""
+                        alternatives.insert(
+                            0,
+                            f"对比 {alt['flight_no']}{time_text}: 现价 ¥{alt['price']} · 余 {alt['seats']} 张",
+                        )
 
         # 真实世界增强：出行类决策附带目的地天气预报（高德 API，可缺失）
         weather = None

@@ -68,7 +68,51 @@ class Executor:
             )
 
             service = self._services.get(order.category)
-            if service is None:
+            # 真实源（飞猪 FlyAI）：官方链接下单模式——AI 锁定意向价，
+            # 支付由用户在官方渠道自助完成，绝不代付
+            booking_url = str(payload.get("booking_url") or "")
+            if booking_url:
+                record_receipt(
+                    session,
+                    order.id,
+                    ReceiptAction.EXECUTED,
+                    {
+                        "card_id": card.id,
+                        "mode": "booking_link",
+                        "booking_url": booking_url,
+                        "flight_no": payload.get("flight_no"),
+                        "price": card.price,
+                        "quantity": card.quantity,
+                        "total_price": card.price * card.quantity,
+                        "note": "AI 已锁定意向价，请在官方链接自助完成支付",
+                    },
+                )
+                remaining = order.quantity - card.quantity
+                if remaining > 0:
+                    record_receipt(
+                        session,
+                        order.id,
+                        ReceiptAction.UPDATED,
+                        {
+                            "quantity_before": order.quantity,
+                            "quantity_after": remaining,
+                            "reason": "部分接受，继续蹲守剩余",
+                        },
+                    )
+                    order.quantity = remaining
+                    transition(order, OrderStatus.WATCHING)
+                else:
+                    order.quantity = remaining
+                    transition(order, OrderStatus.EXECUTED)
+                booking_dict = {
+                    "mode": "booking_link",
+                    "url": booking_url,
+                    "order_no": f"LINK-{card.id}",
+                    "unit_price": card.price,
+                    "quantity": card.quantity,
+                    "total_price": card.price * card.quantity,
+                }
+            elif service is None:
                 transition(order, OrderStatus.WATCHING)
                 card.status = CardStatus.EXPIRED
                 record_receipt(

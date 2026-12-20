@@ -35,7 +35,12 @@ def test_spa_fallback_only_active_with_dist(db_engine, monkeypatch, tmp_path):
     monkeypatch.setattr("app.main.FRONTEND_DIST", tmp_path / "no-dist")
     session_factory = sessionmaker(bind=db_engine, expire_on_commit=False)
     runtime = build_runtime(
-        session_factory, settings=Settings(database_url="sqlite://", gaode_api_key=None)
+        session_factory,
+        settings=Settings(
+            database_url="sqlite://",
+            gaode_api_key=None,
+            real_flight_enabled=False,
+        ),
     )
     with TestClient(create_app(runtime=runtime)) as bare_client:
         assert bare_client.get("/board").status_code == 404

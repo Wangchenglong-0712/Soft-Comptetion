@@ -60,12 +60,25 @@ async def sweep_now(rt: Runtime = Depends(get_runtime)) -> dict:
     return {"stats": rt.sweeper.sweep_once()}
 
 
+@router.post("/poll")
+async def poll_real_flights(rt: Runtime = Depends(get_runtime)) -> dict:
+    """手动触发一轮真实盯票巡检（飞猪现价，演示不必等调度周期）。"""
+    if rt.real_flight_poller is None:
+        raise HTTPException(
+            status_code=409,
+            detail="真实盯票未启用：在 backend/.env 中设置 REAL_FLIGHT_ENABLED=true 并重启服务",
+        )
+    return {"stats": rt.real_flight_poller.poll_once()}
+
+
 @router.post("/reset")
 async def reset_demo(rt: Runtime = Depends(get_runtime)) -> dict:
-    """清空演示数据 + Mock 库存，彩排可反复进行。"""
+    """清空演示数据 + Mock 库存 + 真实盯票防重状态，彩排可反复进行。"""
     rt.mock_ticket.reset()
     rt.mock_restaurant.reset()
     rt.mock_flight.reset()
+    if rt.real_flight_poller is not None:
+        rt.real_flight_poller.reset_notified()
     with rt.session_factory.begin() as session:
         for model in (DecisionCard, Receipt, MonitorEvent, DelegationOrder):
             session.query(model).delete()

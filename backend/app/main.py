@@ -39,8 +39,18 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
         rt.ws_notifier.bind_loop(asyncio.get_running_loop())
         # 清扫器后台任务：卡片超时释放 / 有效期放弃 / 临近截止提醒
         sweep_task = asyncio.create_task(rt.sweeper.run_forever(interval_seconds=30.0))
+        # 真实盯票后台任务（开关启用时）：飞猪现价轮询
+        poll_task = None
+        if rt.real_flight_poller is not None:
+            poll_task = asyncio.create_task(
+                rt.real_flight_poller.run_forever(
+                    interval_seconds=rt.settings.real_flight_interval_seconds
+                )
+            )
         yield
         sweep_task.cancel()
+        if poll_task is not None:
+            poll_task.cancel()
 
     app = FastAPI(
         title="wait4you · 替你等",

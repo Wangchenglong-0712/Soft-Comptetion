@@ -28,6 +28,7 @@ from app.mock import (
 from app.services.event_bus import EventBus
 from app.services.llm_client import DeepSeekClient
 from app.services.order_service import OrderService
+from app.services.real_flight import FlyAISource, RealFlightPoller
 from app.services.sweeper import Sweeper
 from app.services.weather import AmapWeatherClient
 from app.services.ws_notifier import ConnectionManager, WSNotifier
@@ -48,6 +49,7 @@ class Runtime:
     card_generator: Any  # CardGenerator（避免循环导入用 Any 注解）
     executor: Executor
     sweeper: Sweeper
+    real_flight_poller: "RealFlightPoller | None"
     mock_ticket: MockTicketService
     mock_restaurant: MockRestaurantService
     mock_flight: MockFlightService
@@ -101,6 +103,13 @@ def build_runtime(
     # 清扫器：卡片超时释放 / 有效期自动放弃 / 临近截止提醒
     sweeper = Sweeper(session_factory, ws_notifier)
 
+    # 真实盯票（飞猪 FlyAI）：开关启用时装配，事件走同一条总线
+    real_flight_poller = None
+    if settings.real_flight_enabled:
+        real_flight_poller = RealFlightPoller(
+            session_factory, bus, FlyAISource(settings.flyai_cli_path)
+        )
+
     # 看板时间线：所有原始事件（含黄牛）都广播给前端
     bus.subscribe(ws_notifier.push_event)
 
@@ -116,6 +125,7 @@ def build_runtime(
         card_generator=card_generator,
         executor=executor,
         sweeper=sweeper,
+        real_flight_poller=real_flight_poller,
         mock_ticket=mock_ticket,
         mock_restaurant=mock_restaurant,
         mock_flight=mock_flight,
