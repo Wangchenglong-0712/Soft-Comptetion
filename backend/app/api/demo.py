@@ -39,7 +39,7 @@ _SCENARIOS = {
 
 
 @router.post("/inject/{scenario}")
-async def inject_event(
+def inject_event(
     scenario: str,
     deadline_minutes: int | None = None,
     rt: Runtime = Depends(get_runtime),
@@ -47,22 +47,22 @@ async def inject_event(
     """现场注入事件（演示高光），驱动全链路。
 
     deadline_minutes：临时缩短确认窗口（演示"超时自动释放"用），
-    注入完成即恢复默认 15 分钟。
+    仅对本次注入生效（线程隔离的 override，不修改全局默认窗口）。
+    同步路由走线程池：事件处理里的同步 DB / 高德天气调用不阻塞事件循环。
     """
     attr = _SCENARIOS.get(scenario)
     if attr is None:
         raise HTTPException(status_code=404, detail=f"未知演示场景: {scenario}")
     if deadline_minutes is not None:
-        rt.card_generator.window = deadline_minutes
-    try:
+        with rt.card_generator.window_override(deadline_minutes):
+            event = getattr(rt.injector, attr)()
+    else:
         event = getattr(rt.injector, attr)()
-    finally:
-        rt.card_generator.window = 15  # 恢复默认确认窗口
     return {"event": event}
 
 
 @router.post("/sweep")
-async def sweep_now(rt: Runtime = Depends(get_runtime)) -> dict:
+def sweep_now(rt: Runtime = Depends(get_runtime)) -> dict:
     """手动触发一轮清扫（演示超时释放不必等 30 秒调度）。"""
     return {"stats": rt.sweeper.sweep_once()}
 
@@ -79,7 +79,7 @@ def poll_real_flights(rt: Runtime = Depends(get_runtime)) -> dict:
 
 
 @router.post("/reset")
-async def reset_demo(rt: Runtime = Depends(get_runtime)) -> dict:
+def reset_demo(rt: Runtime = Depends(get_runtime)) -> dict:
     """清空演示数据 + Mock 库存（含价格快照/巡检日志），彩排可反复进行。"""
     rt.mock_ticket.reset()
     rt.mock_restaurant.reset()
@@ -158,9 +158,9 @@ def _seed_specs() -> list[tuple[str, dict]]:
 
 
 @router.post("/seed")
-async def seed_demo(rt: Runtime = Depends(get_runtime)) -> dict:
-    """重置 + 预置 4 条蹲守中的示例委托单（看板开场画面）。"""
-    await reset_demo(rt)
+def seed_demo(rt: Runtime = Depends(get_runtime)) -> dict:
+    """重置 + 预置 3 条蹲守中的示例委托单（看板开场画面）。"""
+    reset_demo(rt)
     created = []
     for user_id, fields in _seed_specs():
         spec = ParsedOrderSpec(**fields, parse_mode="rules")

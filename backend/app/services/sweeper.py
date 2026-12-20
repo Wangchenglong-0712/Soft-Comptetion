@@ -148,7 +148,8 @@ class Sweeper:
         """后台周期任务；异常绝不外泄（长事务容错）。"""
         while True:
             try:
-                self.sweep_once()
+                # 同步 DB/通知放到线程池，避免偶发锁等待阻塞事件循环
+                await asyncio.to_thread(self.sweep_once)
             except Exception:  # noqa: BLE001
                 logger.exception("清扫任务异常，本轮跳过")
             await asyncio.sleep(interval_seconds)

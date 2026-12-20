@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import contextvars
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import timedelta
 
 from sqlalchemy.orm import Session
@@ -16,6 +19,11 @@ _EVENT_TITLE = {
     EventType.VACANCY: "空位出现",
     EventType.PRICE_DROP: "降价出现",
 }
+
+# 单次事件级别的确认窗口覆盖（如同一线程链路的演示注入），线程/协程隔离，不改全局默认窗口
+_WINDOW_OVERRIDE: contextvars.ContextVar[int | None] = contextvars.ContextVar(
+    "w4u_confirm_window_override", default=None
+)
 
 
 def _md(date_str: str | None) -> str:
@@ -57,6 +65,19 @@ class CardGenerator:
     def bind_price_board(self, board) -> None:
         """注入同航线价格看板（MockFlightService），用于竞品对比。"""
         self._board = board
+
+    @contextmanager
+    def window_override(self, minutes: int) -> Iterator[None]:
+        """在 with 块内（同一线程/上下文）临时覆盖确认窗口分钟数，退出即恢复。"""
+        token = _WINDOW_OVERRIDE.set(max(0, int(minutes)))
+        try:
+            yield
+        finally:
+            _WINDOW_OVERRIDE.reset(token)
+
+    def _effective_window(self) -> int:
+        override = _WINDOW_OVERRIDE.get()
+        return self._window if override is None else override
 
     def generate(
         self,
@@ -144,7 +165,7 @@ class CardGenerator:
             title=title,
             price=int(payload.get("price") or 0),
             quantity=deal_quantity,
-            deadline_at=self._now_fn() + timedelta(minutes=self._window),
+            deadline_at=self._now_fn() + timedelta(minutes=self._effective_window()),
             alternatives=alternatives,
             comparisons=comparisons,
             reasons=list(rule_result.reasons),

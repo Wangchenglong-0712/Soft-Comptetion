@@ -14,7 +14,7 @@ router = APIRouter(prefix="/flight", tags=["flight"])
 
 
 @router.get("/polls")
-async def list_polls(limit: int = 20, rt: Runtime = Depends(get_runtime)) -> dict:
+def list_polls(limit: int = 20, rt: Runtime = Depends(get_runtime)) -> dict:
     limit = max(1, min(limit, 100))
     with rt.session_factory() as session:
         rows = session.scalars(
