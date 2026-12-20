@@ -3,20 +3,25 @@
 用法（先在 backend/ 启动服务：uvicorn app.main:app --port 8000）：
     C:/miniconda3/envs/dasai/python.exe -X utf8 scripts/smoke_demo.py
 
+可用环境变量覆盖：W4U_BASE_URL（默认 http://127.0.0.1:8000）、
+W4U_ADMIN_TOKEN（默认 wait4you-admin，需与 backend/.env 的 ADMIN_TOKEN 一致）。
+
 彩排前跑一遍，链路健康才开演；任何一步失败立即退出码 1。
 """
 
 from __future__ import annotations
 
 import json
+import os
 import sys
 import threading
 
 import httpx
 from websockets.sync.client import connect as ws_connect
 
-BASE = "http://127.0.0.1:8000"
-WS_URL = "ws://127.0.0.1:8000/ws"
+BASE = os.environ.get("W4U_BASE_URL", "http://127.0.0.1:8000").rstrip("/")
+WS_URL = BASE.replace("http://", "ws://").replace("https://", "wss://") + "/ws"
+ADMIN_TOKEN = os.environ.get("W4U_ADMIN_TOKEN", "wait4you-admin")
 
 MAIN_TEXT = "帮我蹲2月14日MU5108福州到成都的晚班机票，预算800，两张，2月10日前有效"
 SOON_TEXT = "帮我蹲后天MU5209福州到成都的特价机票，预算800，一张，出现先问我"
@@ -36,7 +41,8 @@ def main() -> int:
 
     def listen() -> None:
         try:
-            with ws_connect(WS_URL) as sock:
+            # 两端分离后：WS 需携带管理员口令才能收到全量消息（card/blocked/event）
+            with ws_connect(f"{WS_URL}?admin_token={ADMIN_TOKEN}") as sock:
                 while not stop.is_set():
                     try:
                         received.append(json.loads(sock.recv(timeout=1)))
@@ -49,7 +55,9 @@ def main() -> int:
     listener.start()
 
     ok = True
-    with httpx.Client(base_url=BASE, timeout=20) as client:
+    # 管理员端接口（/api/cards、/api/receipts、/api/demo/*）需带 X-Admin-Token
+    headers = {"X-Admin-Token": ADMIN_TOKEN}
+    with httpx.Client(base_url=BASE, timeout=60, headers=headers) as client:
         client.post("/api/demo/reset")
 
         # 1) 一句话解析（DeepSeek 真调用：航线/晚班偏好/预算/数量）
@@ -72,7 +80,8 @@ def main() -> int:
         if card is None:
             print("!! 失败：注入降价后没有生成决策卡")
             return 1
-        has_compare = any("MU5209" in a for a in card["alternatives"])
+        comparisons = card.get("comparisons") or []
+        has_compare = any(c.get("flight_no") == "MU5209" for c in comparisons)
         print(
             f"[3] 决策卡: {card['title']} (¥{card['price']} x {card['quantity']})"
             + (" · 竞品对比 ✓" if has_compare else "")
