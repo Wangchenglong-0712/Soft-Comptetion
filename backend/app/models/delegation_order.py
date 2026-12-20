@@ -31,7 +31,7 @@ class DelegationOrder(Base):
     category: Mapped[OrderCategory] = mapped_column(str_enum(OrderCategory))
     conditions: Mapped[dict] = mapped_column(JSON, default=dict, comment="日期/时段等附加条件")
     quantity: Mapped[int] = mapped_column(Integer, default=1)
-    budget_max: Mapped[int] = mapped_column(Integer, comment="单件预算上限（元）")
+    budget_max: Mapped[int | None] = mapped_column(Integer, comment="单件预算上限（元）；为空表示不限预算")
     alternatives: Mapped[list] = mapped_column(JSON, default=list, comment="替代选项")
     valid_until: Mapped[datetime] = mapped_column(DateTime, comment="有效期（UTC naive）")
     notify_policy: Mapped[NotifyPolicy] = mapped_column(

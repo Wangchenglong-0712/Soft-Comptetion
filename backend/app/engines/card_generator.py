@@ -1,0 +1,60 @@
+"""决策卡生成器：把规则结果翻译成用户能秒懂的一锤定音卡片（设计方案 §4.5）。"""
+
+from __future__ import annotations
+
+from datetime import timedelta
+
+from sqlalchemy.orm import Session
+
+from app.engines.rule_engine import MatchLevel, RuleResult, event_available_quantity
+from app.enums import CardStatus, EventType
+from app.models import DelegationOrder, DecisionCard, MonitorEvent
+from app.services.clock import now_utc
+
+_EVENT_TITLE = {
+    EventType.REFUND: "退票出现",
+    EventType.VACANCY: "空位出现",
+    EventType.PRICE_DROP: "降价出现",
+}
+
+
+class CardGenerator:
+    def __init__(self, *, now_fn=None, confirm_window_minutes: int = 15) -> None:
+        self._now_fn = now_fn or now_utc
+        self._window = confirm_window_minutes
+
+    def generate(
+        self,
+        session: Session,
+        order: DelegationOrder,
+        event_row: MonitorEvent,
+        event: dict,
+        rule_result: RuleResult,
+    ) -> DecisionCard:
+        payload = event.get("payload") or {}
+        event_type = EventType(event["type"])
+        available = event_available_quantity(event)
+        unit = "位" if event.get("source") == "restaurant" else "张"
+
+        title = f"{order.target}：{_EVENT_TITLE[event_type]}！"
+        if rule_result.match_level is MatchLevel.PARTIAL:
+            title = f"{title}（仅剩 {available} {unit}）"
+
+        alternatives = list(order.alternatives or [])
+        if rule_result.match_level is MatchLevel.PARTIAL:
+            alternatives.insert(0, f"部分接受: 先要 {available} {unit}，系统继续蹲剩余")
+
+        card = DecisionCard(
+            order_id=order.id,
+            event_id=event_row.id,
+            title=title,
+            price=int(payload.get("price") or 0),
+            quantity=available,
+            deadline_at=self._now_fn() + timedelta(minutes=self._window),
+            alternatives=alternatives,
+            reasons=list(rule_result.reasons),
+            status=CardStatus.PENDING,
+        )
+        session.add(card)
+        session.flush()  # 让调用方立刻拿到 card.id
+        return card
