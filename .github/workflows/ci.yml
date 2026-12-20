@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  backend:
+    name: Backend tests + live smoke
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      # CI 内不调用真实外部服务：解析走规则兜底、不启用真实盯票、不配置密钥
+      DEEPSEEK_API_KEY: ""
+      GAODE_API_KEY: ""
+      REAL_FLIGHT_ENABLED: "false"
+      DATABASE_URL: "sqlite:///./data/ci.db"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install backend dependencies
+        working-directory: .
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install fastapi "uvicorn[standard]" websockets sqlalchemy pydantic pydantic-settings python-dotenv httpx pytest
+
+      - name: Run pytest (zero network, in-memory SQLite)
+        run: python -X utf8 -m pytest -q
+
+      - name: Smoke test against live server (rules fallback, Mock data)
+        run: |
+          python -X utf8 -m uvicorn app.main:app --host 127.0.0.1 --port 8000 > uvicorn.log 2>&1 &
+          for i in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:8000/health >/dev/null && break
+            sleep 1
+          done
+          python -X utf8 scripts/smoke_demo.py
+          status=$?
+          kill %1 || true
+          exit $status
+
+  frontend:
+    name: Frontend build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build production bundle
+        run: npm run build
