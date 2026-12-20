@@ -1,0 +1,101 @@
+"""委托单服务测试：落库、一人一单、生效与终止。"""
+
+from datetime import datetime
+
+import pytest
+from sqlalchemy import select
+
+from app.engines.order_parser import ParsedOrderSpec
+from app.enums import OrderCategory, OrderStatus, ReceiptAction
+from app.models import DelegationOrder, Receipt
+from app.services.clock import now_utc
+from app.services.order_service import DuplicateActiveOrderError, OrderService
+
+
+@pytest.fixture()
+def orders(session_factory) -> OrderService:
+    return OrderService(session_factory)
+
+
+def _spec(**overrides) -> ParsedOrderSpec:
+    defaults = dict(
+        target="梵高光影艺术展",
+        category=OrderCategory.TICKET,
+        quantity=2,
+        budget_max=200,
+        valid_until=datetime(2026, 12, 25, 15, 59, 59),  # naive UTC
+        raw_text="帮我蹲周六的梵高光影艺术展退票，预算200，两张",
+        parse_mode="rules",
+    )
+    defaults.update(overrides)
+    return ParsedOrderSpec(**defaults)
+
+
+def _actions(session_factory) -> list[ReceiptAction]:
+    with session_factory() as session:
+        rows = session.scalars(select(Receipt).order_by(Receipt.id)).all()
+        return [r.action for r in rows]
+
+
+def test_create_from_spec_writes_order_and_created_receipt(session_factory, orders):
+    order = orders.create_from_spec(_spec())
+
+    assert order.status is OrderStatus.DRAFT
+    assert order.quantity == 2
+    assert order.budget_max == 200
+    assert order.valid_until == datetime(2026, 12, 25, 15, 59, 59)
+
+    with session_factory() as session:
+        receipt = session.scalars(select(Receipt)).one()
+    assert receipt.action is ReceiptAction.CREATED
+    assert receipt.detail["parse_mode"] == "rules"
+    assert receipt.detail["input"].startswith("帮我蹲")
+
+
+def test_one_order_per_user_and_target(session_factory, orders):
+    orders.create_from_spec(_spec(), user_id="u_a")
+
+    with pytest.raises(DuplicateActiveOrderError):
+        orders.create_from_spec(_spec(), user_id="u_a")
+
+    # 不同用户不受一人一单限制
+    assert orders.create_from_spec(_spec(), user_id="u_b") is not None
+
+    # 取消（退出 ACTIVE 状态）后可重建
+    cancelled = orders.create_from_spec(_spec(target="海底捞·软件园店"), user_id="u_a")
+    orders.cancel(cancelled.id)
+    again = orders.create_from_spec(_spec(target="海底捞·软件园店"), user_id="u_a")
+    assert again.status is OrderStatus.DRAFT
+
+
+def test_activate_and_cancel_transitions_with_receipts(session_factory, orders):
+    order = orders.create_from_spec(_spec())
+
+    orders.activate(order.id)
+    with session_factory() as session:
+        assert session.get(DelegationOrder, order.id).status is OrderStatus.WATCHING
+    assert _actions(session_factory) == [ReceiptAction.CREATED, ReceiptAction.ACTIVATED]
+
+    orders.cancel(order.id)
+    with session_factory() as session:
+        assert session.get(DelegationOrder, order.id).status is OrderStatus.CANCELLED
+    assert _actions(session_factory) == [
+        ReceiptAction.CREATED,
+        ReceiptAction.ACTIVATED,
+        ReceiptAction.CANCELLED,
+    ]
+
+
+def test_defaults_for_missing_quantity_and_validity(session_factory, orders):
+    order = orders.create_from_spec(_spec(quantity=None, valid_until=None))
+
+    assert order.quantity == 1
+    assert order.valid_until > now_utc()  # 缺省有效期至少 7 天
+    from datetime import timedelta
+
+    assert order.valid_until < now_utc() + timedelta(days=8)
+
+
+def test_activate_missing_order_raises(session_factory, orders):
+    with pytest.raises(LookupError):
+        orders.activate(999)
