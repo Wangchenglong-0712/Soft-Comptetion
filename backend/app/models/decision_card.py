@@ -1,0 +1,39 @@
+"""可执行决策卡：条件满足时推送到手机的一锤定音卡片（设计方案 §4.5）"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import TYPE_CHECKING
+
+from sqlalchemy import JSON, DateTime, ForeignKey, Integer, String
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.enums import CardStatus
+
+from .base import Base, now_utc, str_enum
+
+if TYPE_CHECKING:
+    from .delegation_order import DelegationOrder
+
+
+class DecisionCard(Base):
+    __tablename__ = "decision_cards"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    order_id: Mapped[int] = mapped_column(ForeignKey("delegation_orders.id"), index=True)
+    event_id: Mapped[int] = mapped_column(ForeignKey("monitor_events.id"))
+    title: Mapped[str] = mapped_column(String(256))
+    price: Mapped[int] = mapped_column(Integer, comment="单件价格（元）")
+    quantity: Mapped[int] = mapped_column(Integer, comment="本次可成交数量")
+    deadline_at: Mapped[datetime] = mapped_column(DateTime, comment="确认截止（UTC naive）")
+    alternatives: Mapped[list] = mapped_column(JSON, default=list, comment="替代方案对比")
+    reasons: Mapped[list] = mapped_column(JSON, default=list, comment="为什么推送给你：命中条件明细")
+    status: Mapped[CardStatus] = mapped_column(
+        str_enum(CardStatus), default=CardStatus.PENDING, index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now_utc)
+
+    order: Mapped["DelegationOrder"] = relationship(back_populates="cards")
+
+    def __repr__(self) -> str:  # pragma: no cover
+        return f"<DecisionCard #{self.id} {self.status.value} {self.title}>"
