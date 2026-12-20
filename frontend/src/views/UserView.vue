@@ -47,9 +47,23 @@ const ACTIVE = ['draft', 'watching', 'triggered', 'awaiting_payment']
 const CAN_CANCEL = ['draft', 'watching', 'triggered', 'awaiting_payment']
 const CAN_EDIT = ['draft', 'watching']
 const pendingCards = computed(() => cards.value.filter((c) => c.status === 'pending'))
+const pastCards = computed(() => cards.value.filter((c) => c.status !== 'pending'))
 const activeOrders = computed(() => orders.value.filter((o) => ACTIVE.includes(o.status)))
 const finishedOrders = computed(() => orders.value.filter((o) => !ACTIVE.includes(o.status)))
-const payOrder = computed(() => orders.value.find((o) => o.status === 'awaiting_payment' && o.payment))
+const payOrders = computed(() =>
+  orders.value.filter((o) => o.status === 'awaiting_payment' && o.payment)
+)
+
+// 历史提醒（已确认/已拒绝/已过期）：默认展示最近 3 条，可展开全部
+const showAllHistory = ref(false)
+const visiblePastCards = computed(() =>
+  showAllHistory.value ? pastCards.value : pastCards.value.slice(0, 3)
+)
+
+// 每条委托的回执时间线（按需加载、展开即刷新）
+const expandedOrder = ref(null)
+const receiptsByOrder = ref({})
+const loadingReceipts = ref(null)
 
 async function refresh() {
   if (!userId.value) return
@@ -57,8 +71,81 @@ async function refresh() {
     const [o, c] = await Promise.all([api.listOrders(userId.value), api.listCards(userId.value)])
     orders.value = o.orders
     cards.value = c.cards
+    if (expandedOrder.value) await loadReceipts(expandedOrder.value)
   } catch {
     /* 网络抖动时保留旧数据；WS 重连/轮询会再次刷新 */
+  }
+}
+
+async function loadReceipts(orderId) {
+  loadingReceipts.value = orderId
+  try {
+    const { receipts } = await api.orderReceipts(orderId)
+    receiptsByOrder.value = { ...receiptsByOrder.value, [orderId]: receipts }
+  } catch (e) {
+    showToast(e.message || '回执加载失败')
+  } finally {
+    if (loadingReceipts.value === orderId) loadingReceipts.value = null
+  }
+}
+
+async function toggleReceipts(order) {
+  if (expandedOrder.value === order.id) {
+    expandedOrder.value = null
+    return
+  }
+  expandedOrder.value = order.id
+  if (!receiptsByOrder.value[order.id]) await loadReceipts(order.id)
+}
+
+async function addToCalendar(order) {
+  try {
+    await api.downloadCalendar(order.id)
+    showToast('日历文件已下载，打开即可加入日历')
+  } catch (e) {
+    showToast(e.message || '日历下载失败')
+  }
+}
+
+function receiptSummary(r) {
+  const d = r.detail || {}
+  switch (r.action) {
+    case 'created':
+      return `创建委托：「${d.input || ''}」`
+    case 'activated':
+      return '已开始帮你盯'
+    case 'matched':
+      return `蹲到了${(d.reasons || []).length ? '：' + d.reasons.join('；') : ''}`
+    case 'confirmed':
+      return '你确认了这次提醒'
+    case 'price_locked':
+      return `已锁价 ¥${d.price} × ${d.quantity}，请到飞猪官方页面付款（AI 不代付）`
+    case 'payment_confirmed':
+      return `已确认付款 · ${d.quantity} 张 · 共 ¥${d.total_price}`
+    case 'payment_abandoned':
+      return '这次没付款，继续帮你盯'
+    case 'executed':
+      if (d.mode === 'booking_link') {
+        return `已锁价 ¥${d.price} × ${d.quantity}，等你到官方页面付款`
+      }
+      return `官方渠道已下单：${d.order_no} · 总价 ¥${d.total_price}`
+    case 'updated':
+      if (d.source === 'user_edit') return '按你说的改了委托条件'
+      return `数量 ${d.quantity_before} → ${d.quantity_after}（${d.reason || '自动更新'}）`
+    case 'rejected':
+      return '这次不要，继续蹲守'
+    case 'expired':
+      return '有效期到，自动结束'
+    case 'blocked':
+      return '已替你拦下不合规报价'
+    case 'cancelled':
+      return '已取消委托'
+    case 'card_expired':
+      return '确认超时，已自动释放继续蹲守'
+    case 'execution_failed':
+      return `下单没成功，已回蹲守：${d.reason || ''}`
+    default:
+      return ''
   }
 }
 
@@ -308,6 +395,7 @@ async function submitEdit() {
 }
 
 async function cancelOrder(id) {
+  if (!window.confirm('确定取消这条蹲守吗？取消后就不再帮你盯了')) return
   try {
     await api.cancelOrder(id)
     showToast('已经取消了')
@@ -397,16 +485,18 @@ onUnmounted(() => {
       />
     </section>
 
-    <section v-if="payOrder" class="pay-card">
-      <div class="pay-top">
-        <span class="pay-pill">已帮你锁价</span>
-        <span class="pay-amt">¥{{ payOrder.payment.total }}<span class="pay-unit">（{{ payOrder.payment.quantity }} 张）</span></span>
-      </div>
-      <p class="pay-tip">{{ payOrder.target }} · 请到飞猪官方页面完成付款（AI 不会替你付钱）</p>
-      <a class="btn green block" :href="payOrder.payment.url" target="_blank" rel="noopener">去飞猪付款 →</a>
-      <div class="pay-actions">
-        <button class="btn ghost small" @click="abandonPay(payOrder)">没付，继续盯</button>
-        <button class="btn primary small" @click="confirmPay(payOrder)">我已经付好了</button>
+    <section v-if="payOrders.length" class="m-section">
+      <div v-for="po in payOrders" :key="po.id" class="pay-card">
+        <div class="pay-top">
+          <span class="pay-pill">已帮你锁价</span>
+          <span class="pay-amt">¥{{ po.payment.total }}<span class="pay-unit">（{{ po.payment.quantity }} 张）</span></span>
+        </div>
+        <p class="pay-tip">{{ po.target }} · 请到飞猪官方页面完成付款（AI 不会替你付钱）</p>
+        <a class="btn green block" :href="po.payment.url" target="_blank" rel="noopener">去飞猪付款 →</a>
+        <div class="pay-actions">
+          <button class="btn ghost small" @click="abandonPay(po)">没付，继续盯</button>
+          <button class="btn primary small" @click="confirmPay(po)">我已经付好了</button>
+        </div>
       </div>
     </section>
 
@@ -419,16 +509,28 @@ onUnmounted(() => {
         <p class="empty-main">现在还没在盯什么</p>
         <p class="empty-sub">点下面的按钮，说一句就行</p>
       </div>
-      <div v-for="o in activeOrders" :key="o.id" class="o-card">
-        <div class="o-main">
-          <div class="o-title">{{ o.target }}</div>
-          <div class="o-meta">{{ orderMeta(o) }}</div>
-        </div>
-        <div class="o-side">
+      <div v-for="o in activeOrders" :key="o.id" class="o-item">
+        <div class="o-card">
+          <div class="o-main">
+            <div class="o-title">{{ o.target }}</div>
+            <div class="o-meta">{{ orderMeta(o) }}</div>
+          </div>
           <StatusBadge :status="o.status" />
-          <div class="o-actions">
-            <button v-if="CAN_EDIT.includes(o.status)" class="link-btn" @click="openEdit(o)">改一下</button>
-            <button v-if="CAN_CANCEL.includes(o.status)" class="link-btn" @click="cancelOrder(o.id)">取消</button>
+        </div>
+        <div class="o-foot">
+          <button class="link-btn" @click="toggleReceipts(o)">
+            {{ expandedOrder === o.id ? '收起记录' : `看记录${receiptsByOrder[o.id] ? `（${receiptsByOrder[o.id].length}）` : ''}` }}
+          </button>
+          <button v-if="CAN_EDIT.includes(o.status)" class="link-btn" @click="openEdit(o)">改一下</button>
+          <button v-if="CAN_CANCEL.includes(o.status)" class="link-btn danger" @click="cancelOrder(o.id)">取消</button>
+        </div>
+        <div v-if="expandedOrder === o.id" class="receipts">
+          <div v-if="loadingReceipts === o.id" class="r-empty">正在加载记录…</div>
+          <div v-else-if="!(receiptsByOrder[o.id] || []).length" class="r-empty">还没有记录</div>
+          <div v-for="r in receiptsByOrder[o.id] || []" :key="r.id" class="r-row">
+            <StatusBadge :status="r.action" />
+            <div class="r-body">{{ receiptSummary(r) }}</div>
+            <span class="r-ts">{{ r.created_at_local }}</span>
           </div>
         </div>
       </div>
@@ -436,13 +538,47 @@ onUnmounted(() => {
 
     <section v-if="finishedOrders.length" class="m-section">
       <div class="sec-head"><h2>已经结束的</h2></div>
-      <div v-for="o in finishedOrders" :key="o.id" class="o-card done">
-        <div class="o-main">
-          <div class="o-title">{{ o.target }}</div>
-          <div class="o-meta">{{ orderMeta(o) }}</div>
+      <div v-for="o in finishedOrders" :key="o.id" class="o-item">
+        <div class="o-card done">
+          <div class="o-main">
+            <div class="o-title">{{ o.target }}</div>
+            <div class="o-meta">{{ orderMeta(o) }}</div>
+          </div>
+          <StatusBadge :status="o.status" />
         </div>
-        <StatusBadge :status="o.status" />
+        <div class="o-foot">
+          <button class="link-btn" @click="toggleReceipts(o)">
+            {{ expandedOrder === o.id ? '收起记录' : `看记录${receiptsByOrder[o.id] ? `（${receiptsByOrder[o.id].length}）` : ''}` }}
+          </button>
+          <button v-if="o.status === 'executed'" class="link-btn" @click="addToCalendar(o)">加日历</button>
+        </div>
+        <div v-if="expandedOrder === o.id" class="receipts">
+          <div v-if="loadingReceipts === o.id" class="r-empty">正在加载记录…</div>
+          <div v-else-if="!(receiptsByOrder[o.id] || []).length" class="r-empty">还没有记录</div>
+          <div v-for="r in receiptsByOrder[o.id] || []" :key="r.id" class="r-row">
+            <StatusBadge :status="r.action" />
+            <div class="r-body">{{ receiptSummary(r) }}</div>
+            <span class="r-ts">{{ r.created_at_local }}</span>
+          </div>
+        </div>
       </div>
+    </section>
+
+    <section v-if="pastCards.length" class="m-section">
+      <div class="sec-head">
+        <h2>历史提醒</h2>
+        <span class="count">{{ pastCards.length }}</span>
+      </div>
+      <div v-for="c in visiblePastCards" :key="c.id" class="h-card">
+        <div class="h-main">
+          <div class="h-title">{{ c.title }}</div>
+          <div class="h-meta">¥{{ c.price }} × {{ c.quantity }} 张 · {{ c.created_at_local }}</div>
+        </div>
+        <StatusBadge :status="c.status" />
+      </div>
+      <button v-if="pastCards.length > 3" class="more-btn" @click="showAllHistory = !showAllHistory">
+        {{ showAllHistory ? '收起' : `查看全部 ${pastCards.length} 条` }}
+      </button>
     </section>
 
     <p class="foot-note">只走官方渠道 · 一人一单 · 每一步都有记录</p>
@@ -603,6 +739,7 @@ onUnmounted(() => {
 .empty-main { font-size: 15px; color: var(--text-2); }
 .empty-sub { font-size: 13px; color: var(--text-3); margin-top: 4px; }
 
+.o-item { margin-bottom: 10px; }
 .o-card {
   display: flex;
   align-items: center;
@@ -611,16 +748,61 @@ onUnmounted(() => {
   border-radius: var(--radius);
   box-shadow: var(--shadow);
   padding: 14px;
-  margin-bottom: 10px;
 }
-.o-card.done { opacity: 0.72; }
+.o-card.done .o-main { opacity: 0.72; }
 .o-main { flex: 1; min-width: 0; }
 .o-title { font-size: 15px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .o-meta { font-size: 12.5px; color: var(--text-3); margin-top: 3px; }
 .o-side { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; flex: none; }
-.o-actions { display: flex; gap: 10px; }
+.o-foot {
+  display: flex;
+  gap: 16px;
+  padding: 7px 14px 0;
+}
 .link-btn { font-size: 13px; color: var(--text-3); padding: 2px 0; }
 .link-btn:hover { color: var(--primary); }
+.link-btn.danger:hover { color: var(--red); }
+
+.receipts {
+  margin: 6px 4px 0;
+  background: var(--card);
+  border-radius: 12px;
+  padding: 6px 12px;
+  box-shadow: var(--shadow);
+}
+.r-empty { font-size: 12.5px; color: var(--text-3); padding: 8px 0; text-align: center; }
+.r-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+.r-row:last-child { border-bottom: none; }
+.r-body { flex: 1; min-width: 0; font-size: 12.5px; color: var(--text-2); line-height: 1.5; word-break: break-word; }
+.r-ts { flex: none; font-size: 11.5px; color: var(--text-3); font-variant-numeric: tabular-nums; padding-top: 2px; }
+
+.h-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: var(--card);
+  border-radius: 12px;
+  padding: 11px 13px;
+  margin-bottom: 8px;
+  box-shadow: var(--shadow);
+}
+.h-main { flex: 1; min-width: 0; }
+.h-title { font-size: 13.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.h-meta { font-size: 12px; color: var(--text-3); margin-top: 2px; }
+.more-btn {
+  display: block;
+  width: 100%;
+  font-size: 12.5px;
+  color: var(--text-3);
+  padding: 6px 0;
+}
+.more-btn:hover { color: var(--primary); }
 
 /* 待付款卡片 */
 .pay-card {

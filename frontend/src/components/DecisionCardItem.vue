@@ -1,11 +1,19 @@
 <script setup>
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 
 const props = defineProps({ card: { type: Object, required: true } })
 const emit = defineEmits(['confirm', 'reject'])
 
 const remaining = ref(props.card.remaining_seconds ?? 0)
 let timer = null
+
+// 列表刷新后（例如 WS 推送后重新拉取）同步后端重算的剩余秒数
+watch(
+  () => props.card.remaining_seconds,
+  (v) => {
+    if (typeof v === 'number') remaining.value = v
+  }
+)
 
 onMounted(() => {
   timer = setInterval(() => {
