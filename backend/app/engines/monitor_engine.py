@@ -3,12 +3,14 @@
 链路：订阅事件总线 → 目标匹配（日期窗口/指定航班/往返两程）→ 规则评估 →
   - 通过：WATCHING→TRIGGERED + 决策卡 + MATCHED 回执 + 通知
   - 不通过：BLOCKED 回执（含拦截原因），不打扰用户、不改状态
-  - 免打扰时段：继续蹲守，不生成卡、不通知（下轮巡检/事件再评估）
+  - 免打扰时段：不生成卡、不改状态，但把本会触发的候选事件暂存起来；
+    免打扰结束后由 Sweeper 每轮调用 flush_deferred() 补发，避免夜间事件被白白丢弃
 """
 
 from __future__ import annotations
 
 import logging
+import threading
 
 from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
@@ -25,6 +27,9 @@ from app.services.receipt_service import record_receipt
 from app.services.text import normalized_match
 
 logger = logging.getLogger(__name__)
+
+# 免打扰时段暂存的候选事件上限（防止长时间夜间巡检导致内存无限增长）
+_MAX_DEFERRED_EVENTS = 200
 
 # 事件来源与委托单类别的对应；黄牛什么都倒卖，全部类别都评估（然后必然被拦截）
 SOURCE_CATEGORIES: dict[EventSource, frozenset[OrderCategory]] = {
@@ -67,11 +72,53 @@ class MonitorEngine:
         self._notifier = notifier or LoggingNotifier()
         self._quiet_hours = quiet_hours  # (start_hour, end_hour)，本地时间；支持跨夜
         self._local_now_fn = local_now_fn or shanghai_now
+        self._deferred: list[dict] = []  # 免打扰时段暂存的候选事件（待时段结束后补发）
+        self._deferred_lock = threading.Lock()
         self._unsubscribe = bus.subscribe(self.handle_event)
 
     def close(self) -> None:
         """退订事件总线。"""
         self._unsubscribe()
+
+    @property
+    def deferred_count(self) -> int:
+        """当前暂存待补发的事件数。"""
+        with self._deferred_lock:
+            return len(self._deferred)
+
+    def reset_deferred(self) -> None:
+        """清空暂存事件（演示重置时调用，避免旧现场的事件在之后误触发新委托单）。"""
+        with self._deferred_lock:
+            self._deferred.clear()
+
+    def _defer_event(self, event: dict) -> None:
+        event_id = event.get("event_id")
+        with self._deferred_lock:
+            if event_id and any(e.get("event_id") == event_id for e in self._deferred):
+                return
+            if len(self._deferred) >= _MAX_DEFERRED_EVENTS:
+                self._deferred.pop(0)
+            self._deferred.append(event)
+
+    def flush_deferred(self) -> int:
+        """免打扰结束后补发暂存事件；仍在免打扰时段则原样保留。返回本次补处理的事件数。"""
+        if self._in_quiet_hours():
+            return 0
+        with self._deferred_lock:
+            pending = list(self._deferred)
+            self._deferred.clear()
+        processed = 0
+        for index, event in enumerate(pending):
+            if self._in_quiet_hours():  # 补发途中又进入免打扰：剩余事件放回队列
+                with self._deferred_lock:
+                    self._deferred = pending[index:] + self._deferred
+                break
+            try:
+                self._handle_event(event, from_deferred=True)
+            except Exception:  # noqa: BLE001  # 单个暂存事件异常不影响其余
+                logger.exception("补发暂存事件失败: %s", event.get("event_id"))
+            processed += 1
+        return processed
 
     def _in_quiet_hours(self) -> bool:
         if not self._quiet_hours:
@@ -86,6 +133,9 @@ class MonitorEngine:
 
     def handle_event(self, event: dict) -> list[DecisionCard]:
         """事件入口（由总线调用）。返回本次生成的决策卡。"""
+        return self._handle_event(event, from_deferred=False)
+
+    def _handle_event(self, event: dict, *, from_deferred: bool) -> list[DecisionCard]:
         cards: list[DecisionCard] = []
         try:
             categories = SOURCE_CATEGORIES.get(EventSource(event.get("source")), frozenset())
@@ -96,6 +146,7 @@ class MonitorEngine:
             return cards
 
         to_notify: list[tuple[DelegationOrder, DecisionCard]] = []
+        should_defer = False
         with self._session_factory.begin() as session:
             # SQL 层直接按「类别」过滤（只查相关类别的活跃单），避免全表捞回再 Python 过滤
             candidates = session.scalars(
@@ -118,15 +169,19 @@ class MonitorEngine:
                     # 已有待确认卡片时不重复触发（确认窗口结束回蹲后再评估）
                     if order.status is not OrderStatus.WATCHING:
                         continue
-                    # 免打扰时段：继续蹲着，不生成卡、不通知（下轮再提醒）
+                    # 免打扰时段：继续蹲着，不生成卡；事件暂存，时段结束后由 flush_deferred 补发
                     if self._in_quiet_hours():
+                        should_defer = True
                         continue
                     if event_row is None:
                         event_row = session.scalars(
                             select(MonitorEvent).where(
                                 MonitorEvent.event_id == event.get("event_id")
                             )
-                        ).one()
+                        ).one_or_none()
+                        if event_row is None:
+                            logger.warning("事件记录不存在，跳过: %s", event.get("event_id"))
+                            return cards
                     transition(order, OrderStatus.TRIGGERED)
                     card = self._card_generator.generate(
                         session, order, event_row, event, result
@@ -153,6 +208,8 @@ class MonitorEngine:
         # 提交成功后再通知（W4 时 Notifier 变成 WebSocket 推送）
         for order, card in to_notify:
             self._notifier.notify(order, card)
+        if should_defer and not from_deferred:
+            self._defer_event(event)
         return cards
 
     # ---------- 匹配 ----------

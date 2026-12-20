@@ -213,3 +213,25 @@ def test_warned_state_is_pruned_and_resettable(session_factory, sweeper, recorde
 
 def sweeping_warned_empty(sweeper) -> bool:
     return len(sweeper._warned) == 0 and len(sweeper._departure_warned) == 0
+
+
+def test_sweeper_calls_after_sweep_hook(session_factory, recorder):
+    """每轮清扫结束后调用后置钩子（运行时用于补发免打扰暂存事件）。"""
+    calls: list[int] = []
+    sweeper = Sweeper(session_factory, recorder, after_sweep=lambda: calls.append(1))
+    sweeper.sweep_once()
+    sweeper.sweep_once()
+    assert calls == [1, 1]
+
+
+def test_sweeper_hook_failure_does_not_break_sweep(session_factory, recorder):
+    def boom() -> None:
+        raise RuntimeError("hook failed")
+
+    sweeper = Sweeper(session_factory, recorder, after_sweep=boom)
+    stats = sweeper.sweep_once()  # 不应抛异常
+    assert stats["cards_expired"] == 0
+
+
+def test_runtime_wires_flush_deferred_into_sweeper(runtime):
+    assert runtime.sweeper._after_sweep == runtime.monitor_engine.flush_deferred

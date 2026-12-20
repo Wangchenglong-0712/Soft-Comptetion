@@ -108,6 +108,8 @@ def _reset_demo_locked(rt: Runtime) -> None:
             session.query(model).delete()
     # SQLite 清空表后会复用自增 id：同步清掉清扫器的内存提醒去重状态
     rt.sweeper.reset_state()
+    # 清空免打扰暂存事件：旧现场的事件不应在之后误触发新委托单
+    rt.monitor_engine.reset_deferred()
 
 
 @router.post("/reset")

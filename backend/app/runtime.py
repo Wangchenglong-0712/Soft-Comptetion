@@ -120,8 +120,10 @@ def build_runtime(
         },
     )
 
-    # 清扫器：卡片超时释放 / 有效期自动放弃 / 临近截止提醒
-    sweeper = Sweeper(session_factory, ws_notifier)
+    # 清扫器：卡片超时释放 / 有效期自动放弃 / 临近截止提醒；每轮后补发免打扰暂存事件
+    sweeper = Sweeper(
+        session_factory, ws_notifier, after_sweep=monitor_engine.flush_deferred
+    )
 
     # 真实盯票（飞猪 FlyAI）：开关启用时装配，事件走同一条总线
     real_flight_poller = None

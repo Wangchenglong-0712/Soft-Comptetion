@@ -5,6 +5,7 @@
   2. 委托单有效期到 → 自动放弃，写回执；
   3. 临近截止（默认 24h）→ 温和提醒一次（仅 WS 提示，不写回执）；
   4. 起飞前提醒（机票）：出行日期就在今天/明天还没蹲到 → 提醒“要不要放宽预算/日期”。
+另有 after_sweep 钩子：运行时用于补发免打扰时段暂存的候选事件（MonitorEngine.flush_deferred）。
 
 sweep_once 为同步方法（演示规模毫秒级），由 async 外壳周期调度。
 """
@@ -13,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 from datetime import date as date_cls
 from datetime import timedelta
 
@@ -36,11 +38,14 @@ class Sweeper:
         *,
         now_fn=None,
         warn_window: timedelta = timedelta(hours=24),
+        after_sweep: Callable[[], object] | None = None,
     ) -> None:
         self._session_factory = session_factory
         self._notifier = notifier
         self._now_fn = now_fn or now_utc
         self._warn_window = warn_window
+        # 清扫后置钩子（运行时接免打扰暂存事件补发 flush_deferred）
+        self._after_sweep = after_sweep
         self._warned: set[int] = set()
         self._departure_warned: set[int] = set()
 
@@ -137,6 +142,12 @@ class Sweeper:
 
         for card, order in released:
             self._notifier.push_card_update(card, order)
+
+        if self._after_sweep is not None:
+            try:
+                self._after_sweep()
+            except Exception:  # noqa: BLE001  # 后置钩子失败不影响清扫结果
+                logger.exception("清扫后置钩子异常（忽略）")
         return stats
 
     @staticmethod

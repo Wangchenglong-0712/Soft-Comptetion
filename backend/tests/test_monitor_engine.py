@@ -333,6 +333,71 @@ def test_quiet_hours_suppress_card_but_keep_watching(session_factory, bus, order
         assert session.scalars(select(DecisionCard)).all() == []
 
 
+def test_quiet_hours_event_is_deferred_and_flushed_after_quiet(
+    session_factory, bus, orders, ticket
+):
+    """免打扰时段不丢事件：暂存候选事件，时段结束后 flush 补发决策卡（且不重复发）。"""
+    from datetime import datetime as dt
+
+    from app.engines.monitor_engine import MonitorEngine
+
+    clock = {"now": dt(2026, 12, 20, 23, 30)}
+    engine = MonitorEngine(
+        session_factory, bus, quiet_hours=(23, 7), local_now_fn=lambda: clock["now"]
+    )
+    order = orders.create_from_spec(_ticket_spec())
+    orders.activate(order.id)
+
+    ticket.emit_refund("周六·梵高光影艺术展", "2026-12-26", price=180, quantity=2)
+
+    with session_factory() as session:
+        assert session.get(DelegationOrder, order.id).status is OrderStatus.WATCHING
+        assert session.scalars(select(DecisionCard)).all() == []
+    assert engine.deferred_count == 1
+
+    # 仍在免打扰时段：flush 不生效，事件保留
+    assert engine.flush_deferred() == 0
+    assert engine.deferred_count == 1
+
+    # 07:00 出免打扰：补发 → 生成决策卡并进入 TRIGGERED
+    clock["now"] = dt(2026, 12, 21, 7, 0)
+    assert engine.flush_deferred() == 1
+    assert engine.deferred_count == 0
+    with session_factory() as session:
+        card = session.scalars(select(DecisionCard)).one()
+        assert card.order_id == order.id and card.price == 180
+        assert session.get(DelegationOrder, order.id).status is OrderStatus.TRIGGERED
+
+    # 重复 flush 不会重复发卡
+    assert engine.flush_deferred() == 0
+    with session_factory() as session:
+        assert len(session.scalars(select(DecisionCard)).all()) == 1
+
+
+def test_deferred_events_cleared_on_demo_reset(session_factory, bus, orders, ticket):
+    """演示重置清空暂存事件：旧现场事件不会在时段结束后误触发新委托单。"""
+    from datetime import datetime as dt
+
+    from app.engines.monitor_engine import MonitorEngine
+
+    clock = {"now": dt(2026, 12, 20, 23, 30)}
+    engine = MonitorEngine(
+        session_factory, bus, quiet_hours=(23, 7), local_now_fn=lambda: clock["now"]
+    )
+    order = orders.create_from_spec(_ticket_spec())
+    orders.activate(order.id)
+    ticket.emit_refund("周六·梵高光影艺术展", "2026-12-26", price=180, quantity=2)
+    assert engine.deferred_count == 1
+
+    engine.reset_deferred()
+    assert engine.deferred_count == 0
+    clock["now"] = dt(2026, 12, 21, 8, 0)
+    assert engine.flush_deferred() == 0
+    with session_factory() as session:
+        assert session.scalars(select(DecisionCard)).all() == []
+        assert session.get(DelegationOrder, order.id).status is OrderStatus.WATCHING
+
+
 def test_quiet_hours_end_exclusive_allows_daytime(session_factory, bus, orders, ticket):
     """07:00 已出免打扰时段：正常推卡。"""
     from datetime import datetime as dt
