@@ -115,6 +115,14 @@ onMounted(async () => {
       })
       refreshReceipts()
     }
+    if (msg.type === 'deadline_warning') {
+      pushFeed({
+        kind: 'warn',
+        icon: '⏰',
+        title: `临近截止：${msg.target}`,
+        meta: `委托单将在 ${msg.hours_left} 小时后到期，仍未成交——要延长还是放弃？`,
+      })
+    }
     if (msg.type === 'card_update') {
       refreshOrders()
       refreshReceipts()
@@ -249,6 +257,7 @@ onUnmounted(() => {
 .feed-row:last-child { border-bottom: none; }
 .feed-row.blocked { background: rgba(255, 92, 108, 0.07); border-radius: 8px; }
 .feed-row.card { background: rgba(47, 208, 140, 0.07); border-radius: 8px; }
+.feed-row.warn { background: rgba(255, 180, 84, 0.08); border-radius: 8px; }
 .feed-row.error { background: rgba(255, 92, 108, 0.07); }
 .feed-icon { font-size: 18px; }
 .feed-body { flex: 1; min-width: 0; }

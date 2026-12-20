@@ -126,6 +126,10 @@ onMounted(async () => {
     if (msg.type === 'blocked') {
       // 黄牛事件不打扰手机端——这里静默即可，看板会显示
     }
+    if (msg.type === 'deadline_warning') {
+      showToast(`⏰ 「${msg.target}」将在 ${msg.hours_left} 小时后到期，仍未成交`)
+      await refresh()
+    }
     if (msg.type === 'event' || msg.type === 'card_update') {
       await refresh()
     }
@@ -180,6 +184,11 @@ onUnmounted(() => {})
           </div>
           <div class="order-side">
             <StatusBadge :status="o.status" />
+            <a
+              v-if="o.status === 'executed'"
+              class="cal-link"
+              :href="`/api/orders/${o.id}/calendar.ics`"
+            >📅 日历</a>
             <button
               v-if="['draft', 'watching', 'triggered'].includes(o.status)"
               class="btn danger small"
@@ -296,4 +305,5 @@ onUnmounted(() => {})
 
 .error { color: var(--red); font-size: 12.5px; }
 .m-footer { position: fixed; bottom: 12px; left: 50%; transform: translateX(-50%); font-size: 11px; }
+.cal-link { font-size: 12px; color: var(--accent); text-decoration: none; }
 </style>
