@@ -1,0 +1,201 @@
+"""监视引擎集成测试：事件流 → 匹配 → 决策卡 / 拦截回执（不 mock 引擎，全链路跑）。"""
+
+from datetime import datetime, timedelta
+
+import pytest
+from sqlalchemy import select
+
+from app.engines.monitor_engine import MonitorEngine
+from app.engines.order_parser import ParsedOrderSpec
+from app.enums import CardStatus, OrderCategory, OrderStatus, ReceiptAction
+from app.mock import MockFlightService, MockRestaurantService, MockScalperSource, MockTicketService
+from app.models import DelegationOrder, DecisionCard, Receipt
+from app.services.clock import now_utc
+from app.services.order_service import OrderService
+
+
+@pytest.fixture()
+def orders(session_factory) -> OrderService:
+    return OrderService(session_factory)
+
+
+@pytest.fixture()
+def ticket(session_factory, bus) -> MockTicketService:
+    return MockTicketService(session_factory, bus)
+
+
+@pytest.fixture()
+def restaurant(session_factory, bus) -> MockRestaurantService:
+    return MockRestaurantService(session_factory, bus)
+
+
+@pytest.fixture()
+def flight(session_factory, bus) -> MockFlightService:
+    return MockFlightService(session_factory, bus)
+
+
+@pytest.fixture()
+def scalper(session_factory, bus) -> MockScalperSource:
+    return MockScalperSource(session_factory, bus)
+
+
+@pytest.fixture()
+def engine(session_factory, bus) -> MonitorEngine:
+    return MonitorEngine(session_factory, bus)
+
+
+def _ticket_spec(**overrides) -> ParsedOrderSpec:
+    defaults = dict(
+        target="梵高光影艺术展",
+        category=OrderCategory.TICKET,
+        conditions={"date": "2026-12-26"},
+        quantity=2,
+        budget_max=200,
+        valid_until=now_utc() + timedelta(days=5),
+        raw_text="帮我蹲周六的梵高光影艺术展退票，预算200，两张，出现先问我，周五前有效",
+    )
+    defaults.update(overrides)
+    return ParsedOrderSpec(**defaults)
+
+
+def _actions(session_factory) -> list[ReceiptAction]:
+    with session_factory() as session:
+        rows = session.scalars(select(Receipt).order_by(Receipt.id)).all()
+        return [r.action for r in rows]
+
+
+def test_refund_event_triggers_decision_card(session_factory, orders, ticket, engine):
+    order = orders.create_from_spec(_ticket_spec())
+    orders.activate(order.id)
+
+    ticket.emit_refund("周六·梵高光影艺术展", "2026-12-26", price=180, quantity=2)
+
+    with session_factory() as session:
+        row = session.get(DelegationOrder, order.id)
+        assert row.status is OrderStatus.TRIGGERED
+
+        card = session.scalars(select(DecisionCard)).one()
+        assert card.order_id == order.id
+        assert card.status is CardStatus.PENDING
+        assert card.price == 180
+        assert card.quantity == 2
+        assert "退票出现" in card.title
+        assert any("官方渠道" in r for r in card.reasons)
+        assert any("预算" in r for r in card.reasons)
+
+    assert _actions(session_factory) == [
+        ReceiptAction.CREATED,
+        ReceiptAction.ACTIVATED,
+        ReceiptAction.MATCHED,
+    ]
+
+
+def test_second_event_while_triggered_is_ignored(session_factory, orders, ticket, engine):
+    order = orders.create_from_spec(_ticket_spec())
+    orders.activate(order.id)
+
+    ticket.emit_refund("周六·梵高光影艺术展", "2026-12-26", price=180, quantity=2)
+    ticket.emit_refund("周六·梵高光影艺术展", "2026-12-26", price=170, quantity=2)
+
+    with session_factory() as session:
+        assert len(session.scalars(select(DecisionCard)).all()) == 1
+    # 第二个事件不产生任何回执（订单已非蹲守状态，直接跳过）
+    assert _actions(session_factory) == [
+        ReceiptAction.CREATED,
+        ReceiptAction.ACTIVATED,
+        ReceiptAction.MATCHED,
+    ]
+
+
+def test_date_mismatch_is_silently_ignored(session_factory, orders, ticket, engine):
+    spec = _ticket_spec(conditions={"date": "2026-12-27"})  # 蹲的是周日场
+    order = orders.create_from_spec(spec)
+    orders.activate(order.id)
+
+    ticket.emit_refund("周六·梵高光影艺术展", "2026-12-26", price=180, quantity=2)
+
+    with session_factory() as session:
+        row = session.get(DelegationOrder, order.id)
+        assert row.status is OrderStatus.WATCHING
+        assert session.scalars(select(DecisionCard)).all() == []
+    assert _actions(session_factory) == [ReceiptAction.CREATED, ReceiptAction.ACTIVATED]
+
+
+def test_scalper_event_is_blocked_without_disturbing(session_factory, orders, scalper, engine):
+    order = orders.create_from_spec(_ticket_spec())
+    orders.activate(order.id)
+
+    scalper.emit_offer("周六·梵高光影艺术展", "2026-12-26", price=450, quantity=2)
+
+    with session_factory() as session:
+        row = session.get(DelegationOrder, order.id)
+        assert row.status is OrderStatus.WATCHING  # 不打扰：状态不动
+        assert session.scalars(select(DecisionCard)).all() == []  # 无决策卡
+
+        blocked = session.scalars(
+            select(Receipt).order_by(Receipt.id.desc()).limit(1)
+        ).first()
+    assert blocked.action is ReceiptAction.BLOCKED
+    violations = blocked.detail["violations"]
+    assert any("渠道" in v for v in violations)  # 非官方来源
+    assert any("预算" in v for v in violations)  # ¥450 > ¥200
+
+
+def test_flight_one_left_partial_card(session_factory, orders, flight, engine):
+    spec = ParsedOrderSpec(
+        target="MU5108",
+        category=OrderCategory.FLIGHT,
+        conditions={"flight_no": "MU5108", "date": "2027-02-14"},
+        quantity=2,
+        budget_max=800,
+        valid_until=now_utc() + timedelta(days=60),
+        raw_text="帮我蹲2月14日MU5108的机票，预算800，两张，出现先问我，2月13日前有效",
+    )
+    order = orders.create_from_spec(spec)
+    orders.activate(order.id)
+
+    flight.emit_price_drop("MU5108", "2027-02-14", price=780, seats=1)
+
+    with session_factory() as session:
+        row = session.get(DelegationOrder, order.id)
+        assert row.status is OrderStatus.TRIGGERED
+
+        card = session.scalars(select(DecisionCard)).one()
+        assert "仅剩 1 张" in card.title
+        assert any("数量不足" in r for r in card.reasons)
+        assert card.alternatives[0].startswith("部分接受")
+
+
+def test_restaurant_vacancy_triggers_card(session_factory, orders, restaurant, engine):
+    spec = ParsedOrderSpec(
+        target="海底捞·软件园店",
+        category=OrderCategory.RESTAURANT,
+        conditions={"date": "2026-12-26"},
+        quantity=4,
+        valid_until=now_utc() + timedelta(days=5),
+        raw_text="帮我蹲周六晚上海底捞·软件园店的空位，四个人，周五前有效",
+    )
+    order = orders.create_from_spec(spec)
+    orders.activate(order.id)
+
+    restaurant.emit_vacancy("海底捞·软件园店", "2026-12-26", "19:00-20:30", seats=4)
+
+    with session_factory() as session:
+        row = session.get(DelegationOrder, order.id)
+        assert row.status is OrderStatus.TRIGGERED
+        card = session.scalars(select(DecisionCard)).one()
+        assert "空位出现" in card.title
+        assert card.quantity == 4
+
+
+def test_two_users_same_target_both_triggered(session_factory, orders, ticket, engine):
+    for user in ("u_alice", "u_bob"):
+        order = orders.create_from_spec(_ticket_spec(), user_id=user)
+        orders.activate(order.id)
+
+    ticket.emit_refund("周六·梵高光影艺术展", "2026-12-26", price=180, quantity=2)
+
+    with session_factory() as session:
+        watching = session.scalars(select(DelegationOrder)).all()
+        assert all(o.status is OrderStatus.TRIGGERED for o in watching)
+        assert len(session.scalars(select(DecisionCard)).all()) == 2
