@@ -118,7 +118,7 @@ C:\miniconda3\envs\dasai\python.exe -X utf8 backend\scripts\smoke_demo.py
 - **AI**：DeepSeek（一句话 → 结构化委托单，JSON mode + 规则兜底）· 高德天气（真实世界点缀，Mock 与真实票价卡均支持）
 - **前端**：Vue 3 · Vite（单工程两端 `/u` 用户端 + `/admin` 管理员端，构建产物由后端单端口托管；PWA manifest + 图标）
 - **安全**：匿名用户身份（`users` 表只存口令摘要）+ 资源归属校验 + 首帧 WS 鉴权 + 按 IP 限流 + 入参边界校验
-- **质量**：271 项 pytest（LLM/天气/Webhook 全部 MockTransport 零网络，内存 SQLite 零落盘）；`smoke_demo.py` 真实服务冒烟；GitHub Actions CI（后端测试 + 冒烟 + 前端构建）
+- **质量**：272 项 pytest（LLM/天气/Webhook 全部 MockTransport 零网络，内存 SQLite 零落盘）；`smoke_demo.py` 真实服务冒烟；GitHub Actions CI（后端测试 + 冒烟 + 前端构建）
 - **扩展性**：票务/餐厅等品类引擎已验证（跨品类 mock 保留），本次聚焦机票深耕
 
 ## 目录
