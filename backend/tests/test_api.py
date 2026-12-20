@@ -20,3 +20,10 @@ def test_openapi_docs_available(client):
     assert "/api/cards/{card_id}/confirm" in paths
     assert "/api/demo/inject/{scenario}" in paths
     assert "/api/receipts" in paths
+
+
+def test_spa_fallback_inactive_without_dist(client):
+    """测试环境无前端构建产物：/board 走 404，API 不受影响。"""
+    resp = client.get("/board")
+    assert resp.status_code == 404
+    assert client.get("/api/orders").status_code == 200
