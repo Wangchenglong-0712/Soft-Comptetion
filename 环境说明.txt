@@ -24,12 +24,15 @@ Python   : 3.12.16
   - beautifulsoup4 4.15.0    页面监控 (二期预留)
   - nodejs 22.24.0 (conda-forge)  前端构建工具链
 
-二、已安装依赖 (2026-12-27 W3 更新)
+二、已安装依赖 (2026-12-27 W5 更新)
 ----------------------------------------------------
 1. 后端: 无新增 pip 包 (DeepSeek 用 httpx 直调 REST，无需 SDK)
 2. 前端 (frontend/ 目录内, node_modules 仅在该目录, 不污染全局):
    npm install  (使用 conda dasai 环境自带 Node 22.24.0)
    依赖: vue 3.5 / vue-router 4.5 / vite 6 / @vitejs/plugin-vue 5
+3. 真实机票数据源 (npm 全局包装入 dasai 环境, 卸载: npm rm -g @fly-ai/flyai-cli):
+   npm i -g @fly-ai/flyai-cli    # 飞猪官方开源 FlyAI, 免 Key 体验模式
+   CLI 路径: C:\miniconda3\envs\dasai\flyai.cmd (可在 .env 的 FLYAI_CLI_PATH 修改)
 
 三、常用命令 (均在 conda dasai 环境下, PowerShell)
 ----------------------------------------------------
