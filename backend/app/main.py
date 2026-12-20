@@ -87,6 +87,22 @@ def _mount_spa(app: FastAPI) -> None:
 
     app.mount("/assets", StaticFiles(directory=FRONTEND_DIST / "assets"), name="assets")
 
+    # PWA 根文件（Vite 从 frontend/public 拷贝到 dist 根目录）：manifest 与图标
+    pwa_files = {
+        "manifest.webmanifest": "application/manifest+json",
+        "icon.svg": "image/svg+xml",
+    }
+    for filename, media_type in pwa_files.items():
+        file_path = FRONTEND_DIST / filename
+        if file_path.exists():
+
+            def _make_route(path: Path = file_path, mt: str = media_type) -> None:
+                @app.get(f"/{path.name}", include_in_schema=False)
+                def _pwa_file() -> FileResponse:
+                    return FileResponse(path, media_type=mt)
+
+            _make_route()
+
     @app.middleware("http")
     async def asset_cache_headers(request, call_next):
         """带内容哈希的 /assets/* 强缓存一年；index.html 不缓存（发版即生效）。"""

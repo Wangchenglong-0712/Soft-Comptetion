@@ -27,12 +27,14 @@ from app.mock import (
 )
 from app.services.event_bus import EventBus
 from app.services.llm_client import DeepSeekClient
+from app.services.notifier import MultiNotifier
 from app.services.order_service import OrderService
 from app.services.rate_limit import RateLimiter
 from app.services.real_flight import FlyAISource, RealFlightPoller
 from app.services.sweeper import Sweeper
 from app.services.user_service import UserService
 from app.services.weather import AmapWeatherClient
+from app.services.webhook import WebhookNotifier
 from app.services.ws_notifier import ConnectionManager, WSNotifier
 
 logger = logging.getLogger(__name__)
@@ -49,6 +51,7 @@ class Runtime:
     order_service: OrderService
     user_service: UserService
     rate_limiter: RateLimiter
+    notifier: Any  # WSNotifier 或 MultiNotifier（WS + 可选 Webhook）
     monitor_engine: MonitorEngine
     card_generator: Any  # CardGenerator（避免循环导入用 Any 注解）
     executor: Executor
@@ -88,10 +91,14 @@ def build_runtime(
     quiet_hours = None
     if settings.quiet_hours_start is not None and settings.quiet_hours_end is not None:
         quiet_hours = (int(settings.quiet_hours_start), int(settings.quiet_hours_end))
+    # 通知扇出：站内 WebSocket 必选；配置了 NOTIFY_WEBHOOK_URL 时再推一份到外部通道
+    notifier: Any = ws_notifier
+    if settings.notify_webhook_url:
+        notifier = MultiNotifier([ws_notifier, WebhookNotifier(settings.notify_webhook_url)])
     monitor_engine = MonitorEngine(
         session_factory,
         bus,
-        notifier=ws_notifier,
+        notifier=notifier,
         card_generator=card_generator,
         quiet_hours=quiet_hours,
     )
@@ -136,6 +143,7 @@ def build_runtime(
         order_service=order_service,
         user_service=user_service,
         rate_limiter=rate_limiter,
+        notifier=notifier,
         monitor_engine=monitor_engine,
         card_generator=card_generator,
         executor=executor,

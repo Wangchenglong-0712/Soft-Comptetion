@@ -38,6 +38,9 @@ class Settings(BaseSettings):
     llm_rate_limit_per_minute: int = 30
     register_rate_limit_per_minute: int = 10
 
+    # 可选：真实推送 Webhook（群机器人/自建网关）。为空则只走 WebSocket + 页面内/系统通知
+    notify_webhook_url: str | None = None
+
     model_config = SettingsConfigDict(
         env_file=".env", env_file_encoding="utf-8", extra="ignore"
     )

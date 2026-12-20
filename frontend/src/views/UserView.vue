@@ -9,8 +9,11 @@ const wsOk = ref(false)
 const orders = ref([])
 const cards = ref([])
 const toast = ref('')
+const notifyPerm = ref('default') // default | granted | denied | unsupported
 let offMsg = null
 let offStatus = null
+let pollTimer = null
+let offVisibility = null
 
 // 用户端身份：首次打开自动匿名注册（user_id + user_secret 存 localStorage），
 // 只看/只操作自己的委托与决策卡；不需要管理员口令，也不需要登录
@@ -64,9 +67,45 @@ function showToast(text) {
   setTimeout(() => (toast.value = ''), 5000)
 }
 
+function detectNotifyPerm() {
+  if (typeof window === 'undefined' || !('Notification' in window)) return 'unsupported'
+  return window.Notification.permission || 'default'
+}
+
+async function enableNotify() {
+  if (notifyPerm.value === 'unsupported' || !('Notification' in window)) {
+    showToast('当前访问方式不支持系统通知（HTTPS 下可用），页面打开时仍会提醒你')
+    return
+  }
+  try {
+    const perm = await window.Notification.requestPermission()
+    notifyPerm.value = perm
+    showToast(
+      perm === 'granted' ? '已开启系统通知，蹲到票会弹通知' : '未授权系统通知，仍会在页面内提醒你'
+    )
+  } catch {
+    notifyPerm.value = 'unsupported'
+    showToast('浏览器不支持开启系统通知，仍会在页面内提醒你')
+  }
+}
+
+// 在用户点击的同步阶段请求权限（部分浏览器要求用户手势）
+function requestNotifyOnGesture() {
+  if (notifyPerm.value !== 'default' || !('Notification' in window)) return
+  try {
+    window.Notification.requestPermission().then((perm) => (notifyPerm.value = perm))
+  } catch {
+    /* 忽略：仍可用页面内提醒 */
+  }
+}
+
 function notify(title, body) {
-  if (window.Notification && Notification.permission === 'granted') {
-    new Notification(title, { body })
+  if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+    try {
+      new Notification(title, { body })
+    } catch {
+      /* 部分浏览器（如 iOS 主屏模式）限制构造 Notification，忽略 */
+    }
   }
 }
 
@@ -148,6 +187,7 @@ async function parseDraft() {
 
 async function submitOrder() {
   if (!parsedSpec.value) return
+  requestNotifyOnGesture()
   submitting.value = true
   createError.value = ''
   try {
@@ -278,6 +318,7 @@ async function cancelOrder(id) {
 }
 
 onMounted(async () => {
+  notifyPerm.value = detectNotifyPerm()
   try {
     const creds = await ensureUser()
     userId.value = creds.userId
@@ -305,12 +346,24 @@ onMounted(async () => {
     }
   })
   offStatus = onWSStatus((ok) => (wsOk.value = ok))
+
+  // WS 断开期间轮询兜底：页面可见时每 15 秒刷新一次；切回前台立即刷新
+  pollTimer = setInterval(() => {
+    if (!wsOk.value && document.visibilityState === 'visible') refresh()
+  }, 15000)
+  offVisibility = () => {
+    if (document.visibilityState === 'visible') refresh()
+  }
+  document.addEventListener('visibilitychange', offVisibility)
+
   await refresh()
 })
 
 onUnmounted(() => {
   offMsg?.()
   offStatus?.()
+  if (pollTimer) clearInterval(pollTimer)
+  if (offVisibility) document.removeEventListener('visibilitychange', offVisibility)
 })
 </script>
 
@@ -326,6 +379,13 @@ onUnmounted(() => {
       </div>
       <span class="conn"><i class="dot" :class="{ on: wsOk }" />{{ wsOk ? '在线' : '连接中' }}</span>
     </header>
+
+    <div v-if="notifyPerm !== 'granted'" class="notify-bar" :class="notifyPerm">
+      <span v-if="notifyPerm === 'default'">开启系统通知，蹲到票第一时间弹给你</span>
+      <span v-else-if="notifyPerm === 'denied'">系统通知未授权：页面打开时仍会提醒你</span>
+      <span v-else>当前访问方式不支持系统通知（HTTPS 下可用）：页面打开时仍会提醒</span>
+      <button v-if="notifyPerm === 'default'" class="notify-btn" @click="enableNotify">开启通知</button>
+    </div>
 
     <section v-if="pendingCards.length" class="m-section">
       <DecisionCardItem
@@ -492,6 +552,34 @@ onUnmounted(() => {
 }
 .m-brand-text p { font-size: 12.5px; color: var(--text-3); margin-top: 2px; }
 .conn { font-size: 12px; color: var(--text-3); white-space: nowrap; }
+
+.notify-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: var(--primary-soft);
+  color: var(--primary-dark);
+  border-radius: 12px;
+  padding: 9px 12px;
+  margin-bottom: 14px;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.notify-bar.denied,
+.notify-bar.unsupported {
+  background: var(--bg-soft);
+  color: var(--text-3);
+}
+.notify-btn {
+  flex: none;
+  background: var(--primary);
+  color: #fff;
+  font-size: 12.5px;
+  font-weight: 600;
+  padding: 5px 10px;
+  border-radius: 999px;
+}
 
 .m-section { margin-bottom: 18px; }
 .sec-head { display: flex; align-items: center; gap: 6px; margin: 0 2px 8px; }

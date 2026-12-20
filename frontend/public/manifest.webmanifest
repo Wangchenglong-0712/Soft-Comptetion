@@ -1,0 +1,19 @@
+{
+  "name": "替你等 wait4you",
+  "short_name": "替你等",
+  "description": "你只说一句，剩下的交给我——把无聊的守候外包出去",
+  "lang": "zh-CN",
+  "start_url": "/u",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f4f5f7",
+  "theme_color": "#2f6df6",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

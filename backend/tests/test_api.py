@@ -52,3 +52,37 @@ def test_spa_fallback_only_active_with_dist(db_engine, monkeypatch, tmp_path):
             bare_client.get(f"/api/orders?user_id={reg['user_id']}", headers=headers).status_code
             == 200
         )
+
+
+def test_spa_and_pwa_files_served_when_dist_exists(db_engine, monkeypatch, tmp_path):
+    """有构建产物时：/u 回退到 index.html，manifest/icon 正常返回，API 不被回退吞掉。"""
+    from sqlalchemy.orm import sessionmaker
+
+    dist = tmp_path / "dist"
+    (dist / "assets").mkdir(parents=True)
+    (dist / "index.html").write_text("<html>wait4you spa</html>", encoding="utf-8")
+    (dist / "manifest.webmanifest").write_text('{"name": "替你等"}', encoding="utf-8")
+    (dist / "icon.svg").write_text("<svg></svg>", encoding="utf-8")
+    monkeypatch.setattr("app.main.FRONTEND_DIST", dist)
+
+    session_factory = sessionmaker(bind=db_engine, expire_on_commit=False)
+    runtime = build_runtime(
+        session_factory,
+        settings=Settings(
+            database_url="sqlite://",
+            gaode_api_key=None,
+            real_flight_enabled=False,
+        ),
+    )
+    with TestClient(create_app(runtime=runtime)) as spa_client:
+        resp = spa_client.get("/u")
+        assert resp.status_code == 200 and "wait4you spa" in resp.text
+        manifest = spa_client.get("/manifest.webmanifest")
+        assert manifest.status_code == 200
+        assert "manifest" in manifest.headers["content-type"]
+        assert '"替你等"' in manifest.text
+        icon = spa_client.get("/icon.svg")
+        assert icon.status_code == 200
+        assert icon.headers["content-type"].startswith("image/svg+xml")
+        # API 不被 SPA 回退吞掉：仍按接口鉴权返回 401
+        assert spa_client.get("/api/orders").status_code == 401

@@ -1,0 +1,141 @@
+"""可选 Webhook 推送通道与多通道扇出测试（全部 MockTransport，零网络）。"""
+
+import json
+from datetime import datetime
+
+import httpx
+
+from app.config import Settings
+from app.models import DecisionCard
+from app.runtime import build_runtime
+from app.services.notifier import MultiNotifier
+from app.services.webhook import WebhookNotifier
+
+from factories import make_order
+
+
+def _sample():
+    order = make_order(user_id="u_demo")
+    order.id = 3
+    card = DecisionCard(
+        id=7,
+        order_id=3,
+        event_id=1,
+        title="福州-成都：降价出现！",
+        price=780,
+        quantity=2,
+        deadline_at=datetime(2027, 2, 14, 12, 45, 0),  # UTC → 本地 20:45
+        reasons=["来源是官方渠道", "¥780，比你的预算 ¥800 还低 ¥20"],
+    )
+    return order, card
+
+
+def test_webhook_posts_robot_friendly_text_payload():
+    captured: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(request)
+        return httpx.Response(200, json={"errcode": 0})
+
+    http = httpx.Client(transport=httpx.MockTransport(handler))
+    notifier = WebhookNotifier("https://hook.example/send?key=abc", http=http)
+    order, card = _sample()
+
+    assert notifier.notify(order, card) is True
+    assert len(captured) == 1
+    request = captured[0]
+    assert str(request.url) == "https://hook.example/send?key=abc"
+    body = json.loads(request.content.decode("utf-8"))
+    assert body["msgtype"] == "text"
+    content = body["text"]["content"]
+    assert "【替你等】蹲到了：福州-成都：降价出现！" in content
+    assert "¥780 × 2 张，共 ¥1560" in content
+    assert "20:45" in content and "不确认不会下单" in content
+    assert "来源是官方渠道" in content
+    assert body["wait4you"] == {
+        "event": "decision_card",
+        "order_id": 3,
+        "card_id": 7,
+        "user_id": "u_demo",
+        "title": "福州-成都：降价出现！",
+        "price": 780,
+        "quantity": 2,
+        "deadline_local": "20:45",
+    }
+
+
+def test_webhook_failure_is_swallowed():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(500, text="boom")
+
+    http = httpx.Client(transport=httpx.MockTransport(handler))
+    notifier = WebhookNotifier("https://hook.example/send", http=http)
+    order, card = _sample()
+    assert notifier.notify(order, card) is False  # 不抛异常
+
+    def broken(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("network down", request=request)
+
+    notifier2 = WebhookNotifier(
+        "https://hook.example/send", http=httpx.Client(transport=httpx.MockTransport(broken))
+    )
+    assert notifier2.notify(order, card) is False
+
+
+def test_webhook_does_not_emit_blocked_audit():
+    called: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        called.append(request)
+        return httpx.Response(200)
+
+    notifier = WebhookNotifier(
+        "https://hook.example/send", http=httpx.Client(transport=httpx.MockTransport(handler))
+    )
+    order, _ = _sample()
+    notifier.notify_blocked(order, {"payload": {"price": 280}}, ["来源渠道不允许"])
+    assert called == []
+
+
+class _Recorder:
+    def __init__(self, fail: bool = False) -> None:
+        self.fail = fail
+        self.cards: list[int] = []
+        self.blocked: list[list[str]] = []
+
+    def notify(self, order, card) -> None:
+        if self.fail:
+            raise RuntimeError("channel down")
+        self.cards.append(card.id)
+
+    def notify_blocked(self, order, event, violations) -> None:
+        if self.fail:
+            raise RuntimeError("channel down")
+        self.blocked.append(list(violations))
+
+
+def test_multi_notifier_isolates_failing_channel():
+    order, card = _sample()
+    ok_before, bad, ok_after = _Recorder(), _Recorder(fail=True), _Recorder()
+    multi = MultiNotifier([ok_before, bad, ok_after])
+
+    multi.notify(order, card)
+    multi.notify_blocked(order, {"payload": {}}, ["超预算"])
+
+    assert ok_before.cards == [7] and ok_after.cards == [7]
+    assert ok_before.blocked == [["超预算"]] and ok_after.blocked == [["超预算"]]
+
+
+def test_runtime_wires_webhook_only_when_configured(session_factory):
+    plain = build_runtime(
+        session_factory, settings=Settings(database_url="sqlite://", notify_webhook_url=None)
+    )
+    assert not isinstance(plain.notifier, MultiNotifier)
+    assert plain.monitor_engine._notifier is plain.notifier
+
+    hooked = build_runtime(
+        session_factory,
+        settings=Settings(database_url="sqlite://", notify_webhook_url="https://hook.example/x"),
+    )
+    assert isinstance(hooked.notifier, MultiNotifier)
+    assert hooked.monitor_engine._notifier is hooked.notifier
