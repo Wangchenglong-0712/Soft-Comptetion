@@ -108,6 +108,7 @@ class Executor:
                         order.quantity = remaining
                         transition(order, OrderStatus.WATCHING)
                     else:
+                        order.quantity = remaining  # 剩余需求清零
                         transition(order, OrderStatus.EXECUTED)
                     booking_dict = _booking_out(booking)
         if failure is not None:
