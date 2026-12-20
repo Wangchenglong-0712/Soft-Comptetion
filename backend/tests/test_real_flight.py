@@ -1,5 +1,7 @@
 """真实盯票测试：FlyAI 数据解析、轮询触发语义、链接下单模式。"""
 
+import json
+import subprocess
 from datetime import timedelta
 
 import pytest
@@ -134,6 +136,41 @@ def test_flyai_parse_extracts_structured_flights():
     assert transfer["price"] == 576
 
 
+def test_flyai_search_retries_once_on_failure(monkeypatch):
+    """网络抖动（fetch failed）→ 自动重试一次，第二次成功仍返回结果。"""
+    from app.services import real_flight
+
+    calls = {"n": 0}
+    sample = json.dumps(FLYAI_SAMPLE)
+
+    def fake_run(args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return subprocess.CompletedProcess(args, 1, "", "TypeError: fetch failed")
+        return subprocess.CompletedProcess(args, 0, sample, "")
+
+    monkeypatch.setattr(real_flight.subprocess, "run", fake_run)
+    monkeypatch.setattr(real_flight.time, "sleep", lambda _: None)
+
+    flights = FlyAISource("flyai").search_flights("福州", "成都", "2027-02-14")
+
+    assert calls["n"] == 2
+    assert flights is not None and len(flights) == 2
+    assert flights[0]["flight_no"] == "ZH9494"
+
+
+def test_flyai_search_returns_none_after_all_retries_fail(monkeypatch):
+    from app.services import real_flight
+
+    def fake_run(args, **kwargs):
+        return subprocess.CompletedProcess(args, 1, "", "fetch failed")
+
+    monkeypatch.setattr(real_flight.subprocess, "run", fake_run)
+    monkeypatch.setattr(real_flight.time, "sleep", lambda _: None)
+
+    assert FlyAISource("flyai").search_flights("福州", "成都", "2027-02-14") is None
+
+
 # ---------- 轮询触发语义 ----------
 
 
@@ -175,6 +212,23 @@ def test_poll_emits_event_for_in_budget_flight(session_factory, bus):
         assert session.get(DelegationOrder, order_id).status is OrderStatus.TRIGGERED
 
 
+def test_poll_counts_failures_when_source_unavailable(session_factory, bus):
+    """数据源失败：静默记 failed，不影响任何状态。"""
+
+    class FailingSource:
+        def search_flights(self, origin, dest, date):
+            return None
+
+    order_id = _watching_flight_order(session_factory)
+    poller = RealFlightPoller(session_factory, bus, FailingSource())
+
+    stats = poller.poll_once()
+
+    assert stats == {"queries": 1, "events": 0, "failed": 1, "directs": 0}
+    with session_factory() as session:
+        assert session.get(DelegationOrder, order_id).status is OrderStatus.WATCHING
+
+
 def test_poll_skips_over_budget_flights(session_factory, bus):
     """价格超预算：不值得打扰（规则层面之前就过滤）。"""
     _watching_flight_order(session_factory, budget=800)
@@ -190,10 +244,13 @@ def test_poll_skips_over_budget_flights(session_factory, bus):
     assert received == []
 
 
-def test_poll_uses_minimum_budget_of_orders(session_factory, bus):
-    """多张蹲守单同目标：按最小预算过滤。"""
-    _watching_flight_order(session_factory, budget=1000)
-    _watching_flight_order(session_factory, budget=700)
+def test_per_order_budget_decided_independently(session_factory, bus):
+    """多张蹲守单同航线：各按自己的预算决策，互不牵连（¥960 只触发预算 ¥1000 的单）。"""
+    from app.engines.monitor_engine import MonitorEngine
+
+    MonitorEngine(session_factory, bus)
+    small_id = _watching_flight_order(session_factory, budget=700)
+    big_id = _watching_flight_order(session_factory, budget=1000)
     source = FakeFlyAISource(
         {("福州", "成都", "2027-02-14"): [_flight("ZH9494", 960)]}
     )
@@ -201,8 +258,13 @@ def test_poll_uses_minimum_budget_of_orders(session_factory, bus):
     bus.subscribe(received.append)
     poller = RealFlightPoller(session_factory, bus, source)
 
-    poller.poll_once()
-    assert received == []  # 960 > 最小预算 700
+    stats = poller.poll_once()
+
+    assert stats["events"] == 1
+    assert len(received) == 1
+    with session_factory() as session:
+        assert session.get(DelegationOrder, big_id).status is OrderStatus.TRIGGERED
+        assert session.get(DelegationOrder, small_id).status is OrderStatus.WATCHING
 
 
 @pytest.fixture()
@@ -226,24 +288,12 @@ def flight(session_factory, bus):
     return MockFlightService(session_factory, bus)
 
 
-def test_poll_does_not_repeat_at_same_price(session_factory, bus):
-    """同价不重复通知：第二次巡检同价 → 不再发事件。"""
-    _watching_flight_order(session_factory)
-    source = FakeFlyAISource(
-        {("福州", "成都", "2027-02-14"): [_flight("ZH9494", 960)]}
-    )
-    received: list[dict] = []
-    bus.subscribe(received.append)
-    poller = RealFlightPoller(session_factory, bus, source)
+def test_same_price_not_repeated_for_same_order(session_factory, bus):
+    """同单同价不重复打扰：卡片释放回蹲后同价不再发卡，真降价才再通知。"""
+    from app.engines.monitor_engine import MonitorEngine
 
-    poller.poll_once()
-    poller.poll_once()
-    assert len(received) == 1
-
-
-def test_poll_emits_again_on_price_drop(session_factory, bus):
-    """价格再降：重新通知（用户拒绝过同价卡，降价是新机会）。"""
-    _watching_flight_order(session_factory)
+    MonitorEngine(session_factory, bus)
+    order_id = _watching_flight_order(session_factory)
     flights = [_flight("ZH9494", 960)]
     source = FakeFlyAISource({("福州", "成都", "2027-02-14"): flights})
     received: list[dict] = []
@@ -251,11 +301,76 @@ def test_poll_emits_again_on_price_drop(session_factory, bus):
     poller = RealFlightPoller(session_factory, bus, source)
 
     poller.poll_once()
-    flights[0]["price"] = 720  # 真实降价
-    poller.poll_once()
+    assert len(received) == 1
 
+    # 模拟卡片被拒绝/超时释放 → 订单回蹲守
+    with session_factory.begin() as session:
+        session.get(DelegationOrder, order_id).status = OrderStatus.WATCHING
+
+    poller.poll_once()  # 同价：不打扰
+    assert len(received) == 1
+    with session_factory() as session:
+        assert session.get(DelegationOrder, order_id).status is OrderStatus.WATCHING
+
+    flights[0]["price"] = 720  # 真降价：重新通知
+    poller.poll_once()
     assert len(received) == 2
     assert received[1]["payload"]["price"] == 720
+
+
+def test_rejected_card_not_replaced_by_pricier_flight(session_factory, bus):
+    """拒绝/超时后出现更贵的其它航班：不算新机会，不打扰。"""
+    from app.engines.monitor_engine import MonitorEngine
+
+    MonitorEngine(session_factory, bus)
+    order_id = _watching_flight_order(session_factory, budget=1200)
+    flights = [_flight("ZH9494", 960), _flight("CA2766", 1050)]
+    source = FakeFlyAISource({("福州", "成都", "2027-02-14"): flights})
+    received: list[dict] = []
+    bus.subscribe(received.append)
+    poller = RealFlightPoller(session_factory, bus, source)
+
+    poller.poll_once()  # 预算内最便宜 ZH9494 ¥960
+    assert len(received) == 1
+    with session_factory.begin() as session:
+        session.get(DelegationOrder, order_id).status = OrderStatus.WATCHING
+
+    flights.pop(0)  # ZH9494 没了，只剩更贵的 CA2766 ¥1050
+    poller.poll_once()
+    assert len(received) == 1  # 1050 ≥ 已通知价 960 → 不推
+
+    flights[0]["price"] = 900  # 真正更便宜的新低价 → 再推
+    poller.poll_once()
+    assert len(received) == 2
+    assert received[1]["payload"]["price"] == 900
+
+
+def test_new_order_not_starved_by_other_orders_notification(session_factory, bus):
+    """防重按委托单维度：旧单通知过同价，新单仍能收到属于自己的一张卡。"""
+    from app.enums import CardStatus
+    from app.engines.monitor_engine import MonitorEngine
+
+    MonitorEngine(session_factory, bus)
+    first_id = _watching_flight_order(session_factory)
+    source = FakeFlyAISource(
+        {("福州", "成都", "2027-02-14"): [_flight("ZH9494", 960)]}
+    )
+    poller = RealFlightPoller(session_factory, bus, source)
+
+    assert poller.poll_once()["events"] == 1
+    # 旧单退出蹲守（用户取消 / 已成交）
+    with session_factory.begin() as session:
+        session.get(DelegationOrder, first_id).status = OrderStatus.CANCELLED
+
+    second_id = _watching_flight_order(session_factory)
+    stats = poller.poll_once()
+
+    assert stats["events"] == 1
+    with session_factory() as session:
+        card = session.scalars(
+            select(DecisionCard).where(DecisionCard.order_id == second_id)
+        ).one()
+        assert card.status is CardStatus.PENDING
 
 
 # ---------- 官方链接下单模式 ----------

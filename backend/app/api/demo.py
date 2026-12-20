@@ -61,8 +61,8 @@ async def sweep_now(rt: Runtime = Depends(get_runtime)) -> dict:
 
 
 @router.post("/poll")
-async def poll_real_flights(rt: Runtime = Depends(get_runtime)) -> dict:
-    """手动触发一轮真实盯票巡检（飞猪现价，演示不必等调度周期）。"""
+def poll_real_flights(rt: Runtime = Depends(get_runtime)) -> dict:
+    """手动触发一轮真实盯票巡检（同步路由走线程池，子进程查询不阻塞事件循环）。"""
     if rt.real_flight_poller is None:
         raise HTTPException(
             status_code=409,
