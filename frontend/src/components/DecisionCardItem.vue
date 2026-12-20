@@ -38,6 +38,7 @@ const actionable = computed(
     <div class="dcard-meta">
       <span>💰 ¥{{ card.price }} /张 × {{ card.quantity }}</span>
       <span>🏛️ 官方渠道 ✓</span>
+      <span v-if="card.weather">🌤️ {{ card.weather }}</span>
     </div>
 
     <ul class="dcard-reasons">

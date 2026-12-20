@@ -15,6 +15,7 @@ const SCENARIOS = [
   ['refund_exhibition', '🎫 有人退票（周六展览）'],
   ['hotpot_vacancy', '🍲 火锅店空位出现'],
   ['flight_one_left', '✈️ 机票降价·只剩一张'],
+  ['flight_soon', '🛰️ 后天机票·带真实天气'],
   ['scalper_high_price', '🚫 黄牛高价票出现'],
 ]
 
