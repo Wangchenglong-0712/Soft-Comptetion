@@ -1,8 +1,13 @@
 """API 冒烟测试：/health 与装配完整性。"""
 
+from pathlib import Path
+
+import pytest
 from fastapi.testclient import TestClient
 
+from app.config import Settings
 from app.main import create_app
+from app.runtime import build_runtime
 
 
 def test_health_returns_ok(client):
@@ -20,10 +25,18 @@ def test_openapi_docs_available(client):
     assert "/api/cards/{card_id}/confirm" in paths
     assert "/api/demo/inject/{scenario}" in paths
     assert "/api/receipts" in paths
+    assert "/api/demo/seed" in paths
 
 
-def test_spa_fallback_inactive_without_dist(client):
-    """测试环境无前端构建产物：/board 走 404，API 不受影响。"""
-    resp = client.get("/board")
-    assert resp.status_code == 404
-    assert client.get("/api/orders").status_code == 200
+def test_spa_fallback_only_active_with_dist(db_engine, monkeypatch, tmp_path):
+    """无前端构建产物时纯 API 模式：/board 404、API 正常（不依赖真实 dist）。"""
+    from sqlalchemy.orm import sessionmaker
+
+    monkeypatch.setattr("app.main.FRONTEND_DIST", tmp_path / "no-dist")
+    session_factory = sessionmaker(bind=db_engine, expire_on_commit=False)
+    runtime = build_runtime(
+        session_factory, settings=Settings(database_url="sqlite://", gaode_api_key=None)
+    )
+    with TestClient(create_app(runtime=runtime)) as bare_client:
+        assert bare_client.get("/board").status_code == 404
+        assert bare_client.get("/api/orders").status_code == 200
