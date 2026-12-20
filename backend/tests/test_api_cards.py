@@ -107,22 +107,22 @@ def test_demo_reset_clears_everything(client):
 
 
 def test_demo_seed_presets_showcase_orders(client):
-    """一键预置：4 条蹲守中的委托单，全部 u_seed 用户，不挡现场演示。"""
+    """一键预置：3 条机票蹲守单（u_seed），不挡现场演示。"""
     seeded = client.post("/api/demo/seed").json()
     assert seeded["status"] == "seeded"
-    assert len(seeded["orders"]) == 4
+    assert len(seeded["orders"]) == 3
 
     orders = client.get("/api/orders").json()["orders"]
-    assert len(orders) == 4
+    assert len(orders) == 3
     assert all(o["status"] == "watching" for o in orders)
     assert all(o["user_id"] == "u_seed" for o in orders)
+    assert all(o["category"] == "flight" for o in orders)
     targets = {o["target"] for o in orders}
-    assert "梵高光影艺术展" in targets
-    assert "海底捞·软件园店" in targets
-    assert "MU5108" in targets
-    assert "MU5209" in targets
+    assert "MU5108 福州-成都" in targets
+    assert "MU5209 福州-成都" in targets
+    assert "福州-成都" in targets  # 航线级蹲守（不限航班）
 
-    # 预置后现场用户 u_demo 仍可正常创建同目标委托单（一人一单按用户隔离）
+    # 预置后现场用户 u_demo 仍可正常创建（一人一单按用户隔离）
     demo_order = _create_watching_order(client, TICKET_TEXT)
     assert demo_order["status"] == "watching"
 

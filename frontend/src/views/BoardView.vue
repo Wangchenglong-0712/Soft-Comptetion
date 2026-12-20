@@ -12,11 +12,12 @@ let offMsg = null
 let offStatus = null
 
 const SCENARIOS = [
-  ['refund_exhibition', '🎫 有人退票（周六展览）'],
-  ['hotpot_vacancy', '🍲 火锅店空位出现'],
-  ['flight_one_left', '✈️ 机票降价·只剩一张'],
-  ['flight_soon', '🛰️ 后天机票·带真实天气'],
-  ['scalper_high_price', '🚫 黄牛高价票出现'],
+  ['flight_price_drop', '✈️ 主航班降价·含竞品对比'],
+  ['flight_one_left', '📉 降价·只剩一张'],
+  ['flight_price_up', '📈 突发涨价（不打扰）'],
+  ['flight_wrong_time', '🌅 早班时段不符（不打扰）'],
+  ['flight_soon', '🛰️ 后天出行·真实天气'],
+  ['scalper_flight', '🚫 黄牛低价代抢（拦截）'],
 ]
 
 async function refreshOrders() {
@@ -43,18 +44,19 @@ function eventToFeed(event) {
       event_id: event.event_id,
       kind: 'blocked',
       icon: '🚫',
-      title: `拦截黄牛报价：¥${p.price ?? '—'}`,
-      meta: '非官方来源 · 预算/渠道规则拒绝 · 已留回执',
+      title: `拦截黄牛报价：${p.target || '未知'} ¥${p.price ?? '—'}`,
+      meta: '非官方来源 · 渠道规则拒绝 · 已留回执',
     }
   }
   const typeText = { refund: '退票出现', vacancy: '空位出现', price_drop: '降价出现' }[event.type] || event.type
-  const who = p.target || p.restaurant || p.flight_no || '未知目标'
+  const who = p.route || p.target || p.restaurant || p.flight_no || '未知目标'
+  const timeText = p.depart_time ? ` · ${p.depart_time} 起飞` : ''
   return {
     event_id: event.event_id,
     kind: 'event',
     icon: '📣',
     title: `${who}：${typeText}`,
-    meta: `官方渠道 · ¥${p.price ?? '—'} · 余 ${p.quantity ?? p.seats ?? '—'}`,
+    meta: `官方渠道 · ¥${p.price ?? '—'} · 余 ${p.quantity ?? p.seats ?? '—'}${timeText}`,
   }
 }
 

@@ -1,4 +1,4 @@
-"""演示自检：一条命令跑通完整闭环（REST + WebSocket 实时推送）。
+"""演示自检：机票故事线一条命令跑通完整闭环（REST + WebSocket 实时推送）。
 
 用法（先在 backend/ 启动服务：uvicorn app.main:app --port 8000）：
     C:/miniconda3/envs/dasai/python.exe -X utf8 scripts/smoke_demo.py
@@ -18,8 +18,16 @@ from websockets.sync.client import connect as ws_connect
 BASE = "http://127.0.0.1:8000"
 WS_URL = "ws://127.0.0.1:8000/ws"
 
-TICKET_TEXT = "帮我蹲周六的梵高光影艺术展退票，预算200，两张，出现先问我，周五前有效"
-FLIGHT_TEXT = "帮我蹲2月14日MU5108的机票，预算800，两张，出现先问我，2月13日前有效"
+MAIN_TEXT = "帮我蹲2月14日MU5108福州到成都的晚班机票，预算800，两张，2月10日前有效"
+SOON_TEXT = "帮我蹲后天MU5209福州到成都的特价机票，预算800，一张，出现先问我"
+
+
+def create_watching(client: httpx.Client, text: str, user_id: str) -> dict:
+    spec = client.post("/api/orders/parse", json={"text": text}).json()["spec"]
+    spec["user_id"] = user_id
+    order = client.post("/api/orders", json=spec).json()["order"]
+    client.post(f"/api/orders/{order['id']}/activate")
+    return order
 
 
 def main() -> int:
@@ -44,34 +52,34 @@ def main() -> int:
     with httpx.Client(base_url=BASE, timeout=20) as client:
         client.post("/api/demo/reset")
 
-        # 1) 一句话解析（演示模式为 DeepSeek 真调用）
-        spec = client.post("/api/orders/parse", json={"text": TICKET_TEXT}).json()["spec"]
+        # 1) 一句话解析（DeepSeek 真调用：航线/晚班偏好/预算/数量）
+        spec = client.post("/api/orders/parse", json={"text": MAIN_TEXT}).json()["spec"]
         print(
             f"[1] 解析: mode={spec['parse_mode']} target={spec['target']} "
-            f"budget={spec['budget_max']} qty={spec['quantity']} valid={spec['valid_until']}"
+            f"route={spec['conditions'].get('route')} time_pref={spec['conditions'].get('time_pref')} "
+            f"budget={spec['budget_max']} qty={spec['quantity']}"
         )
-        spec["user_id"] = "u_demo"
 
-        # 2) 创建 + 挂机：u_demo（演示成交）+ u_alice（仍在蹲守，演示黄牛拦截）
-        order = client.post("/api/orders", json=spec).json()["order"]
-        client.post(f"/api/orders/{order['id']}/activate")
-        spec_alice = dict(spec)
-        spec_alice["user_id"] = "u_alice"
-        order_alice = client.post("/api/orders", json=spec_alice).json()["order"]
-        client.post(f"/api/orders/{order_alice['id']}/activate")
-        print(f"[2] 挂机: #{order['id']}(u_demo) + #{order_alice['id']}(u_alice) 「{order['target']}」")
+        # 2) 挂机：u_demo 演示成交 + u_alice 保持蹲守（演示涨价过滤/黄牛拦截）
+        order = create_watching(client, MAIN_TEXT, "u_demo")
+        order_alice = create_watching(client, MAIN_TEXT, "u_alice")
+        print(f"[2] 挂机: #{order['id']}(u_demo) + #{order_alice['id']}(u_alice)")
 
-        # 3) 注入官方退票 → 两个用户各得一张决策卡
-        client.post("/api/demo/inject/refund_exhibition")
+        # 3) 主航班降价 → 决策卡（应含同航线竞品对比）
+        client.post("/api/demo/inject/flight_price_drop")
         cards = client.get("/api/cards").json()["cards"]
         card = next((c for c in cards if c["order_id"] == order["id"]), None)
         if card is None:
-            print("!! 失败：注入退票后没有生成决策卡")
+            print("!! 失败：注入降价后没有生成决策卡")
             return 1
+        has_compare = any("MU5209" in a for a in card["alternatives"])
         print(
-            f"[3] 决策卡: {card['title']} (¥{card['price']} x {card['quantity']}, "
-            f"确认窗口剩 {card['remaining_seconds']}s)"
+            f"[3] 决策卡: {card['title']} (¥{card['price']} x {card['quantity']})"
+            + (" · 竞品对比 ✓" if has_compare else "")
         )
+        if not has_compare:
+            print("!! 失败：决策卡缺少同航线竞品对比")
+            ok = False
 
         # 4) 手机一键确认 → 官方渠道成交
         confirmed = client.post(f"/api/cards/{card['id']}/confirm").json()
@@ -81,60 +89,47 @@ def main() -> int:
             f"→ 订单状态 {confirmed['order']['status']}"
         )
 
-        # 5) 黄牛高价 → 规则拦截，手机不受打扰
-        client.post("/api/demo/inject/scalper_high_price")
+        # 5) 突发涨价 → 条件不满足，不打扰（u_alice 还在蹲）
+        client.post("/api/demo/inject/flight_price_up")
+        # 6) 早班时段不符 → 时段规则过滤（蹲晚班的不看早班）
+        client.post("/api/demo/inject/flight_wrong_time")
         receipts = client.get("/api/receipts").json()["receipts"]
-        blocked = next(r for r in receipts if r["action"] == "blocked")
-        print(f"[5] 拦截黄牛: {'；'.join(blocked['detail']['violations'])}")
+        blocked = [r for r in receipts if r["action"] == "blocked"]
+        reasons = "；".join(v for r in blocked for v in r["detail"].get("violations", []))
+        print(f"[5/6] 涨价+时段过滤: {reasons}")
 
-        # 6) 机票降价但只剩一张 → 部分接受，自动更新继续蹲
-        spec2 = client.post("/api/orders/parse", json={"text": FLIGHT_TEXT}).json()["spec"]
-        spec2["user_id"] = "u_demo"
-        order2 = client.post("/api/orders", json=spec2).json()["order"]
-        client.post(f"/api/orders/{order2['id']}/activate")
-        client.post("/api/demo/inject/flight_one_left")
-        flight_card = client.get("/api/cards").json()["cards"][0]
-        partial = client.post(f"/api/cards/{flight_card['id']}/confirm").json()
-        print(
-            f"[6] 部分接受: ¥{partial['booking']['total_price']} 成交 1 张, "
-            f"继续蹲 {partial['order']['quantity']} 张 (状态 {partial['order']['status']})"
+        # 7) 黄牛"内部渠道"低价票 → 渠道拦截
+        client.post("/api/demo/inject/scalper_flight")
+        receipts = client.get("/api/receipts").json()["receipts"]
+        scalper_blocked = [r for r in receipts if r["action"] == "blocked" and "渠道" in str(r["detail"])]
+        print(f"[7] 黄牛拦截: 便宜 ¥{scalper_blocked[0]['detail']['violations'][0] if scalper_blocked else '—'}")
+
+        # 8) 后天出行 + 高德真实天气 + 成交
+        order_soon = create_watching(client, SOON_TEXT, "u_demo")
+        client.post("/api/demo/inject/flight_soon")
+        soon_card = next(
+            c for c in client.get("/api/cards").json()["cards"] if c["order_id"] == order_soon["id"]
         )
+        weather = soon_card.get("weather")
+        print(f"[8] 真实天气: {weather or '（预报范围外/网络异常——点缀能力，不影响演示）'}")
+        soon = client.post(f"/api/cards/{soon_card['id']}/confirm").json()
+        print(f"    后天单成交: {soon['booking']['order_no']} ¥{soon['booking']['total_price']}")
 
-        # 6.5) 成交订单导出日历（.ics）
-        ics = client.get(f"/api/orders/{order['id']}/calendar.ics")
-        assert ics.status_code == 200 and "BEGIN:VCALENDAR" in ics.text
-        print(f"[6.5] 日历导出: /api/orders/{order['id']}/calendar.ics ✓ (含订单号 {booking['order_no']})")
-
-        # 7) 短窗决策卡超时 → 自动释放回蹲（"你不确认，它绝不乱买"）
-        spec3 = client.post("/api/orders/parse", json={"text": TICKET_TEXT}).json()["spec"]
-        spec3["user_id"] = "u_bob"
-        order3 = client.post("/api/orders", json=spec3).json()["order"]
-        client.post(f"/api/orders/{order3['id']}/activate")
-        client.post("/api/demo/inject/refund_exhibition?deadline_minutes=0")
+        # 9) 短窗卡超时 → 自动释放回蹲（"你不确认，它绝不乱买"）
+        order_bob = create_watching(client, MAIN_TEXT, "u_bob")
+        client.post("/api/demo/inject/flight_price_drop?deadline_minutes=0")
         stats = client.post("/api/demo/sweep").json()["stats"]
-        order3_now = client.get(f"/api/orders/{order3['id']}").json()["order"]
-        bob_card = next(
-            c for c in client.get("/api/cards").json()["cards"] if c["order_id"] == order3["id"]
-        )
-        if stats["cards_expired"] < 1 or order3_now["status"] != "watching" or bob_card["status"] != "expired":
-            print(f"!! 失败：超时释放异常 stats={stats} order={order3_now['status']} card={bob_card['status']}")
+        bob_now = client.get(f"/api/orders/{order_bob['id']}").json()["order"]
+        if stats["cards_expired"] < 1 or bob_now["status"] != "watching":
+            print(f"!! 失败：超时释放异常 stats={stats} order={bob_now['status']}")
             ok = False
         else:
-            print(f"[7] 超时释放: 短窗卡过期 → 订单回蹲守 (清扫统计 {stats})")
+            print(f"[9] 超时释放: 短窗卡过期 → 订单回蹲守 (清扫统计 {stats})")
 
-        # 8) 真实世界点缀：后天出行机票 + 高德真实天气预报
-        SOON_TEXT = "帮我蹲后天MU5209的特价机票，预算800，一张，出现先问我"
-        spec4 = client.post("/api/orders/parse", json={"text": SOON_TEXT}).json()["spec"]
-        spec4["user_id"] = "u_demo"
-        order4 = client.post("/api/orders", json=spec4).json()["order"]
-        client.post(f"/api/orders/{order4['id']}/activate")
-        client.post("/api/demo/inject/flight_soon")
-        cards = client.get("/api/cards").json()["cards"]
-        soon_card = next(c for c in cards if c["order_id"] == order4["id"])
-        if soon_card.get("weather"):
-            print(f"[8] 真实天气: {soon_card['weather']} (高德 API 实时预报)")
-        else:
-            print("[8] 真实天气: 未取到（预报范围外或网络异常——点缀能力，不影响演示)")
+        # 10) 成交订单导出日历
+        ics = client.get(f"/api/orders/{order['id']}/calendar.ics")
+        assert ics.status_code == 200 and "BEGIN:VCALENDAR" in ics.text
+        print(f"[10] 日历导出: /api/orders/{order['id']}/calendar.ics ✓")
 
         # 收尾：现场清空，方便下次彩排
         client.post("/api/demo/reset")
@@ -146,7 +141,7 @@ def main() -> int:
     for msg in received:
         key = str(msg.get("type"))
         counts[key] = counts.get(key, 0) + 1
-    print(f"[7] WS 实时消息统计: {counts}")
+    print(f"[ws] WS 实时消息统计: {counts}")
     if not counts.get("card"):
         print("!! 失败：WebSocket 未收到 card 推送")
         ok = False

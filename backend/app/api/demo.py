@@ -12,15 +12,21 @@ from app.engines.order_parser import ParsedOrderSpec
 from app.enums import OrderCategory
 from app.models import DecisionCard, DelegationOrder, MonitorEvent, Receipt
 from app.runtime import Runtime
-from app.services.clock import next_weekday, now_utc, shanghai_now
+from app.services.clock import now_utc, shanghai_now
 
 router = APIRouter(prefix="/demo", tags=["demo"])
 
 _SCENARIOS = {
+    # 机票故事线（主演示）
+    "flight_price_drop": "inject_flight_price_drop",
+    "flight_one_left": "inject_flight_one_left",
+    "flight_price_up": "inject_flight_price_up",
+    "flight_wrong_time": "inject_flight_wrong_time",
+    "flight_soon": "inject_flight_soon",
+    "scalper_flight": "inject_scalper_flight",
+    # 跨品类扩展（保留 API，验证架构通用性）
     "refund_exhibition": "inject_refund_exhibition",
     "hotpot_vacancy": "inject_hotpot_vacancy",
-    "flight_one_left": "inject_flight_one_left",
-    "flight_soon": "inject_flight_soon",
     "scalper_high_price": "inject_scalper_high_price",
 }
 
@@ -67,57 +73,47 @@ async def reset_demo(rt: Runtime = Depends(get_runtime)) -> dict:
 
 
 def _seed_specs() -> list[tuple[str, dict]]:
-    """预置 4 条演示委托单（u_seed 用户，不与现场 u_demo 演示冲突）。"""
-    saturday = next_weekday(5).isoformat()
+    """预置 3 条机票蹲守单（u_seed 用户，不与现场 u_demo 演示冲突）。"""
     soon_date = (shanghai_now().date() + timedelta(days=2)).isoformat()
     valid_until = now_utc() + timedelta(days=7)
-    common = {"valid_until": valid_until}
+    common = {"valid_until": valid_until, "category": OrderCategory.FLIGHT}
     return [
         (
             "u_seed",
             {
                 **common,
-                "target": "梵高光影艺术展",
-                "category": OrderCategory.TICKET,
-                "conditions": {"date": saturday},
-                "quantity": 2,
-                "budget_max": 200,
-                "raw_text": "帮我蹲周六的梵高光影艺术展退票，预算200，两张，出现先问我",
-            },
-        ),
-        (
-            "u_seed",
-            {
-                **common,
-                "target": "海底捞·软件园店",
-                "category": OrderCategory.RESTAURANT,
-                "conditions": {"date": saturday},
-                "quantity": 4,
-                "raw_text": "帮我蹲周六晚上海底捞·软件园店的空位，四个人",
-            },
-        ),
-        (
-            "u_seed",
-            {
-                **common,
-                "target": "MU5108",
-                "category": OrderCategory.FLIGHT,
-                "conditions": {"flight_no": "MU5108", "date": "2027-02-14"},
+                "target": "MU5108 福州-成都",
+                "conditions": {
+                    "flight_no": "MU5108",
+                    "route": "福州-成都",
+                    "date": "2027-02-14",
+                    "time_pref": "晚",
+                },
                 "quantity": 2,
                 "budget_max": 800,
-                "raw_text": "帮我蹲2月14日MU5108的机票，预算800，两张",
+                "raw_text": "帮我蹲2月14日MU5108福州到成都的晚班机票，预算800，两张",
             },
         ),
         (
             "u_seed",
             {
                 **common,
-                "target": "MU5209",
-                "category": OrderCategory.FLIGHT,
-                "conditions": {"flight_no": "MU5209", "date": soon_date},
+                "target": "MU5209 福州-成都",
+                "conditions": {"flight_no": "MU5209", "route": "福州-成都", "date": soon_date},
                 "quantity": 1,
                 "budget_max": 800,
-                "raw_text": "帮我蹲后天MU5209的特价机票，预算800，一张，出现先问我",
+                "raw_text": "帮我蹲后天MU5209福州到成都的特价机票，预算800，一张",
+            },
+        ),
+        (
+            "u_seed",
+            {
+                **common,
+                "target": "福州-成都",
+                "conditions": {"route": "福州-成都", "date": "2027-02-15"},
+                "quantity": 1,
+                "budget_max": 900,
+                "raw_text": "帮我蹲2月15日福州飞成都的机票，预算900，一张（航线蹲守，不限航班）",
             },
         ),
     ]
