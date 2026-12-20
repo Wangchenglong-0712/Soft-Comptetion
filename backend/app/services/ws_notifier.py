@@ -111,7 +111,7 @@ class WSNotifier:
     def _card_payload(card: DecisionCard, order: DelegationOrder) -> dict:
         return {
             "id": card.id,
-            "order_id": card.id and card.order_id,
+            "order_id": card.order_id,
             "order_target": order.target,
             "title": card.title,
             "price": card.price,

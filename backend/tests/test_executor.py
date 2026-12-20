@@ -196,6 +196,30 @@ def test_double_confirm_raises(session_factory, executor, ticket):
         executor.confirm_card(card.id)
 
 
+def test_confirm_after_deadline_is_rejected(session_factory, executor, ticket):
+    """deadline 已过但清扫器尚未释放的空档期：确认必须被拒绝。"""
+    order = _watching_ticket_order(session_factory)
+    ticket.emit_refund("周六·梵高光影艺术展", "2026-12-26", price=180, quantity=2)
+    card = _triggered_card(
+        session_factory, order,
+        {"target": "周六·梵高光影艺术展", "date": "2026-12-26", "price": 180, "quantity": 2},
+    )
+    # 直接把卡片截止时间改到过去（模拟"过期但还没被 30 秒清扫器发现"的空档）
+    with session_factory.begin() as session:
+        from sqlalchemy import update
+
+        session.execute(
+            update(DecisionCard).where(DecisionCard.id == card.id).values(deadline_at=now_utc() - timedelta(seconds=1))
+        )
+
+    with pytest.raises(ExecutionError, match="确认窗口"):
+        executor.confirm_card(card.id)
+
+    # 状态未被动过，等待清扫器释放
+    with session_factory() as session:
+        assert session.get(DelegationOrder, order.id).status is OrderStatus.TRIGGERED
+
+
 def test_confirm_missing_card_raises(session_factory, executor):
     with pytest.raises(LookupError):
         executor.confirm_card(999)

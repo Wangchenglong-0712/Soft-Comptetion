@@ -20,6 +20,7 @@ from app.models import DelegationOrder, DecisionCard, MonitorEvent
 from app.services.event_bus import EventBus
 from app.services.notifier import LoggingNotifier, Notifier
 from app.services.receipt_service import record_receipt
+from app.services.text import normalized_match
 
 logger = logging.getLogger(__name__)
 
@@ -32,10 +33,6 @@ SOURCE_CATEGORIES: dict[EventSource, frozenset[OrderCategory]] = {
         {OrderCategory.TICKET, OrderCategory.RESTAURANT, OrderCategory.FLIGHT}
     ),
 }
-
-
-def _norm(text: str) -> str:
-    return "".join((text or "").split()).casefold()
 
 
 def _event_target(event: dict) -> str:
@@ -135,9 +132,8 @@ class MonitorEngine:
         if order_date and event_date and order_date != event_date:
             return False
 
-        target = _norm(_event_target(event))
-        order_target = _norm(order.target)
-        if target and order_target and (target in order_target or order_target in target):
+        target = _event_target(event)
+        if normalized_match(order.target, target):
             return True
 
         # 航班：目标名可能不含航班号，按 conditions.flight_no 兜底匹配

@@ -16,21 +16,27 @@ from app.engines.state_machine import transition
 from app.enums import CardStatus, OrderCategory, OrderStatus, ReceiptAction
 from app.models import DecisionCard, DelegationOrder, MonitorEvent
 from app.mock.base import BookingResult, MockServiceBase, MockSoldOutError
+from app.services.clock import now_utc
 from app.services.receipt_service import record_receipt
 
 logger = logging.getLogger(__name__)
 
 
 class ExecutionError(RuntimeError):
-    """执行失败或状态不满足（卡片已处理/状态不对/官方渠道售罄）。"""
+    """执行失败或状态不满足（卡片已处理/超时/状态不对/官方渠道售罄）。"""
 
 
 class Executor:
     def __init__(
-        self, session_factory: sessionmaker, services: dict[OrderCategory, MockServiceBase]
+        self,
+        session_factory: sessionmaker,
+        services: dict[OrderCategory, MockServiceBase],
+        *,
+        now_fn=None,
     ) -> None:
         self._session_factory = session_factory
         self._services = services
+        self._now_fn = now_fn or now_utc
 
     def confirm_card(self, card_id: int) -> tuple[DecisionCard, DelegationOrder, dict]:
         """一键确认：官方渠道下单；部分成交自动回蹲剩余。
@@ -46,6 +52,11 @@ class Executor:
                 raise ExecutionError(f"决策卡已处理过: {card.status.value}")
             if order.status is not OrderStatus.TRIGGERED:
                 raise ExecutionError(f"委托单当前状态不允许执行: {order.status.value}")
+            # 30 秒清扫周期内的空档：deadline 已过的卡片不允许确认
+            if self._now_fn() > card.deadline_at:
+                raise ExecutionError(
+                    "确认窗口已过，卡片失效（系统会自动释放并继续蹲守）"
+                )
 
             event_row = session.get(MonitorEvent, card.event_id)
             payload = event_row.payload or {}

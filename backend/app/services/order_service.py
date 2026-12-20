@@ -13,6 +13,7 @@ from app.enums import OrderStatus, ReceiptAction
 from app.models import DelegationOrder
 from app.services.clock import end_of_day, local_to_utc, shanghai_now
 from app.services.receipt_service import record_receipt
+from app.services.text import normalized_match
 
 # 「一人一单」视为进行中的状态：草稿/蹲守/已触发/执行中
 ACTIVE_STATUSES = (
@@ -36,17 +37,25 @@ class OrderService:
     ) -> DelegationOrder:
         """解析产物落库（草稿）。spec.valid_until 应为 naive UTC，缺省给 7 天。"""
         with self._session_factory.begin() as session:
-            duplicate = session.scalars(
-                select(DelegationOrder).where(
-                    DelegationOrder.user_id == user_id,
-                    DelegationOrder.target == spec.target,
-                    DelegationOrder.status.in_(ACTIVE_STATUSES),
-                )
-            ).first()
+            # 一人一单：与监视引擎同一套目标匹配语义（归一化双向包含），
+            # 换个措辞对同一目标重复下单也会被拒绝
+            duplicate = next(
+                (
+                    order
+                    for order in session.scalars(
+                        select(DelegationOrder).where(
+                            DelegationOrder.user_id == user_id,
+                            DelegationOrder.status.in_(ACTIVE_STATUSES),
+                        )
+                    )
+                    if normalized_match(order.target, spec.target)
+                ),
+                None,
+            )
             if duplicate is not None:
                 raise DuplicateActiveOrderError(
                     f"一人一单: 用户 {user_id} 对「{spec.target}」"
-                    f"已有进行中的委托单 #{duplicate.id}"
+                    f"已有进行中的委托单 #{duplicate.id}（「{duplicate.target}」）"
                 )
 
             valid_until = spec.valid_until or local_to_utc(

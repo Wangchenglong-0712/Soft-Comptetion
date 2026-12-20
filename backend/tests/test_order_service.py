@@ -68,6 +68,20 @@ def test_one_order_per_user_and_target(session_factory, orders):
     assert again.status is OrderStatus.DRAFT
 
 
+def test_one_order_per_target_blocks_reworded_duplicates(session_factory, orders):
+    """一人一单防措辞绕过：换个说法蹲同一目标也要被拒（与监视匹配同一语义）。"""
+    orders.create_from_spec(_spec(target="梵高光影艺术展"), user_id="u_a")
+
+    with pytest.raises(DuplicateActiveOrderError):
+        orders.create_from_spec(_spec(target="周六·梵高光影艺术展"), user_id="u_a")
+
+    with pytest.raises(DuplicateActiveOrderError):
+        orders.create_from_spec(_spec(target="梵高 光影艺术展"), user_id="u_a")
+
+    # 不同目标不受影响
+    assert orders.create_from_spec(_spec(target="莫奈特展"), user_id="u_a") is not None
+
+
 def test_activate_and_cancel_transitions_with_receipts(session_factory, orders):
     order = orders.create_from_spec(_spec())
 

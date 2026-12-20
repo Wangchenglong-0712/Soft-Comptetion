@@ -231,3 +231,28 @@ def test_two_users_same_target_both_triggered(session_factory, orders, ticket, e
         watching = session.scalars(select(DelegationOrder)).all()
         assert all(o.status is OrderStatus.TRIGGERED for o in watching)
         assert len(session.scalars(select(DecisionCard)).all()) == 2
+
+
+def test_target_matching_ignores_punctuation(session_factory, bus, orders, engine):
+    """目标匹配对符号不敏感："海底捞软件园店"（LLM 去掉·）也能命中事件。"""
+    from app.mock import MockRestaurantService
+
+    spec = ParsedOrderSpec(
+        target="海底捞软件园店",
+        category=OrderCategory.RESTAURANT,
+        conditions={"date": "2026-12-26"},
+        quantity=4,
+        valid_until=now_utc() + timedelta(days=5),
+        raw_text="帮我蹲周六晚上海底捞的空位，四个人",
+    )
+    order = orders.create_from_spec(spec)
+    orders.activate(order.id)
+
+    restaurant = MockRestaurantService(session_factory, bus)
+    restaurant.emit_vacancy("海底捞·软件园店", "2026-12-26", "19:00-20:30", seats=4)
+
+    with session_factory() as session:
+        row = session.get(DelegationOrder, order.id)
+        assert row.status is OrderStatus.TRIGGERED
+        card = session.scalars(select(DecisionCard)).one()
+        assert "空位出现" in card.title
