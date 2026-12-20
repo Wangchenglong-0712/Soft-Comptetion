@@ -33,13 +33,16 @@ Python   : 3.12.16
 
 三、常用命令 (均在 conda dasai 环境下, PowerShell)
 ----------------------------------------------------
-后端 (backend/ 目录):
-  C:\miniconda3\envs\dasai\python.exe -X utf8 -m uvicorn app.main:app --port 8000
-前端 (frontend/ 目录, 另开一个终端):
+一键演示（推荐, 局域网手机可访问, 自动构建前端）:
+  D:\软件大赛\启动演示.ps1
+  → PC 看板 http://<本机IP>:8000/board    手机 H5 http://<本机IP>:8000/m
+后端单独启动 (backend/ 目录):
+  C:\miniconda3\envs\dasai\python.exe -X utf8 -m uvicorn app.main:app --host 0.0.0.0 --port 8000
+前端开发模式 (frontend/ 目录, 另开终端, 热更新):
   C:\miniconda3\envs\dasai\npm.cmd run dev   # http://localhost:5173  (PC看板 /board, 手机H5 /m)
 测试 (backend/ 目录):
   C:\miniconda3\envs\dasai\python.exe -X utf8 -m pytest
-演示自检 (需先启动后端):
+演示自检 (需先启动后端, 彩排前跑一遍):
   C:\miniconda3\envs\dasai\python.exe -X utf8 scripts/smoke_demo.py
 注意: Node 22 在 Windows 下 vite 默认监听 IPv6 (localhost), 请用
   http://localhost:5173 访问, 而非 http://127.0.0.1:5173
