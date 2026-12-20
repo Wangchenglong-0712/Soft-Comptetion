@@ -256,3 +256,59 @@ def test_target_matching_ignores_punctuation(session_factory, bus, orders, engin
         assert row.status is OrderStatus.TRIGGERED
         card = session.scalars(select(DecisionCard)).one()
         assert "空位出现" in card.title
+
+
+def test_flight_route_level_matching(session_factory, bus, orders, engine):
+    """航线蹲守（无具体航班号）：任何同航线航班降价都命中。"""
+    from app.mock import MockFlightService
+
+    spec = ParsedOrderSpec(
+        target="福州-成都",
+        category=OrderCategory.FLIGHT,
+        conditions={"route": "福州-成都", "date": "2027-02-14"},
+        quantity=1,
+        budget_max=900,
+        valid_until=now_utc() + timedelta(days=60),
+        raw_text="帮我蹲2月14日福州飞成都的机票，预算900，一张",
+    )
+    order = orders.create_from_spec(spec)
+    orders.activate(order.id)
+
+    flight = MockFlightService(session_factory, bus)
+    flight.emit_price_drop(
+        "3U8962", "2027-02-14", 750, 2, route="福州-成都", depart_time="12:40"
+    )
+
+    with session_factory() as session:
+        row = session.get(DelegationOrder, order.id)
+        assert row.status is OrderStatus.TRIGGERED
+        card = session.scalars(select(DecisionCard)).one()
+        assert "3U8962" not in card.title  # 标题用目标（航线）
+        assert "降价出现" in card.title
+
+
+def test_flight_route_mismatch_ignored(session_factory, bus, orders, engine):
+    """航线不符（福州-成都 vs 北京-上海）：静默忽略。"""
+    from app.mock import MockFlightService
+
+    spec = ParsedOrderSpec(
+        target="福州-成都",
+        category=OrderCategory.FLIGHT,
+        conditions={"route": "福州-成都", "date": "2027-02-14"},
+        quantity=1,
+        budget_max=900,
+        valid_until=now_utc() + timedelta(days=60),
+        raw_text="帮我蹲2月14日福州飞成都的机票",
+    )
+    order = orders.create_from_spec(spec)
+    orders.activate(order.id)
+
+    flight = MockFlightService(session_factory, bus)
+    flight.emit_price_drop(
+        "CA1501", "2027-02-14", 750, 2, route="北京-上海", depart_time="09:00"
+    )
+
+    with session_factory() as session:
+        row = session.get(DelegationOrder, order.id)
+        assert row.status is OrderStatus.WATCHING
+        assert session.scalars(select(DecisionCard)).all() == []

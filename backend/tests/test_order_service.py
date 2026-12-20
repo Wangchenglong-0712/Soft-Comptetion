@@ -82,6 +82,38 @@ def test_one_order_per_target_blocks_reworded_duplicates(session_factory, orders
     assert orders.create_from_spec(_spec(target="莫奈特展"), user_id="u_a") is not None
 
 
+def test_same_target_different_date_is_allowed(session_factory, orders):
+    """机票聚焦语义：同用户蹲同航线不同日期是合理需求，不判重。"""
+    orders.create_from_spec(
+        _spec(
+            target="MU5108 福州-成都",
+            category=OrderCategory.FLIGHT,
+            conditions={"flight_no": "MU5108", "route": "福州-成都", "date": "2027-02-14"},
+        ),
+        user_id="u_a",
+    )
+    # 同航线、15 号的航线兜底蹲守：允许
+    order2 = orders.create_from_spec(
+        _spec(
+            target="福州-成都",
+            category=OrderCategory.FLIGHT,
+            conditions={"route": "福州-成都", "date": "2027-02-15"},
+        ),
+        user_id="u_a",
+    )
+    assert order2.status is OrderStatus.DRAFT
+    # 但 14 号的同航线再来一单仍要被拒
+    with pytest.raises(DuplicateActiveOrderError):
+        orders.create_from_spec(
+            _spec(
+                target="福州-成都",
+                category=OrderCategory.FLIGHT,
+                conditions={"route": "福州-成都", "date": "2027-02-14"},
+            ),
+            user_id="u_a",
+        )
+
+
 def test_activate_and_cancel_transitions_with_receipts(session_factory, orders):
     order = orders.create_from_spec(_spec())
 

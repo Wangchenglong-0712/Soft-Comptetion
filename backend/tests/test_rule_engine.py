@@ -65,6 +65,73 @@ def test_zero_quantity_rejected():
     assert any("无可售数量" in v for v in result.violations)
 
 
+def test_flight_time_pref_mismatch_rejected():
+    """蹲晚班的用户遇到早班航班：时段不符，不打扰。"""
+    from app.enums import OrderCategory
+
+    order = make_order(category=OrderCategory.FLIGHT, quantity=2, budget_max=800)
+    order.conditions = {"route": "福州-成都", "time_pref": "晚"}
+    event = make_event(
+        source="flight",
+        type="price_drop",
+        payload={
+            "flight_no": "3U8962",
+            "route": "福州-成都",
+            "date": "2027-02-14",
+            "depart_time": "07:40",
+            "price": 750,
+            "seats": 2,
+        },
+    )
+    result = engine.evaluate(order, event)
+    assert not result.passed
+    assert any("时段不符" in v for v in result.violations)
+
+
+def test_flight_time_pref_match_passes():
+    from app.enums import OrderCategory
+
+    order = make_order(category=OrderCategory.FLIGHT, quantity=2, budget_max=800)
+    order.conditions = {"route": "福州-成都", "time_pref": "晚"}
+    event = make_event(
+        source="flight",
+        type="price_drop",
+        payload={
+            "flight_no": "MU5108",
+            "route": "福州-成都",
+            "date": "2027-02-14",
+            "depart_time": "21:00",
+            "price": 780,
+            "seats": 2,
+        },
+    )
+    result = engine.evaluate(order, event)
+    assert result.passed
+    assert any("时段符合" in r for r in result.reasons)
+
+
+def test_no_time_pref_skips_window_check():
+    from app.enums import OrderCategory
+
+    order = make_order(category=OrderCategory.FLIGHT, quantity=2, budget_max=800)
+    order.conditions = {"route": "福州-成都"}  # 无偏好：任何时段都可以
+    event = make_event(
+        source="flight",
+        type="price_drop",
+        payload={
+            "flight_no": "3U8962",
+            "route": "福州-成都",
+            "date": "2027-02-14",
+            "depart_time": "07:40",
+            "price": 750,
+            "seats": 2,
+        },
+    )
+    result = engine.evaluate(order, event)
+    assert result.passed
+    assert not any("时段" in r for r in result.reasons)
+
+
 def test_restaurant_vacancy_full_match():
     from app.enums import OrderCategory
 

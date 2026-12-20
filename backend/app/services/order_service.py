@@ -38,7 +38,7 @@ class OrderService:
         """解析产物落库（草稿）。spec.valid_until 应为 naive UTC，缺省给 7 天。"""
         with self._session_factory.begin() as session:
             # 一人一单：与监视引擎同一套目标匹配语义（归一化双向包含），
-            # 换个措辞对同一目标重复下单也会被拒绝
+            # 且同目标不同日期视为合理需求（如 14 号没蹲到也蹲 15 号）
             duplicate = next(
                 (
                     order
@@ -48,7 +48,7 @@ class OrderService:
                             DelegationOrder.status.in_(ACTIVE_STATUSES),
                         )
                     )
-                    if normalized_match(order.target, spec.target)
+                    if self._is_duplicate(order, spec)
                 ),
                 None,
             )
@@ -85,6 +85,17 @@ class OrderService:
                 },
             )
         return order
+
+    @staticmethod
+    def _is_duplicate(existing: DelegationOrder, spec: ParsedOrderSpec) -> bool:
+        """同目标（归一化双向包含）且日期不区分 → 视为重复。"""
+        if not normalized_match(existing.target, spec.target):
+            return False
+        existing_date = (existing.conditions or {}).get("date")
+        new_date = (spec.conditions or {}).get("date")
+        if existing_date and new_date and existing_date != new_date:
+            return False  # 同目标不同日期：合理蹲守需求
+        return True
 
     def activate(self, order_id: int) -> DelegationOrder:
         """用户确认生效：DRAFT → WATCHING。"""

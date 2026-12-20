@@ -78,6 +78,21 @@ class RuleEngine:
             match_level = MatchLevel.NONE
             violations.append("无可售数量")
 
+        # 5. 时段偏好（机票）：偏好不符不打扰
+        time_pref = (order.conditions or {}).get("time_pref")
+        depart_time = str(payload.get("depart_time") or "")
+        if time_pref and depart_time:
+            windows = {"早": (5, 12), "午": (12, 16), "晚": (16, 24)}
+            lo, hi = windows.get(time_pref, (0, 24))
+            try:
+                hour = int(depart_time.split(":")[0])
+            except ValueError:
+                hour = -1
+            if hour >= 0 and not (lo <= hour < hi):
+                violations.append(f"时段不符: 偏好{time_pref}班，该航班 {depart_time} 起飞")
+            elif hour >= 0:
+                reasons.append(f"时段符合: {depart_time} 起飞（偏好{time_pref}班）")
+
         return RuleResult(
             passed=not violations,
             match_level=match_level,

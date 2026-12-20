@@ -37,7 +37,10 @@ SOURCE_CATEGORIES: dict[EventSource, frozenset[OrderCategory]] = {
 
 def _event_target(event: dict) -> str:
     payload = event.get("payload") or {}
-    return str(payload.get("target") or payload.get("restaurant") or payload.get("flight_no") or "")
+    if event.get("source") == "flight":
+        # 航线优先（航线级蹲守），其次航班号
+        return str(payload.get("route") or payload.get("flight_no") or "")
+    return str(payload.get("target") or payload.get("restaurant") or "")
 
 
 class MonitorEngine:
@@ -136,8 +139,11 @@ class MonitorEngine:
         if normalized_match(order.target, target):
             return True
 
-        # 航班：目标名可能不含航班号，按 conditions.flight_no 兜底匹配
+        # 航班兜底：航线级蹲守（无具体航班号）或按 conditions.flight_no 精确匹配
         if order.category is OrderCategory.FLIGHT:
+            order_route = (order.conditions or {}).get("route")
+            if order_route and normalized_match(order_route, payload.get("route")):
+                return True
             wanted = (order.conditions or {}).get("flight_no")
             return bool(wanted) and wanted == payload.get("flight_no")
         return False
