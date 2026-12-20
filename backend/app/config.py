@@ -1,0 +1,30 @@
+"""应用配置：从环境变量 / .env 加载；密钥绝不硬编码、绝不入库。"""
+
+from functools import lru_cache
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """全局配置项。"""
+
+    app_name: str = "wait4you"
+    env: str = "dev"
+    # 相对 backend/ 运行目录；*.db 已在 .gitignore 中
+    database_url: str = "sqlite:///data/wait4you.db"
+
+    # DeepSeek（委托单解析用，W2 接入；key 只从环境变量或 .env 读取）
+    deepseek_api_key: str | None = None
+    deepseek_base_url: str = "https://api.deepseek.com"
+    deepseek_model: str = "deepseek-chat"
+    deepseek_timeout_seconds: float = 8.0
+
+    model_config = SettingsConfigDict(
+        env_file=".env", env_file_encoding="utf-8", extra="ignore"
+    )
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """进程级单例配置。"""
+    return Settings()

@@ -1,0 +1,91 @@
+"""全局枚举：委托单/事件/决策卡/回执的状态与类别。
+
+存储与 API JSON 统一使用枚举的 value（小写蛇形），与《docs/设计方案.md》§5 对齐。
+"""
+
+from enum import Enum
+
+
+class OrderCategory(str, Enum):
+    """委托单类别。"""
+
+    TICKET = "ticket"          # 票务（展览/演出等）
+    RESTAURANT = "restaurant"  # 餐厅等位
+    FLIGHT = "flight"          # 机票降价
+    OTHER = "other"
+
+
+class OrderStatus(str, Enum):
+    """委托单状态机（迁移规则见 app/engines/state_machine.py）。
+
+    DRAFT      草稿：解析完成，待用户确认生效
+    WATCHING   蹲守中：监视引擎持续匹配事件
+    TRIGGERED  已触发：决策卡已推送，等待用户确认
+    EXECUTING  执行中：用户已确认，正在官方渠道下单
+    EXECUTED   已成交（终态）
+    EXPIRED    有效期到，自动放弃（终态）
+    CANCELLED  用户主动终止（终态）
+    """
+
+    DRAFT = "draft"
+    WATCHING = "watching"
+    TRIGGERED = "triggered"
+    EXECUTING = "executing"
+    EXECUTED = "executed"
+    EXPIRED = "expired"
+    CANCELLED = "cancelled"
+
+
+class NotifyPolicy(str, Enum):
+    """通知策略。合规要求默认 ASK_FIRST：先问用户，绝不静默下单。"""
+
+    ASK_FIRST = "ask_first"
+
+
+class EventSource(str, Enum):
+    """事件来源服务。"""
+
+    TICKET = "ticket"
+    RESTAURANT = "restaurant"
+    FLIGHT = "flight"
+    SCALPER = "scalper"  # 黄牛/骗子来源（演示拦截用）
+
+
+class EventChannel(str, Enum):
+    """事件渠道：只允许官方渠道成交，非官方一律拦截。"""
+
+    OFFICIAL = "official"
+    UNOFFICIAL = "unofficial"
+
+
+class EventType(str, Enum):
+    """事件类型。"""
+
+    REFUND = "refund"            # 退票出现
+    VACANCY = "vacancy"          # 空位出现
+    PRICE_DROP = "price_drop"    # 降价出现
+
+
+class CardStatus(str, Enum):
+    """决策卡状态。"""
+
+    PENDING = "pending"
+    CONFIRMED = "confirmed"
+    REJECTED = "rejected"
+    EXPIRED = "expired"
+
+
+class ReceiptAction(str, Enum):
+    """回执动作：全链路留痕，审计的粒度。"""
+
+    CREATED = "created"      # 委托单创建（草稿）
+    ACTIVATED = "activated"  # 用户确认，委托单生效进入蹲守
+    MATCHED = "matched"     # 监视引擎命中事件
+    NOTIFIED = "notified"   # 决策卡推送成功
+    CONFIRMED = "confirmed"  # 用户一键确认
+    EXECUTED = "executed"   # 官方渠道执行完成（含订单号）
+    UPDATED = "updated"     # 条件变化，自动更新委托单
+    REJECTED = "rejected"    # 用户拒绝决策卡
+    EXPIRED = "expired"     # 有效期到，自动放弃
+    BLOCKED = "blocked"     # 规则引擎拦截（黄牛/超预算等），不打扰用户
+    CANCELLED = "cancelled"  # 用户终止委托
