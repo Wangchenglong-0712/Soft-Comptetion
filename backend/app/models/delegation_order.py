@@ -8,7 +8,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import JSON, DateTime, ForeignKey, Integer, String
+from sqlalchemy import JSON, DateTime, ForeignKey, Index, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.enums import NotifyPolicy, OrderCategory, OrderStatus
@@ -24,6 +24,8 @@ class DelegationOrder(Base):
     """候补委托单。"""
 
     __tablename__ = "delegation_orders"
+    # 监视引擎每来一个事件要按「状态 + 类别」取候选单：联合索引避免扫全表
+    __table_args__ = (Index("ix_orders_status_category", "status", "category"),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[str] = mapped_column(String(64), default="u_demo", index=True)

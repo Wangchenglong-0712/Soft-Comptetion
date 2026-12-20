@@ -5,8 +5,8 @@
     uvicorn app.main:app --reload --port 8000
 
 生产装配使用文件库（data/wait4you.db）+ DeepSeek 真实解析；
-前端构建产物（frontend/dist）存在时自动挂载为单端口静态站点，
-局域网设备直接访问 http://<本机IP>:8000 即可（PC 看板 /board，手机 /m）。
+前端构建产物（frontend/dist）存在时自动挂载为单端口静态站点。
+两端入口：用户端 /u（手机）、管理员端 /admin（PC，需口令）。
 测试通过 create_app(runtime=...) 注入内存库运行时。
 """
 
@@ -16,11 +16,13 @@ import asyncio
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.gzip import GZipMiddleware
 
 from app.api import cards, demo, flight, orders, receipts, ws
+from app.api.deps import require_admin
 from app.db import build_engine, init_db, make_session_factory
 from app.runtime import Runtime, build_runtime
 
@@ -54,15 +56,18 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
 
     app = FastAPI(
         title="wait4you · 替你等",
-        version="0.2.0",
+        version="0.3.0",
         lifespan=lifespan,
     )
+    # 传输层优化：响应压缩（API JSON / 静态 JS CSS 均受益）
+    app.add_middleware(GZipMiddleware, minimum_size=800)
 
     app.include_router(orders.router, prefix="/api")
     app.include_router(cards.router, prefix="/api")
     app.include_router(receipts.router, prefix="/api")
-    app.include_router(demo.router, prefix="/api")
-    app.include_router(flight.router, prefix="/api")
+    # 管理员端专用：演示工具、真实巡检查询（需 X-Admin-Token）
+    app.include_router(demo.router, prefix="/api", dependencies=[Depends(require_admin)])
+    app.include_router(flight.router, prefix="/api", dependencies=[Depends(require_admin)])
     app.include_router(ws.router)
 
     @app.get("/health")
@@ -81,9 +86,18 @@ def _mount_spa(app: FastAPI) -> None:
 
     app.mount("/assets", StaticFiles(directory=FRONTEND_DIST / "assets"), name="assets")
 
+    @app.middleware("http")
+    async def asset_cache_headers(request, call_next):
+        """带内容哈希的 /assets/* 强缓存一年；index.html 不缓存（发版即生效）。"""
+        response = await call_next(request)
+        path = request.url.path
+        if path.startswith("/assets/") and response.status_code == 200:
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        return response
+
     @app.get("/{full_path:path}", include_in_schema=False)
     def spa_fallback(full_path: str) -> FileResponse:
-        # API 与静态资源各自已有处理器；这里只服务前端路由（/, /board, /m）
+        # API 与静态资源各自已有处理器；这里只服务前端路由（/u 用户端、/admin 管理员端）
         if full_path.startswith(("api/", "assets/", "health")):
             raise HTTPException(status_code=404)
         return FileResponse(index_html)
@@ -101,3 +115,4 @@ def _build_demo_runtime() -> Runtime:
 
 
 app = create_app()
+

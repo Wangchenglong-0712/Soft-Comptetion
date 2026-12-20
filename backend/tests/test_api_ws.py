@@ -1,4 +1,4 @@
-"""WebSocket 实时推送测试：卡片 / 事件流 / 拦截消息。"""
+"""WebSocket 实时推送测试：管理员端收全量、按角色鉴权。"""
 
 TICKET_TEXT = "帮我蹲周六的梵高光影艺术展退票，预算200，两张，出现先问我，周五前有效"
 
@@ -24,12 +24,14 @@ def _drain(ws, expected_types: set[str], limit: int = 10) -> list[dict]:
     return messages
 
 
-def test_ws_hello_and_card_broadcast(client):
+def test_ws_hello_and_card_broadcast(client, runtime):
     _create_watching_order(client)
+    token = runtime.settings.admin_token
 
-    with client.websocket_connect("/ws") as ws:
+    with client.websocket_connect(f"/ws?admin_token={token}") as ws:
         hello = ws.receive_json()
         assert hello["type"] == "hello"
+        assert hello["role"] == "admin"
 
         client.post("/api/demo/inject/refund_exhibition")
 
@@ -44,10 +46,11 @@ def test_ws_hello_and_card_broadcast(client):
         assert event_msg["event"]["channel"] == "official"
 
 
-def test_ws_blocked_broadcast_for_scalper(client):
+def test_ws_blocked_broadcast_for_scalper(client, runtime):
     _create_watching_order(client)
+    token = runtime.settings.admin_token
 
-    with client.websocket_connect("/ws") as ws:
+    with client.websocket_connect(f"/ws?admin_token={token}") as ws:
         ws.receive_json()  # hello
 
         client.post("/api/demo/inject/scalper_high_price")
@@ -59,12 +62,13 @@ def test_ws_blocked_broadcast_for_scalper(client):
         assert blocked_msg["price"] == 450
 
 
-def test_ws_card_update_after_confirm(client):
+def test_ws_card_update_after_confirm(client, runtime):
     _create_watching_order(client)
     client.post("/api/demo/inject/refund_exhibition")
     card = client.get("/api/cards").json()["cards"][0]
+    token = runtime.settings.admin_token
 
-    with client.websocket_connect("/ws") as ws:
+    with client.websocket_connect(f"/ws?admin_token={token}") as ws:
         ws.receive_json()  # hello
         client.post(f"/api/cards/{card['id']}/confirm")
 

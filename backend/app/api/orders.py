@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Response
 from pydantic import BaseModel
 from sqlalchemy import select
 
-from app.api.deps import get_runtime
+from app.api.deps import get_runtime, require_admin_or_scoped
 from app.api.serialize import order_out, receipt_out
 from app.engines.executor import ExecutionError
 from app.engines.order_parser import ParsedOrderSpec
@@ -49,11 +49,18 @@ async def create_order(body: CreateOrderRequest, rt: Runtime = Depends(get_runti
 
 
 @router.get("")
-async def list_orders(rt: Runtime = Depends(get_runtime)) -> dict:
+async def list_orders(
+    user_id: str | None = None,
+    rt: Runtime = Depends(get_runtime),
+    x_admin_token: str | None = Header(default=None, alias="X-Admin-Token"),
+) -> dict:
+    """列表按角色：带 user_id = 用户端只看自己的委托；不带 = 管理员端（需口令）看全部。"""
+    require_admin_or_scoped(rt, user_id, x_admin_token)
     with rt.session_factory() as session:
-        orders = session.scalars(
-            select(DelegationOrder).order_by(DelegationOrder.id.desc())
-        ).all()
+        stmt = select(DelegationOrder).order_by(DelegationOrder.id.desc())
+        if user_id:
+            stmt = stmt.where(DelegationOrder.user_id == user_id)
+        orders = session.scalars(stmt).all()
         return {"orders": [order_out(order) for order in orders]}
 
 

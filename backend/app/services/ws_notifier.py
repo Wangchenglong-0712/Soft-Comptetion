@@ -1,9 +1,8 @@
-"""WebSocket 连接管理与实时广播桥。
+"""WebSocket 连接管理与实时广播桥（两端分离：管理员端 / 用户端）。
 
-引擎层是同步的（事件总线同步 publish），WS 广播是异步的——
-WSNotifier 通过 asyncio.run_coroutine_threadsafe 把消息安全地
-投递到事件循环（同线程/跨线程都安全）。
-未绑定 loop（单测）时静默降级，绝不影响主链路。
+- 管理员端连接（?admin_token=…）收全部消息：事件流、拦截审计、卡片、提醒、巡检；
+- 用户端连接（?user_id=…）只收属于自己的消息：决策卡、提醒、订单变更；
+- 引擎层同步 publish → run_coroutine_threadsafe 投递到事件循环；未绑定 loop 时静默降级。
 """
 
 from __future__ import annotations
@@ -13,39 +12,58 @@ import logging
 
 from fastapi import WebSocket
 
-from app.models import DelegationOrder, DecisionCard
+from app.models import DecisionCard, DelegationOrder
 
 logger = logging.getLogger(__name__)
 
 
 class ConnectionManager:
-    def __init__(self) -> None:
-        self._active: set[WebSocket] = set()
+    """维护 WS 连接及角色：{websocket: (is_admin, user_id)}。"""
 
-    async def connect(self, websocket: WebSocket) -> None:
+    def __init__(self) -> None:
+        self._active: dict[WebSocket, tuple[bool, str | None]] = {}
+
+    async def connect(
+        self, websocket: WebSocket, *, is_admin: bool = False, user_id: str | None = None
+    ) -> None:
         await websocket.accept()
-        self._active.add(websocket)
+        self._active[websocket] = (is_admin, None if is_admin else user_id)
 
     def disconnect(self, websocket: WebSocket) -> None:
-        self._active.discard(websocket)
+        self._active.pop(websocket, None)
 
-    async def broadcast(self, message: dict) -> None:
+    async def broadcast(
+        self, message: dict, *, admin_only: bool = False, user_id: str | None = None
+    ) -> int:
+        """按角色投递：admin_only 只发管理员；带 user_id 发管理员 + 该用户；都不带发全部。"""
+        delivered = 0
         dead: list[WebSocket] = []
-        for websocket in list(self._active):
+        for websocket, (is_admin, uid) in list(self._active.items()):
+            if admin_only and not is_admin:
+                continue
+            if user_id is not None and not (is_admin or uid == user_id):
+                continue
             try:
                 await websocket.send_json(message)
+                delivered += 1
             except Exception:  # noqa: BLE001  # 掉线客户端直接剔除
                 dead.append(websocket)
         for websocket in dead:
             self.disconnect(websocket)
+        return delivered
 
     @property
     def count(self) -> int:
         return len(self._active)
 
+    def roles(self) -> dict[str, int]:
+        """在线连接角色统计（管理员端 / 用户端）。"""
+        admins = sum(1 for is_admin, _ in self._active.values() if is_admin)
+        return {"admin": admins, "user": len(self._active) - admins}
+
 
 class WSNotifier:
-    """实现 Notifier 协议；另提供事件流/卡片状态广播。"""
+    """实现 Notifier 协议；另提供事件流/卡片状态广播（按角色路由）。"""
 
     def __init__(self, manager: ConnectionManager) -> None:
         self._manager = manager
@@ -59,10 +77,8 @@ class WSNotifier:
 
     def notify(self, order: DelegationOrder, card: DecisionCard) -> None:
         self._push(
-            {
-                "type": "card",
-                "card": self._card_payload(card, order),
-            }
+            {"type": "card", "card": self._card_payload(card, order)},
+            user_id=order.user_id,
         )
 
     def notify_blocked(self, order: DelegationOrder, event: dict, violations: list[str]) -> None:
@@ -73,17 +89,18 @@ class WSNotifier:
                 "target": order.target,
                 "violations": violations,
                 "price": (event.get("payload") or {}).get("price"),
-            }
+            },
+            admin_only=True,
         )
 
-    # ---- 看板/手机需要的额外广播 ----
+    # ---- 看板 / 手机需要的额外广播 ----
 
     def push_event(self, event: dict) -> None:
-        """原始事件流（看板时间线）。"""
-        self._push({"type": "event", "event": event})
+        """原始事件流（仅管理员端看板）。"""
+        self._push({"type": "event", "event": event}, admin_only=True)
 
     def push_card_update(self, card: DecisionCard, order: DelegationOrder) -> None:
-        """卡片被确认/拒绝后通知前端刷新。"""
+        """卡片被确认/拒绝后通知前端刷新（管理员 + 订单所属用户）。"""
         self._push(
             {
                 "type": "card_update",
@@ -91,18 +108,20 @@ class WSNotifier:
                 "card_status": card.status.value,
                 "order_id": order.id,
                 "order_status": order.status.value,
-            }
+            },
+            user_id=order.user_id,
         )
 
     def push_deadline_warning(self, order: DelegationOrder, hours_left: float) -> None:
-        """委托单临近截止的温和提醒（看板+手机）。"""
+        """委托单临近截止的温和提醒（管理员 + 订单所属用户）。"""
         self._push(
             {
                 "type": "deadline_warning",
                 "order_id": order.id,
                 "target": order.target,
                 "hours_left": hours_left,
-            }
+            },
+            user_id=order.user_id,
         )
 
     def push_order_update(self, order: DelegationOrder) -> None:
@@ -112,7 +131,8 @@ class WSNotifier:
                 "type": "order_update",
                 "order_id": order.id,
                 "order_status": order.status.value,
-            }
+            },
+            user_id=order.user_id,
         )
 
     def push_departure_warning(self, order: DelegationOrder, days_left: str) -> None:
@@ -123,7 +143,8 @@ class WSNotifier:
                 "order_id": order.id,
                 "target": order.target,
                 "days_left": days_left,
-            }
+            },
+            user_id=order.user_id,
         )
 
     # ---- 内部 ----
@@ -142,9 +163,13 @@ class WSNotifier:
             "alternatives": card.alternatives or [],
         }
 
-    def _push(self, message: dict) -> None:
+    def _push(
+        self, message: dict, *, admin_only: bool = False, user_id: str | None = None
+    ) -> None:
         loop = self._loop
         if loop is None or loop.is_running() is False:
             logger.debug("WS 未绑定事件循环，跳过广播: %s", message.get("type"))
             return
-        asyncio.run_coroutine_threadsafe(self._manager.broadcast(message), loop)
+        asyncio.run_coroutine_threadsafe(
+            self._manager.broadcast(message, admin_only=admin_only, user_id=user_id), loop
+        )

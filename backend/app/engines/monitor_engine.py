@@ -97,16 +97,19 @@ class MonitorEngine:
 
         to_notify: list[tuple[DelegationOrder, DecisionCard]] = []
         with self._session_factory.begin() as session:
+            # SQL 层直接按「类别」过滤（只查相关类别的活跃单），避免全表捞回再 Python 过滤
             candidates = session.scalars(
                 select(DelegationOrder).where(
                     DelegationOrder.status.in_(
                         [OrderStatus.WATCHING, OrderStatus.TRIGGERED]
-                    )
+                    ),
+                    DelegationOrder.category.in_(list(categories)),
                 )
             ).all()
+            if not candidates:
+                return cards
+            event_row: MonitorEvent | None = None  # 事件行懒加载：整批最多查一次
             for order in candidates:
-                if order.category not in categories:
-                    continue
                 if not self._matches(order, event):
                     continue
 
@@ -118,12 +121,13 @@ class MonitorEngine:
                     # 免打扰时段：继续蹲着，不生成卡、不通知（下轮再提醒）
                     if self._in_quiet_hours():
                         continue
+                    if event_row is None:
+                        event_row = session.scalars(
+                            select(MonitorEvent).where(
+                                MonitorEvent.event_id == event.get("event_id")
+                            )
+                        ).one()
                     transition(order, OrderStatus.TRIGGERED)
-                    event_row = session.scalars(
-                        select(MonitorEvent).where(
-                            MonitorEvent.event_id == event.get("event_id")
-                        )
-                    ).one()
                     card = self._card_generator.generate(
                         session, order, event_row, event, result
                     )

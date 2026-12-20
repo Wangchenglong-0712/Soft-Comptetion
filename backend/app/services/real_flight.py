@@ -18,6 +18,7 @@ import logging
 import subprocess
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date as date_cls
 from datetime import datetime, timedelta
 
@@ -153,12 +154,10 @@ class RealFlightPoller:
 
         # 同一 (航线, 日期) 只查一次
         keys = sorted({(leg["route"], d) for leg in legs for d in leg["dates"]})
-        results: dict[tuple[str, str], list[dict] | None] = {}
-        for (route, d) in keys:
-            origin, dest = route.split("-", 1)
-            flights = self._source.search_flights(origin, dest, d)
-            results[(route, d)] = flights
-            stats["queries"] += 1
+        # 并发查询：窗口/多航线时 N 次串行子进程调用 → 最多 4 路并发（约 1 次耗时）
+        results = self._query_all(keys)
+        stats["queries"] = len(keys)
+        for flights in results.values():
             if flights is None:
                 stats["failed"] += 1
                 continue
@@ -167,10 +166,10 @@ class RealFlightPoller:
             )
 
         now = now_utc()
-        hist_lows = self._history_lows(keys, now)
-        self._save_snapshots(results, now)
+        hist_lows = self._history_lows(keys, now)  # 单条聚合查询（在本轮写入前读历史）
 
         hits_by_query: dict[tuple[str, str], int] = {}
+        marks: list[tuple[int, int, str | None]] = []
         for leg in legs:
             # 同一委托单的多程（往返回程）：前序程已触发时，后续程本轮跳过
             if self._status_of(leg["order_id"]) is not OrderStatus.WATCHING:
@@ -207,9 +206,10 @@ class RealFlightPoller:
             # 只在事件真的让该单进入 TRIGGERED（生成了决策卡）时记防重，
             # 避免被别的单抢先触发而白白吃掉本单的通知机会
             if self._status_of(leg["order_id"]) is OrderStatus.TRIGGERED:
-                self._mark_notified(leg["order_id"], candidate["price"], leg["leg"])
+                marks.append((leg["order_id"], candidate["price"], leg["leg"]))
 
-        self._save_poll_logs(results, hits_by_query, now)
+        # 快照 + 巡检日志 + 防重标记 合并为一个写事务（一次提交）
+        self._persist_poll(results, hits_by_query, marks, now)
         return stats
 
     # ---- 委托单 → 蹲守“程”（单程 / 往返两程 / 日期窗口） ----
@@ -326,72 +326,103 @@ class RealFlightPoller:
             return None
         return best
 
-    # ---- 价格记忆：快照 / 趋势 / 巡检日志 ----
+    # ---- 并发查询（窗口 / 多航线） ----
+
+    def _query_one(self, route: str, d: str) -> list[dict] | None:
+        origin, dest = route.split("-", 1)
+        return self._source.search_flights(origin, dest, d)
+
+    def _query_all(
+        self, keys: list[tuple[str, str]]
+    ) -> dict[tuple[str, str], list[dict] | None]:
+        """按 (航线, 日期) 并发查询；单查询直接同步，避免线程开销。"""
+        results: dict[tuple[str, str], list[dict] | None] = {}
+        if not keys:
+            return results
+        if len(keys) == 1:
+            route, d = keys[0]
+            results[(route, d)] = self._query_one(route, d)
+            return results
+        workers = min(4, len(keys))
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="flyai") as pool:
+            future_map = {pool.submit(self._query_one, r, d): (r, d) for (r, d) in keys}
+            for future in as_completed(future_map):
+                key = future_map[future]
+                try:
+                    results[key] = future.result()
+                except Exception:  # noqa: BLE001  # 单查询异常不影响整轮
+                    logger.warning("FlyAI 并发查询异常: %s", key, exc_info=True)
+                    results[key] = None
+        return results
+
+    # ---- 价格记忆：趋势 / 快照 / 巡检日志 / 防重（单事务落库） ----
 
     def _history_lows(
         self, keys: list[tuple[str, str]], now: datetime
     ) -> dict[tuple[str, str], int | None]:
+        """近 7 天同航线同日最低价：一条 SQL 查回该航线全部快照，再内存按 key 聚合。"""
+        result: dict[tuple[str, str], int | None] = {key: None for key in keys}
+        if not keys:
+            return result
+        wanted = set(keys)
+        routes = list({route for route, _ in keys})
         cutoff = now - timedelta(days=7)
-        result: dict[tuple[str, str], int | None] = {}
+        lows: dict[tuple[str, str], int] = {}
         with self._session_factory() as session:
-            for route, d in keys:
-                values = session.scalars(
-                    select(FlightPriceSnapshot.min_price).where(
-                        FlightPriceSnapshot.route == route,
-                        FlightPriceSnapshot.date == d,
-                        FlightPriceSnapshot.checked_at >= cutoff,
-                    )
-                ).all()
-                result[(route, d)] = min(values) if values else None
+            rows = session.execute(
+                select(
+                    FlightPriceSnapshot.route,
+                    FlightPriceSnapshot.date,
+                    FlightPriceSnapshot.min_price,
+                ).where(
+                    FlightPriceSnapshot.checked_at >= cutoff,
+                    FlightPriceSnapshot.route.in_(routes),
+                )
+            ).all()
+        for route, d, price in rows:
+            key = (route, d)
+            if key not in wanted:
+                continue
+            if key not in lows or price < lows[key]:
+                lows[key] = price
+        for key in keys:
+            result[key] = lows.get(key)
         return result
 
-    def _save_snapshots(
-        self, results: dict[tuple[str, str], list[dict] | None], now: datetime
-    ) -> None:
-        rows: list[FlightPriceSnapshot] = []
-        for (route, d), flights in results.items():
-            if not flights:
-                continue
-            pool = [f for f in flights if f["flight_no"] and f["seats"] > 0]
-            if not pool:
-                continue
-            directs = [f for f in pool if f["journey_type"] == "直达"]
-            base = directs or pool
-            lowest = min(base, key=lambda f: f["price"])
-            rows.append(
-                FlightPriceSnapshot(
-                    route=route,
-                    date=d,
-                    min_price=lowest["price"],
-                    flight_no=lowest["flight_no"],
-                    checked_at=now,
-                )
-            )
-        if rows:
-            with self._session_factory.begin() as session:
-                session.add_all(rows)
-
-    def _save_poll_logs(
+    def _persist_poll(
         self,
         results: dict[tuple[str, str], list[dict] | None],
         hits_by_query: dict[tuple[str, str], int],
+        marks: list[tuple[int, int, str | None]],
         now: datetime,
     ) -> None:
-        rows: list[FlightPollLog] = []
+        """一次事务落库：行情快照 + 巡检日志 + 委托单防重标记。"""
+        snapshots: list[FlightPriceSnapshot] = []
+        logs: list[FlightPollLog] = []
         for (route, d), flights in results.items():
             failed = flights is None
             directs = 0
             min_price: int | None = None
             if flights:
-                dl = [
+                directs_list = [
                     f for f in flights
                     if f["journey_type"] == "直达" and f["flight_no"] and f["seats"] > 0
                 ]
-                directs = len(dl)
-                pool = dl or [f for f in flights if f["flight_no"] and f["seats"] > 0]
+                directs = len(directs_list)
+                pool = directs_list or [f for f in flights if f["flight_no"] and f["seats"] > 0]
                 if pool:
-                    min_price = min(f["price"] for f in pool)
-            rows.append(
+                    lowest = min(pool, key=lambda f: f["price"])
+                    min_price = lowest["price"]
+                    snapshots.append(
+                        FlightPriceSnapshot(
+                            route=route,
+                            date=d,
+                            min_price=min_price,
+                            flight_no=lowest["flight_no"],
+                            checked_at=now,
+                        )
+                    )
+            logs.append(
                 FlightPollLog(
                     route=route,
                     query_date=d,
@@ -402,18 +433,16 @@ class RealFlightPoller:
                     created_at=now,
                 )
             )
-        if rows:
-            with self._session_factory.begin() as session:
-                session.add_all(rows)
-
-    # ---- 防重状态（持久化在委托单上，重启不丢） ----
-
-    def _mark_notified(self, order_id: int, price: int, leg: str | None) -> None:
         with self._session_factory.begin() as session:
-            order = session.get(DelegationOrder, order_id)
-            if order is not None:
-                order.last_notified_price = price
-                order.last_notified_leg = leg
+            if snapshots:
+                session.add_all(snapshots)
+            if logs:
+                session.add_all(logs)
+            for order_id, price, leg in marks:
+                order = session.get(DelegationOrder, order_id)
+                if order is not None:
+                    order.last_notified_price = price
+                    order.last_notified_leg = leg
 
     def _status_of(self, order_id: int) -> OrderStatus | None:
         with self._session_factory() as session:

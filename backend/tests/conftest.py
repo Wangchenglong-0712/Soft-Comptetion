@@ -54,7 +54,9 @@ def runtime(session_factory):
 
 @pytest.fixture()
 def client(runtime):
-    """触发 lifespan 的 TestClient（WS 广播桥绑定事件循环）。"""
+    """触发 lifespan 的 TestClient（默认带管理员口令头：管理端视角用例）。"""
     app = create_app(runtime=runtime)
-    with TestClient(app) as test_client:
+    with TestClient(
+        app, headers={"X-Admin-Token": runtime.settings.admin_token}
+    ) as test_client:
         yield test_client

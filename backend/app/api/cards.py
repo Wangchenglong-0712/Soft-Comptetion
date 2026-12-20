@@ -1,28 +1,38 @@
-"""决策卡路由：手机收件箱 + 一键确认/拒绝（执行闭环）。"""
+"""决策卡路由：收件箱 + 一键确认/拒绝（执行闭环）。
+
+列表按角色：带 user_id = 用户端只看自己的卡；不带 = 管理员端（需口令）看全部。
+"""
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException
 from sqlalchemy import select
 
-from app.api.deps import get_runtime
+from app.api.deps import get_runtime, require_admin_or_scoped
 from app.api.serialize import card_out, order_out
 from app.engines.executor import ExecutionError
-from app.models import DelegationOrder, DecisionCard
+from app.models import DecisionCard, DelegationOrder
 from app.runtime import Runtime
 
 router = APIRouter(prefix="/cards", tags=["cards"])
 
 
 @router.get("")
-async def list_cards(rt: Runtime = Depends(get_runtime)) -> dict:
-    rows = []
+async def list_cards(
+    user_id: str | None = None,
+    rt: Runtime = Depends(get_runtime),
+    x_admin_token: str | None = Header(default=None, alias="X-Admin-Token"),
+) -> dict:
+    require_admin_or_scoped(rt, user_id, x_admin_token)
     with rt.session_factory() as session:
-        results = session.execute(
+        stmt = (
             select(DecisionCard, DelegationOrder.target)
             .join_from(DecisionCard, DelegationOrder)
             .order_by(DecisionCard.id.desc())
-        ).all()
+        )
+        if user_id:
+            stmt = stmt.where(DelegationOrder.user_id == user_id)
+        results = session.execute(stmt).all()
         rows = [card_out(card, order_target=target) for card, target in results]
     return {"cards": rows}
 

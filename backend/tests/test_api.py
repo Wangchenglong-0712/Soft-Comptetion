@@ -44,4 +44,5 @@ def test_spa_fallback_only_active_with_dist(db_engine, monkeypatch, tmp_path):
     )
     with TestClient(create_app(runtime=runtime)) as bare_client:
         assert bare_client.get("/board").status_code == 404
-        assert bare_client.get("/api/orders").status_code == 200
+        # 用户端接口（带 user_id）不需要口令
+        assert bare_client.get("/api/orders?user_id=u_demo").status_code == 200

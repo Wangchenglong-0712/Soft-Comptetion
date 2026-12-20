@@ -31,6 +31,9 @@ class Settings(BaseSettings):
     quiet_hours_start: int | None = None
     quiet_hours_end: int | None = None
 
+    # 管理员端口令（管理员端接口与 WebSocket 凭此鉴权；用户端不需要）
+    admin_token: str = "wait4you-admin"
+
     model_config = SettingsConfigDict(
         env_file=".env", env_file_encoding="utf-8", extra="ignore"
     )

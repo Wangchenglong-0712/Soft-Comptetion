@@ -492,6 +492,34 @@ def test_preferences_filter_flights(session_factory, bus):
         assert payload["flight_no"] == "OK0001"
 
 
+def test_window_queries_run_in_parallel(session_factory, bus):
+    """性能：窗口 4 天查询并发执行——串行至少 4×0.25s，实测应接近 1×0.25s。"""
+    import time as _time
+
+    _watching_order_id(
+        session_factory,
+        budget=900,
+        conditions={
+            "route": "福州-成都",
+            "date_start": "2027-02-14",
+            "date_end": "2027-02-17",
+        },
+    )
+
+    class SlowSource:
+        def search_flights(self, origin, dest, date):
+            _time.sleep(0.25)
+            return [_flight("MU1001", 800)]
+
+    poller = RealFlightPoller(session_factory, bus, SlowSource())
+    started = _time.perf_counter()
+    stats = poller.poll_once()
+    elapsed = _time.perf_counter() - started
+
+    assert stats["queries"] == 4
+    assert elapsed < 0.7  # 串行需要 ≥1.0s；4 路并发约 0.25s（留足余量防抖动）
+
+
 def test_flight_no_pref_filters_to_named_flights(session_factory, bus):
     """指定航班号（可多个）：只盯指定航班。"""
     MonitorEngine(session_factory, bus)
