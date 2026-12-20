@@ -72,6 +72,39 @@ def test_rules_parses_relative_days_flight_phrase():
     assert spec.budget_max == 800
 
 
+def test_rules_parses_flight_route_and_time_pref():
+    """机票聚焦：航线 + 晚班偏好解析。"""
+    parser = OrderParser(now_fn=lambda: NOW)
+    spec = parser.parse(
+        "帮我蹲2月14日福州到成都的晚班机票，预算800，两张，出现先问我"
+    )
+
+    assert spec.category.value == "flight"
+    assert spec.conditions["route"] == "福州-成都"
+    assert spec.conditions["date"] == "2027-02-14"
+    assert spec.conditions["time_pref"] == "晚"
+    assert spec.target == "福州-成都"
+    assert spec.quantity == 2
+    assert spec.budget_max == 800
+
+
+def test_rules_parses_route_with_flight_no():
+    """话术带航班号：target 为 "MU5209 福州-成都"。"""
+    parser = OrderParser(now_fn=lambda: NOW)
+    spec = parser.parse("帮我蹲后天MU5209福州到成都的特价机票，预算800，一张")
+
+    assert spec.conditions["flight_no"] == "MU5209"
+    assert spec.conditions["route"] == "福州-成都"
+    assert spec.target == "MU5209 福州-成都"
+
+
+def test_rules_parses_morning_pref():
+    parser = OrderParser(now_fn=lambda: NOW)
+    spec = parser.parse("帮我蹲2月15日福州飞成都的早班机票，预算900，一张")
+    assert spec.conditions["time_pref"] == "早"
+    assert spec.conditions["route"] == "福州-成都"
+
+
 def test_rules_parses_tomorrow_restaurant_phrase():
     parser = OrderParser(now_fn=lambda: NOW)
     spec = parser.parse("帮我蹲明晚海底捞·软件园店的空位，四个人")

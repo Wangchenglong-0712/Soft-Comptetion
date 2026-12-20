@@ -45,6 +45,48 @@ def _relative_days(text: str) -> int | None:
     return None
 
 
+_RE_TIME_PREF_EVENING = ("晚班", "晚上", "傍晚", "夜间", "深夜")
+_RE_TIME_PREF_MORNING = ("早班", "早上", "清晨", "凌晨", "上午")
+_RE_TIME_PREF_NOON = ("午班", "中午", "下午")
+
+
+def _time_pref(text: str) -> str | None:
+    """"晚班/早班/中午" → 时段偏好。"""
+    if any(k in text for k in _RE_TIME_PREF_EVENING):
+        return "晚"
+    if any(k in text for k in _RE_TIME_PREF_MORNING):
+        return "早"
+    if any(k in text for k in _RE_TIME_PREF_NOON):
+        return "午"
+    return None
+
+
+def _extract_route(text: str) -> str | None:
+    """"福州到成都/福州飞成都/福州-成都 的机票" → "福州-成都"。
+
+    先剥离日期与引导词（"帮我蹲"等），避免"蹲"字/日期混进城市名；
+    目的地后允许"特价/直飞/晚班"等修饰词。
+    """
+    cleaned = text
+    cleaned = re.sub(r"\d{1,2}月\d{1,2}日?", " ", cleaned)
+    cleaned = re.sub(r"周[一二三四五六天日]", " ", cleaned)
+    cleaned = re.sub(r"大后天|后天|后晚|明天|明晚|明早|明日", " ", cleaned)
+    cleaned = re.sub(r"(10|[1-9]|[一两二三四五六七八九])天[后以]", " ", cleaned)
+    cleaned = re.sub(r"(帮我|麻烦|我?想?)(蹲|盯|抢)", " ", cleaned)
+
+    m = re.search(
+        r"([\u4e00-\u9fa5]{2,6}?)(?:到|至|飞往?|→|->|—|-)([\u4e00-\u9fa5]{2,6}?)"
+        r"(?:的)?(?:特价|直飞|中转|晚班|早班|午班)?的?(?:机票|航班)",
+        cleaned,
+    )
+    if not m:
+        return None
+    origin, dest = m.group(1), m.group(2)
+    if origin == dest:
+        return None
+    return f"{origin}-{dest}"
+
+
 class ParsedOrderSpec(BaseModel):
     """解析产物（未落库）。valid_until 为 naive UTC；budget_max 为空表示不限预算。"""
 
@@ -61,26 +103,25 @@ class ParsedOrderSpec(BaseModel):
 
 
 def _system_prompt(today: date) -> str:
-    sat = next_weekday(5, today).isoformat()
-    fri = next_weekday(4, today).isoformat()
+    soon = (today + timedelta(days=2)).isoformat()
     return f"""你是「替你等」系统的委托单解析器，把用户的一句话委托解析成 JSON 候补委托单。
 今天是 {today.isoformat()}（Asia/Shanghai，星期{weekday_char(today)}）。相对日期按此换算。
 
 只输出 JSON 对象，字段如下：
-- target: 蹲守目标本体，去掉日期/数量/票种等修饰词（示例: "梵高光影艺术展"、"海底捞·软件园店"、"MU5108"）
+- target: 蹲守目标本体，去掉日期/数量/票种等修饰词（机票填航线，如 "福州-成都"；也可带航班号如 "MU5108 福州-成都"）
 - category: "ticket"（票务）| "restaurant"（餐厅等位）| "flight"（机票）| "other"
-- conditions: 对象，可含 date(YYYY-MM-DD)、flight_no 等；没有就 {{}}
+- conditions: 对象，机票可含 route(如 "福州-成都")、date(YYYY-MM-DD)、time_pref("早"|"午"|"晚")、flight_no；没有就 {{}}
 - quantity: 数量（张/人/位），未提及填 null
 - budget_max: 单件预算上限（元），未提及填 null
 - alternatives: 替代选项字符串数组，没有填 []
 - valid_until: 有效期，"YYYY-MM-DD HH:MM:SS"（本地时间，只有日期时取 23:59:59），未提及填 null
 - follow_up_questions: 当 quantity/budget_max/target 无法确定时的简短中文追问数组，否则 []
 
-规则：只提取文本明确给出的信息，绝不编造；金额按"单件"理解；相对日期（明天/后天/X天后/周X）换算成绝对日期；必须输出合法 JSON。
+规则：只提取文本明确给出的信息，绝不编造；金额按"单件"理解；相对日期（明天/后天/X天后/周X）换算成绝对日期；**未标年份的日期若早于今天，按明年同期理解（蹲守只针对未来）**；用户说"晚班/晚上"→ time_pref="晚"（早班/中午同理）；必须输出合法 JSON。
 
 示例：
-用户：帮我蹲周六的梵高光影艺术展退票，预算200，两张，出现先问我，周五前有效
-输出：{{"target": "梵高光影艺术展", "category": "ticket", "conditions": {{"date": "{sat}"}}, "quantity": 2, "budget_max": 200, "alternatives": [], "valid_until": "{fri} 23:59:59", "follow_up_questions": []}}"""
+用户：帮我蹲2月14日福州到成都的晚班机票，预算800，两张，出现先问我
+输出：{{"target": "福州-成都", "category": "flight", "conditions": {{"route": "福州-成都", "date": "{soon}", "time_pref": "晚"}}, "quantity": 2, "budget_max": 800, "alternatives": [], "valid_until": null, "follow_up_questions": []}}"""
 
 
 def _parse_local_dt(raw: str | None) -> datetime | None:
@@ -197,7 +238,15 @@ class OrderParser:
             fm = self._RE_FLIGHT_NO.search(text)
             if fm:
                 conditions["flight_no"] = fm.group(1)
-            target = conditions.get("flight_no") or text[:30]
+            route = _extract_route(text)
+            if route:
+                conditions["route"] = route
+                target = route if not fm else f"{fm.group(1)} {route}"
+            else:
+                target = conditions.get("flight_no") or text[:30]
+            pref = _time_pref(text)
+            if pref:
+                conditions["time_pref"] = pref
         else:
             if category is OrderCategory.RESTAURANT:
                 tm = self._RE_TARGET_RESTAURANT.search(text)
