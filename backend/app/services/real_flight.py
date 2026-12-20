@@ -35,6 +35,7 @@ from app.models import (
     FlightPriceSnapshot,
     MonitorEvent,
 )
+from app.services.city_adcode import route_destination_adcode
 from app.services.clock import now_utc, shanghai_now, utc_to_local
 
 logger = logging.getLogger(__name__)
@@ -505,6 +506,10 @@ class RealFlightPoller:
                 for c in competitors
             ],
         }
+        # 目的地城市 adcode：决策卡据此调用高德天气，让真实票价卡也带天气预报
+        adcode = route_destination_adcode(route)
+        if adcode:
+            payload["adcode"] = adcode
         if leg:
             payload["leg"] = leg
         if trend:
