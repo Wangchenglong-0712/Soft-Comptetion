@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
@@ -11,7 +11,7 @@ from app.engines.order_parser import ParsedOrderSpec
 from app.engines.state_machine import transition
 from app.enums import OrderStatus, ReceiptAction
 from app.models import DelegationOrder
-from app.services.clock import end_of_day, local_to_utc, shanghai_now
+from app.services.clock import end_of_day, local_to_utc, now_utc, shanghai_now
 from app.services.receipt_service import record_receipt
 from app.services.text import normalized_match
 
@@ -180,13 +180,28 @@ class OrderService:
                 if raw is None:
                     raise OrderEditError("有效期不能为空")
                 try:
-                    from datetime import datetime as _dt
-
-                    new_valid = _dt.fromisoformat(str(raw))
+                    new_valid = datetime.fromisoformat(str(raw))
                 except ValueError as exc:
                     raise OrderEditError(f"有效期格式不对: {raw!r}") from exc
-                changes["valid_until"] = [order.valid_until.isoformat(), new_valid.isoformat()]
-                order.valid_until = new_valid
+                if new_valid.tzinfo is not None:
+                    # 带时区的时间统一归一化为 naive UTC，避免后续与库内时间相减时报错
+                    new_valid = new_valid.astimezone(timezone.utc).replace(tzinfo=None)
+                if new_valid <= now_utc():
+                    raise OrderEditError("有效期必须晚于当前时间")
+                if new_valid != order.valid_until:
+                    changes["valid_until"] = [order.valid_until.isoformat(), new_valid.isoformat()]
+                    order.valid_until = new_valid
+
+            # 日期语义互斥：单日(date) 与日期窗口(date_start+date_end) 不能同时残留，
+            # 否则监视引擎和真实巡检会按不同日期口径理解同一张单。
+            patch = dict(patch)
+            patch_has_single = patch.get("date") not in (None, "")
+            patch_has_window = bool(patch.get("date_start")) and bool(patch.get("date_end"))
+            if patch_has_single and "date_start" not in patch and "date_end" not in patch:
+                for stale in ("date_start", "date_end"):
+                    patch.setdefault(stale, None)
+            elif patch_has_window and "date" not in patch:
+                patch["date"] = None
 
             conditions = dict(order.conditions or {})
             cond_changed = False
@@ -210,6 +225,26 @@ class OrderService:
 
             if not changes:
                 raise OrderEditError("没听出要改什么，换个说法试试（比如：预算改成 700、改到后天出发）")
+
+            # 改单后重新校验「一人一单」：不能改成与同用户另一张进行中委托单相同的目标 + 日期
+            spec_like = ParsedOrderSpec(
+                target=order.target,
+                category=order.category,
+                conditions=dict(order.conditions or {}),
+            )
+            others = session.scalars(
+                select(DelegationOrder).where(
+                    DelegationOrder.user_id == order.user_id,
+                    DelegationOrder.status.in_(ACTIVE_STATUSES),
+                    DelegationOrder.id != order.id,
+                )
+            ).all()
+            duplicate = next((o for o in others if self._is_duplicate(o, spec_like)), None)
+            if duplicate is not None:
+                raise OrderEditError(
+                    f"一人一单: 改成这样会和你的另一张委托单 #{duplicate.id}"
+                    f"（「{duplicate.target}」）重复，原委托单保持不变"
+                )
 
             record_receipt(
                 session,

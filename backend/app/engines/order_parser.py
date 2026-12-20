@@ -53,7 +53,7 @@ def _next_week_range(today: date) -> tuple[date, date]:
 
 
 _RE_RANGE = re.compile(
-    r"(\d{1,2})月(\d{1,2})日?\s*(?:到|至|-|—|~|～)\s*(?:(\d{1,2})月)?(\d{1,2})日"
+    r"(\d{1,2})\s*月\s*(\d{1,2})\s*日?\s*(?:到|至|-|—|~|～)\s*(?:(\d{1,2})\s*月\s*)?(\d{1,2})\s*日"
 )
 
 
@@ -294,8 +294,10 @@ class OrderParser:
     _RE_FLIGHT_NO = re.compile(r"(?<![A-Za-z0-9])([A-Z]{2}\d{3,5})(?!\d)")
     _RE_WEEKDAY = re.compile(r"周([一二三四五六天日])")
     _RE_VALID_WEEKDAY = re.compile(r"周([一二三四五六天日])前?有效")
-    _RE_ABS_DATE = re.compile(r"(\d{1,2})月(\d{1,2})日?")
-    _RE_VALID_ABS = re.compile(r"(\d{1,2})月(\d{1,2})日?(?:前|之内|内)?(?:有效|为止|截止)")
+    _RE_ABS_DATE = re.compile(r"(\d{1,2})\s*月\s*(\d{1,2})\s*日?")
+    _RE_VALID_ABS = re.compile(
+        r"(\d{1,2})\s*月\s*(\d{1,2})\s*日?(?:前|之内|内)?(?:有效|为止|截止)"
+    )
     _RE_TARGET_TICKET = re.compile(r"蹲(?:周[一二三四五六天日](?:的)?)?(.+?)(?:的)?(?:退票|门票|的票|票)")
     _RE_TARGET_RESTAURANT = re.compile(
         r"蹲(?:周[一二三四五六天日](?:早|中|晚)上?)?(?:的)?(.+?)(?:的)?(?:空位|位置|桌位|位子)"
@@ -596,6 +598,7 @@ def _update_system_prompt(today: date, order_ctx: dict[str, Any]) -> str:
 - reply: 一句简短中文说明你改了什么；没听懂就 patch={{}} 并在 reply 里提示用户怎么说
 
 规则：只输出 JSON；未标年份的日期早于今天按明年；相对日期（明天/后天/周X）换算绝对日期。
+单日与日期窗口互斥：改成日期窗口时同时写 "date": null；改成单日时同时写 "date_start": null, "date_end": null。
 示例：
 用户说：预算改成700 → {{"patch": {{"budget_max": 700}}, "reply": "预算改成 ¥700"}}
 用户说：改到后天出发 → {{"patch": {{"date": "{soon}"}}, "reply": "改到后天出发"}}
