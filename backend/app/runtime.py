@@ -74,7 +74,9 @@ def build_runtime(
     # 监视引擎订阅事件总线，触发决策卡时实时广播
     # 天气客户端只在配置了高德 key 时启用（无 key 优雅降级）
     weather_client = AmapWeatherClient(settings) if settings.gaode_api_key else None
-    card_generator = CardGenerator(weather_client=weather_client)
+    card_generator = CardGenerator(
+    weather_client=weather_client,
+    )  # price_board 由 runtime 在 mock 服务创建后通过 bind_price_board 注入
     monitor_engine = MonitorEngine(
         session_factory, bus, notifier=ws_notifier, card_generator=card_generator
     )
@@ -83,6 +85,8 @@ def build_runtime(
     mock_restaurant = MockRestaurantService(session_factory, bus)
     mock_flight = MockFlightService(session_factory, bus)
     scalper = MockScalperSource(session_factory, bus)
+    # 机票场景：决策卡携带同航线竞品现价对比
+    card_generator.bind_price_board(mock_flight)
     injector = DemoInjector(mock_ticket, mock_restaurant, mock_flight, scalper)
 
     executor = Executor(

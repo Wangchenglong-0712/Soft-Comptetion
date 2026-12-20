@@ -21,6 +21,16 @@ class FakeWeatherClient:
         return "晴转多云 12~25°C"
 
 
+class FakePriceBoard:
+    """竞品价格看板桩。"""
+
+    def current_prices(self, route: str, *, exclude=None, limit=2):
+        return [
+            {"flight_no": "MU5209", "date": "2027-02-14", "depart_time": "19:30", "price": 820, "seats": 3},
+            {"flight_no": "3U8962", "date": "2027-02-14", "depart_time": "07:40", "price": 900, "seats": 5},
+        ]
+
+
 @pytest.fixture()
 def gen() -> CardGenerator:
     return CardGenerator(now_fn=lambda: NOW)
@@ -111,7 +121,7 @@ def test_vacancy_card_title(session_factory, gen):
         card = gen.generate(session, order, event_row, event, result)
         assert "空位出现" in card.title
         assert card.price == 0  # 留位无费用
-        assert card.quantity == 4
+        assert card.quantity == 2  # 需求 2 人（余 4 位也只按需求挂卡，绝不超订）
 
 
 def test_flight_card_carries_weather(session_factory):
@@ -156,3 +166,57 @@ def test_card_without_adcode_has_no_weather(session_factory, gen):
         event_row = session.get(MonitorEvent, event_row_id)
         card = gen.generate(session, order, event_row, event, result)
         assert card.weather is None
+
+
+def test_flight_card_carries_competitor_prices(session_factory):
+    """机票聚焦：决策卡自动附同航线竞品现价对比。"""
+    gen = CardGenerator(now_fn=lambda: NOW, price_board=FakePriceBoard())
+    order_id, event_row_id = _persist(session_factory)
+    result = RuleResult(passed=True, match_level=MatchLevel.FULL, reasons=[])
+
+    event = {
+        "event_id": "evt-test-0001",
+        "source": "flight",
+        "channel": "official",
+        "type": "price_drop",
+        "payload": {
+            "flight_no": "MU5108",
+            "route": "福州-成都",
+            "date": "2027-02-14",
+            "price": 780,
+            "seats": 2,
+        },
+    }
+    with session_factory.begin() as session:
+        order = session.get(DelegationOrder, order_id)
+        event_row = session.get(MonitorEvent, event_row_id)
+        card = gen.generate(session, order, event_row, event, result)
+
+    assert any("MU5209" in a and "¥820" in a for a in card.alternatives)
+    assert any("3U8962" in a and "¥900" in a for a in card.alternatives)
+    assert any("19:30" in a for a in card.alternatives)  # 起飞时刻随行
+
+
+def test_card_quantity_capped_by_demand(session_factory, gen):
+    """成交量 = min(余量, 需求)：余 5 张也只按用户需求的 2 张挂卡，绝不超买。"""
+    order_id, event_row_id = _persist(session_factory)  # make_order 数量=2
+    result = RuleResult(passed=True, match_level=MatchLevel.FULL, reasons=[])
+
+    event = {
+        "event_id": "evt-test-0001",
+        "source": "flight",
+        "channel": "official",
+        "type": "price_drop",
+        "payload": {
+            "flight_no": "MU5108",
+            "route": "福州-成都",
+            "date": "2027-02-14",
+            "price": 780,
+            "seats": 5,
+        },
+    }
+    with session_factory.begin() as session:
+        order = session.get(DelegationOrder, order_id)
+        event_row = session.get(MonitorEvent, event_row_id)
+        card = gen.generate(session, order, event_row, event, result)
+        assert card.quantity == 2  # 需求 2 张，不是余量 5 张

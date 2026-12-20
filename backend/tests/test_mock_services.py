@@ -111,6 +111,30 @@ def test_flight_event_can_carry_adcode(flight):
     assert "adcode" not in event2["payload"]
 
 
+def test_current_prices_returns_route_competitors(flight):
+    """同航线竞品看板：价格升序、排除自身、余 0 不展示。"""
+    flight.emit_price_drop("MU5209", "2027-02-14", 820, 3, route="福州-成都", depart_time="19:30")
+    flight.emit_price_drop("MU5108", "2027-02-14", 780, 2, route="福州-成都", depart_time="21:00")
+    flight.emit_price_drop("3U8962", "2027-02-14", 900, 0, route="福州-成都")  # 售罄
+    flight.emit_price_drop("CA1501", "2027-02-14", 700, 5, route="北京-上海")  # 不同航线
+
+    prices = flight.current_prices("福州-成都", exclude="MU5108", limit=2)
+    assert [p["flight_no"] for p in prices] == ["MU5209"]  # 售罄/别航线/自身都被排除
+    assert prices[0]["price"] == 820
+    assert prices[0]["depart_time"] == "19:30"
+
+
+def test_set_price_is_silent(flight, bus):
+    """静默挂价：只入看板不广播，不给用户制造拦截噪音。"""
+    received: list[dict] = []
+    bus.subscribe(received.append)
+
+    flight.set_price("MU5209", "2027-02-14", 820, 3, route="福州-成都", depart_time="19:30")
+
+    assert received == []  # 无事件发布
+    assert flight.current_prices("福州-成都")[0]["flight_no"] == "MU5209"  # 看板可见
+
+
 def test_scalper_has_no_booking_api(scalper):
     """合规红线：黄牛来源在本系统中没有任何预订入口。"""
     assert not hasattr(scalper, "book")
