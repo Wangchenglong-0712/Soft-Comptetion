@@ -30,6 +30,21 @@ _WEEKDAY_KEYS = "一二三四五六天日"  # index % 7 == date.weekday()
 _DT_FORMATS = ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d")
 
 
+def _relative_days(text: str) -> int | None:
+    """"明天/明晚/后天/后晚/X天后" 等变体 → 天数；无则 None。"""
+    if "大后天" in text:
+        return 3
+    if "后天" in text or "后晚" in text or "后日" in text:
+        return 2
+    if "明" in text and any(k in text for k in ("明天", "明晚", "明早", "明日", "明午")):
+        return 1
+    m = re.search(r"(10|[1-9]|[一两二三四五六七八九])\s*天[后以]", text)
+    if m:
+        token = m.group(1)
+        return _NUM_CN.get(token) if not token.isdigit() else int(token)
+    return None
+
+
 class ParsedOrderSpec(BaseModel):
     """解析产物（未落库）。valid_until 为 naive UTC；budget_max 为空表示不限预算。"""
 
@@ -61,7 +76,7 @@ def _system_prompt(today: date) -> str:
 - valid_until: 有效期，"YYYY-MM-DD HH:MM:SS"（本地时间，只有日期时取 23:59:59），未提及填 null
 - follow_up_questions: 当 quantity/budget_max/target 无法确定时的简短中文追问数组，否则 []
 
-规则：只提取文本明确给出的信息，绝不编造；金额按"单件"理解；必须输出合法 JSON。
+规则：只提取文本明确给出的信息，绝不编造；金额按"单件"理解；相对日期（明天/后天/X天后/周X）换算成绝对日期；必须输出合法 JSON。
 
 示例：
 用户：帮我蹲周六的梵高光影艺术展退票，预算200，两张，出现先问我，周五前有效
@@ -175,19 +190,15 @@ class OrderParser:
 
         # 条件与目标
         conditions: dict[str, str] = {}
+        resolved_date = self._resolve_date(text, today)
+        if resolved_date:
+            conditions["date"] = resolved_date
         if category is OrderCategory.FLIGHT:
             fm = self._RE_FLIGHT_NO.search(text)
             if fm:
                 conditions["flight_no"] = fm.group(1)
             target = conditions.get("flight_no") or text[:30]
-            year, month, day = self._abs_date(text, today)
-            if year:
-                conditions["date"] = date(year, month, day).isoformat()
         else:
-            wm = self._RE_WEEKDAY.search(text)
-            if wm:
-                weekday = _WEEKDAY_KEYS.index(wm.group(1)) % 7
-                conditions["date"] = next_weekday(weekday, today).isoformat()
             if category is OrderCategory.RESTAURANT:
                 tm = self._RE_TARGET_RESTAURANT.search(text)
             else:
@@ -221,6 +232,21 @@ class OrderParser:
         )
         self._fill_missing_questions(spec)
         return spec
+
+    @staticmethod
+    def _resolve_date(text: str, today: date) -> str | None:
+        """条件日期解析：周X → 明天/后天/X天后 → X月X日；都没有返回 None。"""
+        wm = OrderParser._RE_WEEKDAY.search(text)
+        if wm:
+            weekday = _WEEKDAY_KEYS.index(wm.group(1)) % 7
+            return next_weekday(weekday, today).isoformat()
+        rel = _relative_days(text)
+        if rel is not None:
+            return (today + timedelta(days=rel)).isoformat()
+        year, month, day = OrderParser._abs_date(text, today)
+        if year:
+            return date(year, month, day).isoformat()
+        return None
 
     @staticmethod
     def _abs_date(text: str, today: date) -> tuple[int | None, int, int]:

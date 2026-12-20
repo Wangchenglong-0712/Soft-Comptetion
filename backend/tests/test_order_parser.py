@@ -60,6 +60,25 @@ def test_rules_parses_flight_demo_phrase():
     assert spec.target == "MU5108"
 
 
+def test_rules_parses_relative_days_flight_phrase():
+    """话术四（天气演示）："后天MU5209" → 日期换算为 today+2。"""
+    parser = OrderParser(now_fn=lambda: NOW)
+    spec = parser.parse("帮我蹲后天MU5209的特价机票，预算800，一张，出现先问我")
+
+    assert spec.category.value == "flight"
+    assert spec.conditions["flight_no"] == "MU5209"
+    assert spec.conditions["date"] == "2026-12-22"  # 2026-12-20 + 2 天
+    assert spec.quantity == 1
+    assert spec.budget_max == 800
+
+
+def test_rules_parses_tomorrow_restaurant_phrase():
+    parser = OrderParser(now_fn=lambda: NOW)
+    spec = parser.parse("帮我蹲明晚海底捞·软件园店的空位，四个人")
+    assert spec.conditions["date"] == "2026-12-21"  # 明天
+    assert spec.category.value == "restaurant"
+
+
 def test_rules_parses_restaurant_phrase():
     parser = OrderParser(now_fn=lambda: NOW)
     spec = parser.parse("帮我蹲周六晚上海底捞·软件园店的空位，四个人，周五前有效")
