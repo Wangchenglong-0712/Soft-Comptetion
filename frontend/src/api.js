@@ -158,6 +158,7 @@ export const api = {
   confirmPayment: (id) => request(`/orders/${id}/payment/confirm`, userOpt({ method: 'POST' })),
   abandonPayment: (id) => request(`/orders/${id}/payment/abandon`, userOpt({ method: 'POST' })),
   orderReceipts: (id) => request(`/orders/${id}/receipts`, userOpt()),
+  priceTrend: (id) => request(`/orders/${id}/price-trend`, userOpt()),
   downloadCalendar,
   // 决策卡
   listCards: (userId) =>

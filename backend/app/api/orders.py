@@ -28,6 +28,7 @@ from app.runtime import Runtime
 from app.services.calendar import build_order_ics
 from app.services.clock import now_utc
 from app.services.order_service import DuplicateActiveOrderError, OrderEditError
+from app.services.price_trend import build_price_trend
 
 router = APIRouter(prefix="/orders", tags=["orders"])
 
@@ -259,6 +260,21 @@ def order_receipts(
             .order_by(Receipt.id.asc())
         ).all()
         return {"receipts": [receipt_out(r) for r in receipts]}
+
+
+@router.get("/{order_id}/price-trend")
+def order_price_trend(
+    order_id: int,
+    days: int = 7,
+    auth: AuthContext = Depends(get_auth),
+    rt: Runtime = Depends(get_runtime),
+) -> dict:
+    """机票委托单近 N 天巡检价格走势（同航线、同日期集合；无记录返回空序列）。"""
+    order = _load_owned_order(rt, order_id, auth)
+    days = max(1, min(days, 30))
+    with rt.session_factory() as session:
+        trend = build_price_trend(session, order, days=days)
+    return {"trend": trend}
 
 
 @router.get("/{order_id}/calendar.ics")

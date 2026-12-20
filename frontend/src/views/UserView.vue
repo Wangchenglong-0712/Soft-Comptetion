@@ -4,6 +4,7 @@ import { api, ensureUser, getUserCreds } from '../api'
 import { connectWS, onWSMessage, onWSStatus } from '../ws'
 import StatusBadge from '../components/StatusBadge.vue'
 import DecisionCardItem from '../components/DecisionCardItem.vue'
+import PriceTrendChart from '../components/PriceTrendChart.vue'
 
 const wsOk = ref(false)
 const orders = ref([])
@@ -60,10 +61,13 @@ const visiblePastCards = computed(() =>
   showAllHistory.value ? pastCards.value : pastCards.value.slice(0, 3)
 )
 
-// 每条委托的回执时间线（按需加载、展开即刷新）
+// 每条委托的回执时间线与价格走势（按需加载、展开即刷新）
 const expandedOrder = ref(null)
 const receiptsByOrder = ref({})
 const loadingReceipts = ref(null)
+const expandedTrend = ref(null)
+const trendsByOrder = ref({})
+const loadingTrend = ref(null)
 
 async function refresh() {
   if (!userId.value) return
@@ -72,9 +76,31 @@ async function refresh() {
     orders.value = o.orders
     cards.value = c.cards
     if (expandedOrder.value) await loadReceipts(expandedOrder.value)
+    if (expandedTrend.value) await loadTrend(expandedTrend.value)
   } catch {
     /* 网络抖动时保留旧数据；WS 重连/轮询会再次刷新 */
   }
+}
+
+async function loadTrend(orderId) {
+  loadingTrend.value = orderId
+  try {
+    const { trend } = await api.priceTrend(orderId)
+    trendsByOrder.value = { ...trendsByOrder.value, [orderId]: trend }
+  } catch (e) {
+    showToast(e.message || '价格走势加载失败')
+  } finally {
+    if (loadingTrend.value === orderId) loadingTrend.value = null
+  }
+}
+
+async function toggleTrend(order) {
+  if (expandedTrend.value === order.id) {
+    expandedTrend.value = null
+    return
+  }
+  expandedTrend.value = order.id
+  await loadTrend(order.id)
 }
 
 async function loadReceipts(orderId) {
@@ -521,8 +547,15 @@ onUnmounted(() => {
           <button class="link-btn" @click="toggleReceipts(o)">
             {{ expandedOrder === o.id ? '收起记录' : `看记录${receiptsByOrder[o.id] ? `（${receiptsByOrder[o.id].length}）` : ''}` }}
           </button>
+          <button v-if="o.category === 'flight'" class="link-btn" @click="toggleTrend(o)">
+            {{ expandedTrend === o.id ? '收起走势' : '看价格走势' }}
+          </button>
           <button v-if="CAN_EDIT.includes(o.status)" class="link-btn" @click="openEdit(o)">改一下</button>
           <button v-if="CAN_CANCEL.includes(o.status)" class="link-btn danger" @click="cancelOrder(o.id)">取消</button>
+        </div>
+        <div v-if="expandedTrend === o.id" class="trend-box">
+          <div v-if="loadingTrend === o.id && !trendsByOrder[o.id]" class="r-empty">正在加载走势…</div>
+          <PriceTrendChart v-else :trend="trendsByOrder[o.id]" />
         </div>
         <div v-if="expandedOrder === o.id" class="receipts">
           <div v-if="loadingReceipts === o.id" class="r-empty">正在加载记录…</div>
@@ -550,7 +583,14 @@ onUnmounted(() => {
           <button class="link-btn" @click="toggleReceipts(o)">
             {{ expandedOrder === o.id ? '收起记录' : `看记录${receiptsByOrder[o.id] ? `（${receiptsByOrder[o.id].length}）` : ''}` }}
           </button>
+          <button v-if="o.category === 'flight'" class="link-btn" @click="toggleTrend(o)">
+            {{ expandedTrend === o.id ? '收起走势' : '看价格走势' }}
+          </button>
           <button v-if="o.status === 'executed'" class="link-btn" @click="addToCalendar(o)">加日历</button>
+        </div>
+        <div v-if="expandedTrend === o.id" class="trend-box">
+          <div v-if="loadingTrend === o.id && !trendsByOrder[o.id]" class="r-empty">正在加载走势…</div>
+          <PriceTrendChart v-else :trend="trendsByOrder[o.id]" />
         </div>
         <div v-if="expandedOrder === o.id" class="receipts">
           <div v-if="loadingReceipts === o.id" class="r-empty">正在加载记录…</div>
@@ -763,13 +803,15 @@ onUnmounted(() => {
 .link-btn:hover { color: var(--primary); }
 .link-btn.danger:hover { color: var(--red); }
 
-.receipts {
+.receipts,
+.trend-box {
   margin: 6px 4px 0;
   background: var(--card);
   border-radius: 12px;
   padding: 6px 12px;
   box-shadow: var(--shadow);
 }
+.trend-box { padding: 10px 12px; }
 .r-empty { font-size: 12.5px; color: var(--text-3); padding: 8px 0; text-align: center; }
 .r-row {
   display: flex;
