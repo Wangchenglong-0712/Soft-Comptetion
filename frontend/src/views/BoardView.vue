@@ -73,6 +73,18 @@ async function resetDemo() {
   await Promise.all([refreshOrders(), refreshReceipts()])
 }
 
+async function seedDemo() {
+  const res = await api.seedDemo()
+  feed.splice(0)
+  pushFeed({
+    kind: 'seed',
+    icon: '🌱',
+    title: `已预置 ${res.orders.length} 条示例委托单（u_seed）`,
+    meta: '看板开场画面就绪；现场演示请用手机端 u_demo 说一句话创建',
+  })
+  await Promise.all([refreshOrders(), refreshReceipts()])
+}
+
 async function cancelOrder(id) {
   try {
     await api.cancelOrder(id)
@@ -89,7 +101,11 @@ function receiptSummary(r) {
   if (r.action === 'updated') return `数量 ${d.quantity_before} → ${d.quantity_after}（${d.reason}）`
   if (r.action === 'execution_failed') return d.reason
   if (r.action === 'matched') return (d.reasons || []).join('；')
-  if (r.action === 'created') return `「${(d.input || '').slice(0, 24)}…」 ${d.parse_mode === 'llm' ? 'AI 解析' : '规则解析'}`
+  if (r.action === 'created') {
+    const input = String(d.input || '')
+    const brief = input.length > 24 ? `${input.slice(0, 24)}…` : input
+    return `「${brief}」 ${d.parse_mode === 'llm' ? 'AI 解析' : '规则解析'}`
+  }
   return ''
 }
 
@@ -153,6 +169,7 @@ onUnmounted(() => {
         <p class="muted slogan">你只说一次，剩下交给它盯 —— 成了才来找你</p>
       </div>
       <div class="header-right">
+        <router-link class="m-link" to="/m">📱 手机端</router-link>
         <span><i class="ws-dot" :class="{ ok: wsOk }" />实时通道</span>
       </div>
     </header>
@@ -198,6 +215,7 @@ onUnmounted(() => {
             <button v-for="[s, text] in SCENARIOS" :key="s" class="btn primary" @click="inject(s)">
               {{ text }}
             </button>
+            <button class="btn ghost" @click="seedDemo">🌱 一键预置演示数据</button>
             <button class="btn ghost" @click="resetDemo">♻️ 重置演示现场</button>
           </div>
         </div>

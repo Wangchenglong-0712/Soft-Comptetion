@@ -8,7 +8,12 @@ async function request(path, options = {}) {
     ...(options.body ? { body: JSON.stringify(options.body) } : {}),
   })
   const text = await res.text()
-  const data = text ? JSON.parse(text) : null
+  let data = null
+  try {
+    data = text ? JSON.parse(text) : null
+  } catch {
+    data = null // 网关/代理返回非 JSON 时降级为 null
+  }
   if (!res.ok) {
     const detail = data && data.detail ? data.detail : res.statusText
     const err = new Error(typeof detail === 'string' ? detail : JSON.stringify(detail))
@@ -35,4 +40,5 @@ export const api = {
   listReceipts: (limit = 30) => request(`/receipts?limit=${limit}`),
   inject: (scenario) => request(`/demo/inject/${scenario}`, { method: 'POST' }),
   resetDemo: () => request('/demo/reset', { method: 'POST' }),
+  seedDemo: () => request('/demo/seed', { method: 'POST' }),
 }

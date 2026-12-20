@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { api } from '../api'
 import { connectWS, onWSMessage, onWSStatus } from '../ws'
 import StatusBadge from '../components/StatusBadge.vue'
@@ -138,7 +138,6 @@ onMounted(async () => {
   onWSStatus((ok) => (wsOk.value = ok))
   await refresh()
 })
-onUnmounted(() => {})
 </script>
 
 <template>
@@ -149,6 +148,7 @@ onUnmounted(() => {})
         <div class="muted m-sub">等待即服务 · 成了才来找你</div>
       </div>
       <div class="m-right">
+        <router-link class="m-link" to="/board">🖥 PC 看板</router-link>
         <span class="muted"><i class="ws-dot" :class="{ ok: wsOk }" />{{ wsOk ? '在线' : '离线' }}</span>
         <button class="btn ghost small" @click="enableNotifications">🔔 通知</button>
       </div>
@@ -259,6 +259,7 @@ onUnmounted(() => {})
 .m-title { font-size: 20px; font-weight: 700; }
 .m-sub { font-size: 12px; margin-top: 2px; }
 .m-right { display: flex; gap: 8px; align-items: center; font-size: 12px; }
+.m-link { color: var(--accent); text-decoration: none; font-size: 13px; }
 
 .toast {
   position: fixed; top: 14px; left: 50%; transform: translateX(-50%);
