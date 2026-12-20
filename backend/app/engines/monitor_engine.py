@@ -76,10 +76,14 @@ class MonitorEngine:
 
         to_notify: list[tuple[DelegationOrder, DecisionCard]] = []
         with self._session_factory.begin() as session:
-            watching = session.scalars(
-                select(DelegationOrder).where(DelegationOrder.status == OrderStatus.WATCHING)
+            candidates = session.scalars(
+                select(DelegationOrder).where(
+                    DelegationOrder.status.in_(
+                        [OrderStatus.WATCHING, OrderStatus.TRIGGERED]
+                    )
+                )
             ).all()
-            for order in watching:
+            for order in candidates:
                 if order.category not in categories:
                     continue
                 if not self._matches(order, event):
@@ -87,6 +91,9 @@ class MonitorEngine:
 
                 result = self._rule_engine.evaluate(order, event)
                 if result.passed:
+                    # 已有待确认卡片时不重复触发（确认窗口结束回蹲后再评估）
+                    if order.status is not OrderStatus.WATCHING:
+                        continue
                     transition(order, OrderStatus.TRIGGERED)
                     event_row = session.scalars(
                         select(MonitorEvent).where(
@@ -105,6 +112,7 @@ class MonitorEngine:
                     cards.append(card)
                     to_notify.append((order, card))
                 else:
+                    # 拦截（黄牛/超预算）：蹲守中或等确认中都要留审计回执，但绝不打扰用户
                     record_receipt(
                         session,
                         order.id,

@@ -141,6 +141,38 @@ def test_scalper_event_is_blocked_without_disturbing(session_factory, orders, sc
     assert any("预算" in v for v in violations)  # ¥450 > ¥200
 
 
+def test_scalper_blocked_while_waiting_for_confirmation(
+    session_factory, orders, ticket, scalper, engine
+):
+    """决策卡等确认期间黄牛出现：拦截照常留痕，不打扰用户。"""
+    order = orders.create_from_spec(_ticket_spec())
+    orders.activate(order.id)
+    ticket.emit_refund("周六·梵高光影艺术展", "2026-12-26", price=180, quantity=2)
+    # 此时订单 TRIGGERED（等确认）
+
+    scalper.emit_offer("周六·梵高光影艺术展", "2026-12-26", price=450, quantity=2)
+
+    with session_factory() as session:
+        row = session.get(DelegationOrder, order.id)
+        assert row.status is OrderStatus.TRIGGERED  # 状态不被黄牛事件影响
+        blocked = session.scalars(
+            select(Receipt).order_by(Receipt.id.desc()).limit(1)
+        ).first()
+    assert blocked.action is ReceiptAction.BLOCKED
+    assert any("渠道" in v for v in blocked.detail["violations"])
+
+
+def test_no_duplicate_card_while_triggered(session_factory, orders, ticket, engine):
+    """等确认期间的第二个官方事件不重复触发卡片。"""
+    order = orders.create_from_spec(_ticket_spec())
+    orders.activate(order.id)
+    ticket.emit_refund("周六·梵高光影艺术展", "2026-12-26", price=180, quantity=2)
+    ticket.emit_refund("周六·梵高光影艺术展", "2026-12-26", price=170, quantity=2)
+
+    with session_factory() as session:
+        assert len(session.scalars(select(DecisionCard)).all()) == 1
+
+
 def test_flight_one_left_partial_card(session_factory, orders, flight, engine):
     spec = ParsedOrderSpec(
         target="MU5108",
