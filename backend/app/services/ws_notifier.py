@@ -1,7 +1,7 @@
 """WebSocket 连接管理与实时广播桥（两端分离：管理员端 / 用户端）。
 
-- 管理员端连接（?admin_token=…）收全部消息：事件流、拦截审计、卡片、提醒、巡检；
-- 用户端连接（?user_id=…）只收属于自己的消息：决策卡、提醒、订单变更；
+- 管理员端连接（首帧鉴权为管理员）收全部消息：事件流、拦截审计、卡片、提醒、巡检；
+- 用户端连接（首帧鉴权为用户）只收属于自己的消息：决策卡、提醒、订单变更；
 - 引擎层同步 publish → run_coroutine_threadsafe 投递到事件循环；未绑定 loop 时静默降级。
 """
 
@@ -24,9 +24,15 @@ class ConnectionManager:
         self._active: dict[WebSocket, tuple[bool, str | None]] = {}
 
     async def connect(
-        self, websocket: WebSocket, *, is_admin: bool = False, user_id: str | None = None
+        self,
+        websocket: WebSocket,
+        *,
+        is_admin: bool = False,
+        user_id: str | None = None,
+        accepted: bool = False,
     ) -> None:
-        await websocket.accept()
+        if not accepted:
+            await websocket.accept()
         self._active[websocket] = (is_admin, None if is_admin else user_id)
 
     def disconnect(self, websocket: WebSocket) -> None:

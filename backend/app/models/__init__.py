@@ -7,6 +7,7 @@ from .flight_poll_log import FlightPollLog
 from .monitor_event import MonitorEvent
 from .price_snapshot import FlightPriceSnapshot
 from .receipt import Receipt
+from .user import User
 
 __all__ = [
     "Base",
@@ -16,4 +17,5 @@ __all__ = [
     "Receipt",
     "FlightPriceSnapshot",
     "FlightPollLog",
+    "User",
 ]

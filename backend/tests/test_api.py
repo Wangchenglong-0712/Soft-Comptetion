@@ -44,5 +44,11 @@ def test_spa_fallback_only_active_with_dist(db_engine, monkeypatch, tmp_path):
     )
     with TestClient(create_app(runtime=runtime)) as bare_client:
         assert bare_client.get("/board").status_code == 404
-        # 用户端接口（带 user_id）不需要口令
-        assert bare_client.get("/api/orders?user_id=u_demo").status_code == 200
+        # 仅自报 user_id 不再放行（401）；匿名注册后凭用户凭证可访问自己的数据
+        assert bare_client.get("/api/orders?user_id=u_demo").status_code == 401
+        reg = bare_client.post("/api/users/register").json()
+        headers = {"X-User-Id": reg["user_id"], "X-User-Secret": reg["user_secret"]}
+        assert (
+            bare_client.get(f"/api/orders?user_id={reg['user_id']}", headers=headers).status_code
+            == 200
+        )

@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { api } from '../api'
+import { api, ensureUser, getUserCreds } from '../api'
 import { connectWS, onWSMessage, onWSStatus } from '../ws'
 import StatusBadge from '../components/StatusBadge.vue'
 import DecisionCardItem from '../components/DecisionCardItem.vue'
@@ -12,14 +12,9 @@ const toast = ref('')
 let offMsg = null
 let offStatus = null
 
-// 用户端身份：本机用户 id（只看/只操作自己的委托与决策卡；不需要管理员口令）
-const USER_ID = (() => {
-  try {
-    return localStorage.getItem('w4u_uid') || 'u_demo'
-  } catch {
-    return 'u_demo'
-  }
-})()
+// 用户端身份：首次打开自动匿名注册（user_id + user_secret 存 localStorage），
+// 只看/只操作自己的委托与决策卡；不需要管理员口令，也不需要登录
+const userId = ref('')
 
 // 新建委托弹层
 const sheetOpen = ref(false)
@@ -54,9 +49,14 @@ const finishedOrders = computed(() => orders.value.filter((o) => !ACTIVE.include
 const payOrder = computed(() => orders.value.find((o) => o.status === 'awaiting_payment' && o.payment))
 
 async function refresh() {
-  const [o, c] = await Promise.all([api.listOrders(USER_ID), api.listCards(USER_ID)])
-  orders.value = o.orders
-  cards.value = c.cards
+  if (!userId.value) return
+  try {
+    const [o, c] = await Promise.all([api.listOrders(userId.value), api.listCards(userId.value)])
+    orders.value = o.orders
+    cards.value = c.cards
+  } catch {
+    /* 网络抖动时保留旧数据；WS 重连/轮询会再次刷新 */
+  }
 }
 
 function showToast(text) {
@@ -151,7 +151,7 @@ async function submitOrder() {
   submitting.value = true
   createError.value = ''
   try {
-    const spec = { ...parsedSpec.value, user_id: USER_ID }
+    const spec = { ...parsedSpec.value, user_id: userId.value }
     const { order } = await api.createOrder(spec)
     await api.activateOrder(order.id)
     sheetOpen.value = false
@@ -278,7 +278,15 @@ async function cancelOrder(id) {
 }
 
 onMounted(async () => {
-  connectWS({ userId: USER_ID })
+  try {
+    const creds = await ensureUser()
+    userId.value = creds.userId
+  } catch (e) {
+    showToast(e.message || '初始化身份失败，请刷新重试')
+    return
+  }
+  const creds = getUserCreds()
+  connectWS({ userId: creds.userId, userSecret: creds.userSecret })
   offMsg = onWSMessage(async (msg) => {
     if (msg.type === 'card') {
       notify('替你等 · 蹲到了', msg.card.title)

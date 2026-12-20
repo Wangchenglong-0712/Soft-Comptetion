@@ -1,12 +1,24 @@
-"""委托单 REST 路由：解析 / 创建 / 列表 / 生效 / 终止 / 回执 / 日历。"""
+"""委托单 REST 路由：解析 / 创建 / 列表 / 生效 / 终止 / 回执 / 日历。
+
+权限：管理员口令可跨用户操作；普通用户须凭 X-User-Id + X-User-Secret 访问自己的委托单。
+"""
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Response
-from pydantic import BaseModel
+from datetime import datetime, timezone
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
 
-from app.api.deps import get_runtime, require_admin_or_scoped
+from app.api.deps import (
+    AuthContext,
+    enforce_rate_limit,
+    ensure_owner_or_admin,
+    get_auth,
+    get_runtime,
+    require_admin_or_scoped,
+)
 from app.api.serialize import order_out, receipt_out
 from app.engines.executor import ExecutionError
 from app.engines.order_parser import ParsedOrderSpec
@@ -14,33 +26,103 @@ from app.enums import OrderStatus, ReceiptAction
 from app.models import DelegationOrder, Receipt
 from app.runtime import Runtime
 from app.services.calendar import build_order_ics
+from app.services.clock import now_utc
 from app.services.order_service import DuplicateActiveOrderError, OrderEditError
 
 router = APIRouter(prefix="/orders", tags=["orders"])
 
+_MAX_TEXT_LENGTH = 500
+
 
 class ParseRequest(BaseModel):
-    text: str
+    text: str = Field(min_length=1, max_length=_MAX_TEXT_LENGTH)
 
 
 class UpdateRequest(BaseModel):
-    text: str
+    text: str = Field(min_length=1, max_length=300)
 
 
 class CreateOrderRequest(ParsedOrderSpec):
-    user_id: str = "u_demo"
+    """创建委托单入参：在解析产物基础上做边界校验（数量/预算/文本长度/有效期）。"""
+
+    user_id: str = Field(default="u_demo", min_length=1, max_length=64)
+    target: str = Field(min_length=1, max_length=200)
+    conditions: dict[str, str] = Field(default_factory=dict, max_length=30)
+    quantity: int | None = Field(default=None, ge=1, le=99)
+    budget_max: int | None = Field(default=None, ge=1, le=10_000_000)
+    alternatives: list[str] = Field(default_factory=list, max_length=10)
+    raw_text: str = Field(default="", max_length=_MAX_TEXT_LENGTH)
+    valid_until: datetime | None = None
+
+    @field_validator("target")
+    @classmethod
+    def _target_not_blank(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("目标不能为空")
+        return value
+
+    @field_validator("conditions")
+    @classmethod
+    def _condition_bounds(cls, value: dict[str, str]) -> dict[str, str]:
+        for key, item in value.items():
+            if len(str(key)) > 40 or len(str(item)) > 200:
+                raise ValueError("conditions 的键或值过长")
+        return value
+
+    @field_validator("valid_until")
+    @classmethod
+    def _normalize_valid_until(cls, value: datetime | None) -> datetime | None:
+        if value is None:
+            return None
+        if value.tzinfo is not None:
+            value = value.astimezone(timezone.utc).replace(tzinfo=None)
+        if value <= now_utc():
+            raise ValueError("有效期必须晚于当前时间")
+        return value
+
+
+def _load_order(rt: Runtime, order_id: int) -> DelegationOrder:
+    with rt.session_factory() as session:
+        order = session.get(DelegationOrder, order_id)
+        if order is None:
+            raise HTTPException(status_code=404, detail=f"委托单不存在: #{order_id}")
+        session.expunge(order)
+        return order
+
+
+def _load_owned_order(rt: Runtime, order_id: int, auth: AuthContext) -> DelegationOrder:
+    """按 id 取委托单并校验归属：不存在 404，非本人（非管理员）也按 404 处理。"""
+    order = _load_order(rt, order_id)
+    ensure_owner_or_admin(auth, order.user_id)
+    return order
 
 
 @router.post("/parse")
-async def parse_order(body: ParseRequest, rt: Runtime = Depends(get_runtime)) -> dict:
+def parse_order(
+    body: ParseRequest, request: Request, rt: Runtime = Depends(get_runtime)
+) -> dict:
     """一句话 → 结构化委托单（含缺信息追问），预览用，不落库。"""
+    enforce_rate_limit(request, rt, "llm", limit=rt.settings.llm_rate_limit_per_minute)
     spec = rt.parser.parse(body.text)
     return {"spec": spec.model_dump(mode="json")}
 
 
 @router.post("")
-async def create_order(body: CreateOrderRequest, rt: Runtime = Depends(get_runtime)) -> dict:
-    """委托单落库（草稿状态）。"""
+def create_order(
+    body: CreateOrderRequest,
+    auth: AuthContext = Depends(get_auth),
+    rt: Runtime = Depends(get_runtime),
+) -> dict:
+    """委托单落库（草稿状态）；普通用户只能为自己创建。"""
+    if not auth.is_admin:
+        if not auth.authenticated:
+            raise HTTPException(
+                status_code=401,
+                detail="需要用户凭证（X-User-Id / X-User-Secret）或管理员口令",
+            )
+        if auth.user_id != body.user_id:
+            raise HTTPException(status_code=403, detail="只能为自己创建委托")
     try:
         order = rt.order_service.create_from_spec(body, user_id=body.user_id)
     except DuplicateActiveOrderError as exc:
@@ -49,13 +131,13 @@ async def create_order(body: CreateOrderRequest, rt: Runtime = Depends(get_runti
 
 
 @router.get("")
-async def list_orders(
+def list_orders(
     user_id: str | None = None,
+    auth: AuthContext = Depends(get_auth),
     rt: Runtime = Depends(get_runtime),
-    x_admin_token: str | None = Header(default=None, alias="X-Admin-Token"),
 ) -> dict:
-    """列表按角色：带 user_id = 用户端只看自己的委托；不带 = 管理员端（需口令）看全部。"""
-    require_admin_or_scoped(rt, user_id, x_admin_token)
+    """列表按角色：带 user_id + 用户凭证 = 只看自己的委托；管理员 = 看全部。"""
+    require_admin_or_scoped(rt, user_id, auth)
     with rt.session_factory() as session:
         stmt = select(DelegationOrder).order_by(DelegationOrder.id.desc())
         if user_id:
@@ -65,16 +147,18 @@ async def list_orders(
 
 
 @router.get("/{order_id}")
-async def get_order(order_id: int, rt: Runtime = Depends(get_runtime)) -> dict:
-    with rt.session_factory() as session:
-        order = session.get(DelegationOrder, order_id)
-        if order is None:
-            raise HTTPException(status_code=404, detail=f"委托单不存在: #{order_id}")
-        return {"order": order_out(order)}
+def get_order(
+    order_id: int, auth: AuthContext = Depends(get_auth), rt: Runtime = Depends(get_runtime)
+) -> dict:
+    order = _load_owned_order(rt, order_id, auth)
+    return {"order": order_out(order)}
 
 
 @router.post("/{order_id}/activate")
-async def activate_order(order_id: int, rt: Runtime = Depends(get_runtime)) -> dict:
+def activate_order(
+    order_id: int, auth: AuthContext = Depends(get_auth), rt: Runtime = Depends(get_runtime)
+) -> dict:
+    _load_owned_order(rt, order_id, auth)
     try:
         order = rt.order_service.activate(order_id)
     except LookupError as exc:
@@ -83,7 +167,10 @@ async def activate_order(order_id: int, rt: Runtime = Depends(get_runtime)) -> d
 
 
 @router.post("/{order_id}/cancel")
-async def cancel_order(order_id: int, rt: Runtime = Depends(get_runtime)) -> dict:
+def cancel_order(
+    order_id: int, auth: AuthContext = Depends(get_auth), rt: Runtime = Depends(get_runtime)
+) -> dict:
+    _load_owned_order(rt, order_id, auth)
     try:
         order = rt.order_service.cancel(order_id)
     except LookupError as exc:
@@ -94,21 +181,23 @@ async def cancel_order(order_id: int, rt: Runtime = Depends(get_runtime)) -> dic
 
 
 @router.post("/{order_id}/update")
-async def update_order(
-    order_id: int, body: UpdateRequest, rt: Runtime = Depends(get_runtime)
+def update_order(
+    order_id: int,
+    body: UpdateRequest,
+    request: Request,
+    auth: AuthContext = Depends(get_auth),
+    rt: Runtime = Depends(get_runtime),
 ) -> dict:
     """一句话改委托：“预算改成 700 / 改到后天出发 / 只要直飞”（原地更新，不取消重建）。"""
-    with rt.session_factory() as session:
-        order = session.get(DelegationOrder, order_id)
-        if order is None:
-            raise HTTPException(status_code=404, detail=f"委托单不存在: #{order_id}")
-        ctx = {
-            "target": order.target,
-            "category": order.category.value,
-            "conditions": order.conditions or {},
-            "quantity": order.quantity,
-            "budget_max": order.budget_max,
-        }
+    order = _load_owned_order(rt, order_id, auth)
+    enforce_rate_limit(request, rt, "llm", limit=rt.settings.llm_rate_limit_per_minute)
+    ctx = {
+        "target": order.target,
+        "category": order.category.value,
+        "conditions": order.conditions or {},
+        "quantity": order.quantity,
+        "budget_max": order.budget_max,
+    }
     parsed = rt.parser.parse_update(body.text, ctx)
     if not parsed.patch:
         raise HTTPException(status_code=422, detail=parsed.reply or "没听出要改什么，换个说法试试")
@@ -125,8 +214,11 @@ async def update_order(
 
 
 @router.post("/{order_id}/payment/confirm")
-def payment_confirm(order_id: int, rt: Runtime = Depends(get_runtime)) -> dict:
+def payment_confirm(
+    order_id: int, auth: AuthContext = Depends(get_auth), rt: Runtime = Depends(get_runtime)
+) -> dict:
     """用户点「我已付款」：待付款 → 已订好（部分锁价则继续蹲剩余）。"""
+    _load_owned_order(rt, order_id, auth)
     try:
         order, done = rt.executor.confirm_payment(order_id)
     except LookupError as exc:
@@ -138,8 +230,11 @@ def payment_confirm(order_id: int, rt: Runtime = Depends(get_runtime)) -> dict:
 
 
 @router.post("/{order_id}/payment/abandon")
-def payment_abandon(order_id: int, rt: Runtime = Depends(get_runtime)) -> dict:
+def payment_abandon(
+    order_id: int, auth: AuthContext = Depends(get_auth), rt: Runtime = Depends(get_runtime)
+) -> dict:
     """用户点「没付，继续盯」：待付款 → 回蹲守继续盯。"""
+    _load_owned_order(rt, order_id, auth)
     try:
         order = rt.executor.abandon_payment(order_id)
     except LookupError as exc:
@@ -151,7 +246,10 @@ def payment_abandon(order_id: int, rt: Runtime = Depends(get_runtime)) -> dict:
 
 
 @router.get("/{order_id}/receipts")
-async def order_receipts(order_id: int, rt: Runtime = Depends(get_runtime)) -> dict:
+def order_receipts(
+    order_id: int, auth: AuthContext = Depends(get_auth), rt: Runtime = Depends(get_runtime)
+) -> dict:
+    _load_owned_order(rt, order_id, auth)
     with rt.session_factory() as session:
         if session.get(DelegationOrder, order_id) is None:
             raise HTTPException(status_code=404, detail=f"委托单不存在: #{order_id}")
@@ -164,8 +262,11 @@ async def order_receipts(order_id: int, rt: Runtime = Depends(get_runtime)) -> d
 
 
 @router.get("/{order_id}/calendar.ics")
-async def order_calendar(order_id: int, rt: Runtime = Depends(get_runtime)) -> Response:
+def order_calendar(
+    order_id: int, auth: AuthContext = Depends(get_auth), rt: Runtime = Depends(get_runtime)
+) -> Response:
     """已成交委托单一键导出日历（.ics）。"""
+    _load_owned_order(rt, order_id, auth)
     with rt.session_factory() as session:
         order = session.get(DelegationOrder, order_id)
         if order is None:

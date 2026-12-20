@@ -1,14 +1,14 @@
 """回执路由：审计视图。
 
-列表按角色：带 user_id = 用户端只看自己的回执；不带 = 管理员端（需口令）看全部。
+列表按角色：带 user_id + 用户凭证 = 用户端只看自己的回执；管理员 = 看全部。
 """
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Header
+from fastapi import APIRouter, Depends
 from sqlalchemy import select
 
-from app.api.deps import get_runtime, require_admin_or_scoped
+from app.api.deps import AuthContext, get_auth, get_runtime, require_admin_or_scoped
 from app.api.serialize import receipt_out
 from app.models import DelegationOrder, Receipt
 from app.runtime import Runtime
@@ -17,13 +17,13 @@ router = APIRouter(prefix="/receipts", tags=["receipts"])
 
 
 @router.get("")
-async def list_receipts(
+def list_receipts(
     limit: int = 30,
     user_id: str | None = None,
+    auth: AuthContext = Depends(get_auth),
     rt: Runtime = Depends(get_runtime),
-    x_admin_token: str | None = Header(default=None, alias="X-Admin-Token"),
 ) -> dict:
-    require_admin_or_scoped(rt, user_id, x_admin_token)
+    require_admin_or_scoped(rt, user_id, auth)
     limit = max(1, min(limit, 100))
     with rt.session_factory() as session:
         stmt = select(Receipt).order_by(Receipt.id.desc()).limit(limit)

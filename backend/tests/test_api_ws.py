@@ -28,7 +28,8 @@ def test_ws_hello_and_card_broadcast(client, runtime):
     _create_watching_order(client)
     token = runtime.settings.admin_token
 
-    with client.websocket_connect(f"/ws?admin_token={token}") as ws:
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"type": "auth", "admin_token": token})
         hello = ws.receive_json()
         assert hello["type"] == "hello"
         assert hello["role"] == "admin"
@@ -50,7 +51,8 @@ def test_ws_blocked_broadcast_for_scalper(client, runtime):
     _create_watching_order(client)
     token = runtime.settings.admin_token
 
-    with client.websocket_connect(f"/ws?admin_token={token}") as ws:
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"type": "auth", "admin_token": token})
         ws.receive_json()  # hello
 
         client.post("/api/demo/inject/scalper_high_price")
@@ -68,7 +70,8 @@ def test_ws_card_update_after_confirm(client, runtime):
     card = client.get("/api/cards").json()["cards"][0]
     token = runtime.settings.admin_token
 
-    with client.websocket_connect(f"/ws?admin_token={token}") as ws:
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"type": "auth", "admin_token": token})
         ws.receive_json()  # hello
         client.post(f"/api/cards/{card['id']}/confirm")
 

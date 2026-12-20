@@ -28,8 +28,10 @@ from app.mock import (
 from app.services.event_bus import EventBus
 from app.services.llm_client import DeepSeekClient
 from app.services.order_service import OrderService
+from app.services.rate_limit import RateLimiter
 from app.services.real_flight import FlyAISource, RealFlightPoller
 from app.services.sweeper import Sweeper
+from app.services.user_service import UserService
 from app.services.weather import AmapWeatherClient
 from app.services.ws_notifier import ConnectionManager, WSNotifier
 
@@ -45,6 +47,8 @@ class Runtime:
     ws_notifier: WSNotifier
     parser: OrderParser
     order_service: OrderService
+    user_service: UserService
+    rate_limiter: RateLimiter
     monitor_engine: MonitorEngine
     card_generator: Any  # CardGenerator（避免循环导入用 Any 注解）
     executor: Executor
@@ -72,6 +76,8 @@ def build_runtime(
     llm = DeepSeekClient(settings) if with_llm else None
     parser = OrderParser(llm)
     order_service = OrderService(session_factory)
+    user_service = UserService(session_factory)
+    rate_limiter = RateLimiter()
 
     # 监视引擎订阅事件总线，触发决策卡时实时广播
     # 天气客户端只在配置了高德 key 时启用（无 key 优雅降级）
@@ -128,6 +134,8 @@ def build_runtime(
         ws_notifier=ws_notifier,
         parser=parser,
         order_service=order_service,
+        user_service=user_service,
+        rate_limiter=rate_limiter,
         monitor_engine=monitor_engine,
         card_generator=card_generator,
         executor=executor,

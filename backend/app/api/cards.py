@@ -1,14 +1,21 @@
 """决策卡路由：收件箱 + 一键确认/拒绝（执行闭环）。
 
-列表按角色：带 user_id = 用户端只看自己的卡；不带 = 管理员端（需口令）看全部。
+列表按角色：带 user_id + 用户凭证 = 用户端只看自己的卡；管理员 = 看全部。
+确认/拒绝按卡片归属校验：非本人（非管理员）按 404 处理。
 """
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 
-from app.api.deps import get_runtime, require_admin_or_scoped
+from app.api.deps import (
+    AuthContext,
+    ensure_owner_or_admin,
+    get_auth,
+    get_runtime,
+    require_admin_or_scoped,
+)
 from app.api.serialize import card_out, order_out
 from app.engines.executor import ExecutionError
 from app.models import DecisionCard, DelegationOrder
@@ -17,13 +24,22 @@ from app.runtime import Runtime
 router = APIRouter(prefix="/cards", tags=["cards"])
 
 
+def _ensure_card_access(rt: Runtime, card_id: int, auth: AuthContext) -> None:
+    with rt.session_factory() as session:
+        card = session.get(DecisionCard, card_id)
+        if card is None:
+            raise HTTPException(status_code=404, detail=f"决策卡不存在: #{card_id}")
+        order = session.get(DelegationOrder, card.order_id)
+        ensure_owner_or_admin(auth, order.user_id if order is not None else None)
+
+
 @router.get("")
-async def list_cards(
+def list_cards(
     user_id: str | None = None,
+    auth: AuthContext = Depends(get_auth),
     rt: Runtime = Depends(get_runtime),
-    x_admin_token: str | None = Header(default=None, alias="X-Admin-Token"),
 ) -> dict:
-    require_admin_or_scoped(rt, user_id, x_admin_token)
+    require_admin_or_scoped(rt, user_id, auth)
     with rt.session_factory() as session:
         stmt = (
             select(DecisionCard, DelegationOrder.target)
@@ -38,8 +54,11 @@ async def list_cards(
 
 
 @router.post("/{card_id}/confirm")
-async def confirm_card(card_id: int, rt: Runtime = Depends(get_runtime)) -> dict:
+def confirm_card(
+    card_id: int, auth: AuthContext = Depends(get_auth), rt: Runtime = Depends(get_runtime)
+) -> dict:
     """一键确认 → 官方渠道下单（含部分成交自动更新）。"""
+    _ensure_card_access(rt, card_id, auth)
     try:
         card, order, booking = rt.executor.confirm_card(card_id)
     except LookupError as exc:
@@ -51,8 +70,11 @@ async def confirm_card(card_id: int, rt: Runtime = Depends(get_runtime)) -> dict
 
 
 @router.post("/{card_id}/reject")
-async def reject_card(card_id: int, rt: Runtime = Depends(get_runtime)) -> dict:
+def reject_card(
+    card_id: int, auth: AuthContext = Depends(get_auth), rt: Runtime = Depends(get_runtime)
+) -> dict:
     """拒绝 → 委托单回蹲守继续等。"""
+    _ensure_card_access(rt, card_id, auth)
     try:
         card, order = rt.executor.reject_card(card_id)
     except LookupError as exc:

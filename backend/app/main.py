@@ -21,7 +21,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
 
-from app.api import cards, demo, flight, orders, receipts, ws
+from app.api import cards, demo, flight, orders, receipts, users, ws
 from app.api.deps import require_admin
 from app.db import build_engine, init_db, make_session_factory
 from app.runtime import Runtime, build_runtime
@@ -62,6 +62,7 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
     # 传输层优化：响应压缩（API JSON / 静态 JS CSS 均受益）
     app.add_middleware(GZipMiddleware, minimum_size=800)
 
+    app.include_router(users.router, prefix="/api")
     app.include_router(orders.router, prefix="/api")
     app.include_router(cards.router, prefix="/api")
     app.include_router(receipts.router, prefix="/api")

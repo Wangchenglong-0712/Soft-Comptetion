@@ -1,34 +1,65 @@
-"""WebSocket 端点：管理员端 / 用户端实时推送（按角色鉴权与消息过滤）。
+"""WebSocket 端点：首帧鉴权 + 按角色路由消息（口令不出现在 URL / 访问日志里）。
 
-- 管理员端：/ws?admin_token=<口令>  → 接收全部消息（事件流/拦截审计/所有卡片…）
-- 用户端：  /ws?user_id=<id>        → 只接收属于自己的卡片/提醒/订单变更
-- 两者都没有：拒绝连接（4401）
+连接建立后，客户端须在 5 秒内发送首帧 JSON：
+- 管理员端：{"type": "auth", "admin_token": "<口令>"}  → 接收全部消息；
+- 用户端：  {"type": "auth", "user_id": "<id>", "user_secret": "<用户口令>"} → 只接收自己的消息；
+鉴权失败或超时：服务端以 4401 关闭连接。
 """
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect
+import asyncio
+import logging
+
+from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from app.api.deps import token_is_admin
 
+logger = logging.getLogger(__name__)
+
 router = APIRouter()
+
+_AUTH_TIMEOUT_SECONDS = 5.0
+
+
+async def _close(websocket: WebSocket, code: int) -> None:
+    try:
+        await websocket.close(code=code)
+    except Exception:  # noqa: BLE001  # 客户端可能已断开
+        pass
 
 
 @router.websocket("/ws")
-async def ws_endpoint(
-    websocket: WebSocket,
-    admin_token: str | None = Query(default=None),
-    user_id: str | None = Query(default=None),
-) -> None:
+async def ws_endpoint(websocket: WebSocket) -> None:
     runtime = websocket.app.state.runtime
-    is_admin = token_is_admin(runtime, admin_token)
-    uid = (user_id or "").strip()
-    if not is_admin and not uid:
-        await websocket.close(code=4401)
+    await websocket.accept()
+
+    # 1) 首帧鉴权：管理员口令 或 用户 ID + 用户口令
+    try:
+        frame = await asyncio.wait_for(
+            websocket.receive_json(), timeout=_AUTH_TIMEOUT_SECONDS
+        )
+    except (asyncio.TimeoutError, WebSocketDisconnect, ValueError):
+        await _close(websocket, 4401)
         return
-    await runtime.ws_manager.connect(
-        websocket, is_admin=is_admin, user_id=None if is_admin else uid
-    )
+    except Exception:  # noqa: BLE001  # 非 JSON / 协议异常一律拒绝
+        await _close(websocket, 4401)
+        return
+
+    if not isinstance(frame, dict) or frame.get("type") != "auth":
+        await _close(websocket, 4401)
+        return
+
+    is_admin = token_is_admin(runtime, str(frame.get("admin_token") or "") or None)
+    uid = str(frame.get("user_id") or "").strip()
+    if is_admin:
+        await runtime.ws_manager.connect(websocket, is_admin=True, user_id=None, accepted=True)
+    elif uid and runtime.user_service.verify(uid, str(frame.get("user_secret") or "")):
+        await runtime.ws_manager.connect(websocket, is_admin=False, user_id=uid, accepted=True)
+    else:
+        await _close(websocket, 4401)
+        return
+
     try:
         await websocket.send_json(
             {"type": "hello", "service": "wait4you", "role": "admin" if is_admin else "user"}

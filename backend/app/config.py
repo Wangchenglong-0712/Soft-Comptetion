@@ -31,8 +31,12 @@ class Settings(BaseSettings):
     quiet_hours_start: int | None = None
     quiet_hours_end: int | None = None
 
-    # 管理员端口令（管理员端接口与 WebSocket 凭此鉴权；用户端不需要）
+    # 管理员端口令（管理员端接口与 WebSocket 凭此鉴权；用户端凭匿名用户口令）
     admin_token: str = "wait4you-admin"
+
+    # 限流（每 IP 每分钟）：LLM 解析/改单、匿名注册
+    llm_rate_limit_per_minute: int = 30
+    register_rate_limit_per_minute: int = 10
 
     model_config = SettingsConfigDict(
         env_file=".env", env_file_encoding="utf-8", extra="ignore"

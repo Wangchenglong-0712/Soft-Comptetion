@@ -26,10 +26,22 @@ def test_admin_endpoints_require_token(runtime):
         # 错误口令仍然 401
         assert anon.get("/api/orders", headers={"X-Admin-Token": "wrong"}).status_code == 401
 
-        # 用户端接口（带 user_id 即用户视角）
-        assert anon.get("/api/orders?user_id=u_demo").status_code == 200
-        assert anon.get("/api/cards?user_id=u_demo").status_code == 200
-        assert anon.get("/api/receipts?user_id=u_demo").status_code == 200
+        # 仅自报 user_id 不再放行：必须携带有效的用户凭证
+        assert anon.get("/api/orders?user_id=u_demo").status_code == 401
+        assert anon.get("/api/cards?user_id=u_demo").status_code == 401
+        assert anon.get("/api/receipts?user_id=u_demo").status_code == 401
+
+        # 匿名注册后凭 (X-User-Id, X-User-Secret) 即可看自己的数据，不需要口令
+        reg = anon.post("/api/users/register").json()
+        creds = {"X-User-Id": reg["user_id"], "X-User-Secret": reg["user_secret"]}
+        assert anon.get(f"/api/orders?user_id={reg['user_id']}", headers=creds).status_code == 200
+        assert anon.get(f"/api/cards?user_id={reg['user_id']}", headers=creds).status_code == 200
+        assert anon.get(f"/api/receipts?user_id={reg['user_id']}", headers=creds).status_code == 200
+        # 看别人的数据 → 403
+        assert anon.get("/api/orders?user_id=u_demo", headers=creds).status_code == 403
+        # 口令错误 → 401
+        bad = {"X-User-Id": reg["user_id"], "X-User-Secret": "wrong"}
+        assert anon.get(f"/api/orders?user_id={reg['user_id']}", headers=bad).status_code == 401
 
 
 def test_user_scoped_lists_only_own_data(client):
@@ -54,17 +66,35 @@ def test_user_scoped_lists_only_own_data(client):
 
 
 def test_ws_rejects_anonymous_connection(runtime):
+    """不发送鉴权首帧 / 凭据错误：服务端以 4401 关闭，收不到任何业务消息。"""
     with TestClient(create_app(runtime=runtime)) as anon:
-        with pytest.raises(WebSocketDisconnect):
-            with anon.websocket_connect("/ws"):
-                pass
+        with anon.websocket_connect("/ws") as ws:
+            ws.send_json({"type": "auth", "user_id": "u_demo", "user_secret": "wrong"})
+            with pytest.raises(WebSocketDisconnect) as exc:
+                ws.receive_json()
+            assert exc.value.code == 4401
+        # 首帧不是 auth：同样 4401
+        with anon.websocket_connect("/ws") as ws:
+            ws.send_json({"type": "hello"})
+            with pytest.raises(WebSocketDisconnect) as exc:
+                ws.receive_json()
+            assert exc.value.code == 4401
 
 
-def test_ws_user_role_hello(client):
-    with client.websocket_connect("/ws?user_id=u_demo") as ws:
-        hello = ws.receive_json()
-        assert hello["type"] == "hello"
-        assert hello["role"] == "user"
+def test_ws_user_role_hello(runtime):
+    with TestClient(create_app(runtime=runtime)) as anon:
+        reg = anon.post("/api/users/register").json()
+        with anon.websocket_connect("/ws") as ws:
+            ws.send_json(
+                {
+                    "type": "auth",
+                    "user_id": reg["user_id"],
+                    "user_secret": reg["user_secret"],
+                }
+            )
+            hello = ws.receive_json()
+            assert hello["type"] == "hello"
+            assert hello["role"] == "user"
 
 
 class FakeWS:

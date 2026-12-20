@@ -41,8 +41,9 @@ def main() -> int:
 
     def listen() -> None:
         try:
-            # 两端分离后：WS 需携带管理员口令才能收到全量消息（card/blocked/event）
-            with ws_connect(f"{WS_URL}?admin_token={ADMIN_TOKEN}") as sock:
+            # 两端分离后：WS 首帧发送管理员口令鉴权，才能收到全量消息（card/blocked/event）
+            with ws_connect(WS_URL) as sock:
+                sock.send(json.dumps({"type": "auth", "admin_token": ADMIN_TOKEN}))
                 while not stop.is_set():
                     try:
                         received.append(json.loads(sock.recv(timeout=1)))

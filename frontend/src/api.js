@@ -1,10 +1,44 @@
 // 后端 REST 封装：统一错误为带 status 的 Error
-// 两端约定：
-//   - 管理员端（/admin）：setAdminToken() 后所有请求自动带 X-Admin-Token；列表接口不带 user_id → 全量
-//   - 用户端（/u）：列表接口带 user_id → 只看自己的数据，不需要口令
+// 身份约定：
+//   - 管理员端（/admin）：setAdminToken() 后所有请求自动带 X-Admin-Token
+//   - 用户端（/u）：首次使用匿名注册（POST /api/users/register），把 user_id + user_secret
+//     存在 localStorage，之后请求自动带 X-User-Id / X-User-Secret（只看/只操作自己的数据）
 const BASE = '/api'
 
 let adminToken = ''
+let userCreds = null
+let userPromise = null
+
+function readStoredCreds() {
+  try {
+    const userId = localStorage.getItem('w4u_uid')
+    const userSecret = localStorage.getItem('w4u_secret')
+    if (userId && userSecret) return { userId, userSecret }
+  } catch {
+    /* 隐私模式可能不可读，忽略 */
+  }
+  return null
+}
+
+function storeCreds(creds) {
+  userCreds = creds
+  try {
+    localStorage.setItem('w4u_uid', creds.userId)
+    localStorage.setItem('w4u_secret', creds.userSecret)
+  } catch {
+    /* ignore */
+  }
+}
+
+function clearUserCreds() {
+  userCreds = null
+  try {
+    localStorage.removeItem('w4u_uid')
+    localStorage.removeItem('w4u_secret')
+  } catch {
+    /* ignore */
+  }
+}
 
 export function setAdminToken(token) {
   adminToken = token || ''
@@ -14,14 +48,48 @@ export function getAdminToken() {
   return adminToken
 }
 
-async function request(path, options = {}) {
+export function getUserCreds() {
+  if (!userCreds) userCreds = readStoredCreds()
+  return userCreds
+}
+
+/** 确保已有匿名用户身份（没有则注册一个并落 localStorage）。 */
+export async function ensureUser() {
+  const existing = getUserCreds()
+  if (existing) return existing
+  if (!userPromise) {
+    userPromise = (async () => {
+      const res = await fetch(`${BASE}/users/register`, { method: 'POST' })
+      if (!res.ok) throw new Error('初始化用户身份失败，请刷新重试')
+      const data = await res.json()
+      const creds = { userId: data.user_id, userSecret: data.user_secret }
+      storeCreds(creds)
+      return creds
+    })().finally(() => {
+      userPromise = null
+    })
+  }
+  return userPromise
+}
+
+function authHeaders() {
+  const headers = { 'Content-Type': 'application/json' }
+  if (adminToken) headers['X-Admin-Token'] = adminToken
+  const creds = getUserCreds()
+  if (creds) {
+    headers['X-User-Id'] = creds.userId
+    headers['X-User-Secret'] = creds.userSecret
+  }
+  return headers
+}
+
+async function request(path, options = {}, retried = false) {
+  const { user = false, body, ...init } = options
+  if (user) await ensureUser()
   const res = await fetch(`${BASE}${path}`, {
-    headers: {
-      'Content-Type': 'application/json',
-      ...(adminToken ? { 'X-Admin-Token': adminToken } : {}),
-    },
-    ...options,
-    ...(options.body ? { body: JSON.stringify(options.body) } : {}),
+    ...init,
+    headers: authHeaders(),
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
   })
   const text = await res.text()
   let data = null
@@ -31,6 +99,12 @@ async function request(path, options = {}) {
     data = null // 网关/代理返回非 JSON 时降级为 null
   }
   if (!res.ok) {
+    // 用户凭证失效（例如服务端换了库）：自动重新注册匿名身份并重试一次
+    if (res.status === 401 && user && !adminToken && !retried) {
+      clearUserCreds()
+      await ensureUser()
+      return request(path, options, true)
+    }
     const detail = data && data.detail ? data.detail : res.statusText
     const err = new Error(typeof detail === 'string' ? detail : JSON.stringify(detail))
     err.status = res.status
@@ -39,28 +113,63 @@ async function request(path, options = {}) {
   return data
 }
 
+/** 下载已成交委托单的 .ics 日历（需要带用户凭证，故用 fetch + blob 而不是裸链接）。 */
+async function downloadCalendar(orderId) {
+  await ensureUser()
+  const res = await fetch(`${BASE}/orders/${orderId}/calendar.ics`, { headers: authHeaders() })
+  if (!res.ok) {
+    let detail = res.statusText
+    try {
+      const data = await res.json()
+      if (data && data.detail) detail = data.detail
+    } catch {
+      /* ignore */
+    }
+    const err = new Error(typeof detail === 'string' ? detail : JSON.stringify(detail))
+    err.status = res.status
+    throw err
+  }
+  const blob = await res.blob()
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = `wait4you-order-${orderId}.ics`
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
 const q = encodeURIComponent
+const userOpt = (extra = {}) => ({ ...extra, user: true })
 
 export const api = {
   // 委托单
-  parseOrder: (text) => request('/orders/parse', { method: 'POST', body: { text } }),
-  createOrder: (spec) => request('/orders', { method: 'POST', body: spec }),
-  /** 带 userId：用户端只看自己的；不带：管理员端看全部（需口令） */
-  listOrders: (userId) => request(userId ? `/orders?user_id=${q(userId)}` : '/orders'),
-  getOrder: (id) => request(`/orders/${id}`),
-  activateOrder: (id) => request(`/orders/${id}/activate`, { method: 'POST' }),
-  cancelOrder: (id) => request(`/orders/${id}/cancel`, { method: 'POST' }),
-  updateOrder: (id, text) => request(`/orders/${id}/update`, { method: 'POST', body: { text } }),
-  confirmPayment: (id) => request(`/orders/${id}/payment/confirm`, { method: 'POST' }),
-  abandonPayment: (id) => request(`/orders/${id}/payment/abandon`, { method: 'POST' }),
-  orderReceipts: (id) => request(`/orders/${id}/receipts`),
+  parseOrder: (text) => request('/orders/parse', userOpt({ method: 'POST', body: { text } })),
+  createOrder: (spec) => request('/orders', userOpt({ method: 'POST', body: spec })),
+  /** 带 userId：用户端只看自己的；不带：管理员端看全部 */
+  listOrders: (userId) =>
+    request(userId ? `/orders?user_id=${q(userId)}` : '/orders', userId ? userOpt() : {}),
+  getOrder: (id) => request(`/orders/${id}`, userOpt()),
+  activateOrder: (id) => request(`/orders/${id}/activate`, userOpt({ method: 'POST' })),
+  cancelOrder: (id) => request(`/orders/${id}/cancel`, userOpt({ method: 'POST' })),
+  updateOrder: (id, text) =>
+    request(`/orders/${id}/update`, userOpt({ method: 'POST', body: { text } })),
+  confirmPayment: (id) => request(`/orders/${id}/payment/confirm`, userOpt({ method: 'POST' })),
+  abandonPayment: (id) => request(`/orders/${id}/payment/abandon`, userOpt({ method: 'POST' })),
+  orderReceipts: (id) => request(`/orders/${id}/receipts`, userOpt()),
+  downloadCalendar,
   // 决策卡
-  listCards: (userId) => request(userId ? `/cards?user_id=${q(userId)}` : '/cards'),
-  confirmCard: (id) => request(`/cards/${id}/confirm`, { method: 'POST' }),
-  rejectCard: (id) => request(`/cards/${id}/reject`, { method: 'POST' }),
+  listCards: (userId) =>
+    request(userId ? `/cards?user_id=${q(userId)}` : '/cards', userId ? userOpt() : {}),
+  confirmCard: (id) => request(`/cards/${id}/confirm`, userOpt({ method: 'POST' })),
+  rejectCard: (id) => request(`/cards/${id}/reject`, userOpt({ method: 'POST' })),
   // 回执 / 巡检
   listReceipts: (limit = 30, userId) =>
-    request(`/receipts?limit=${limit}${userId ? `&user_id=${q(userId)}` : ''}`),
+    request(
+      `/receipts?limit=${limit}${userId ? `&user_id=${q(userId)}` : ''}`,
+      userId ? userOpt() : {},
+    ),
   listPolls: (limit = 20) => request(`/flight/polls?limit=${limit}`),
   // 管理员端：演示工具（需口令）
   inject: (scenario) => request(`/demo/inject/${scenario}`, { method: 'POST' }),
