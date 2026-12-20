@@ -54,6 +54,33 @@ def test_spa_fallback_only_active_with_dist(db_engine, monkeypatch, tmp_path):
         )
 
 
+def test_runtime_skips_llm_client_when_no_deepseek_key(db_engine):
+    """没配 DeepSeek key：不创建 LLM 客户端，解析直接走规则（避免无谓的外网调用/超时等待）。"""
+    from sqlalchemy.orm import sessionmaker
+
+    session_factory = sessionmaker(bind=db_engine, expire_on_commit=False)
+    without_key = build_runtime(
+        session_factory,
+        settings=Settings(database_url="sqlite://", deepseek_api_key=None),
+        with_llm=True,
+    )
+    assert without_key.parser._llm is None
+
+    empty_key = build_runtime(
+        session_factory,
+        settings=Settings(database_url="sqlite://", deepseek_api_key=""),
+        with_llm=True,
+    )
+    assert empty_key.parser._llm is None
+
+    with_key = build_runtime(
+        session_factory,
+        settings=Settings(database_url="sqlite://", deepseek_api_key="sk-test"),
+        with_llm=True,
+    )
+    assert with_key.parser._llm is not None
+
+
 def test_spa_and_pwa_files_served_when_dist_exists(db_engine, monkeypatch, tmp_path):
     """有构建产物时：/u 回退到 index.html，manifest/icon 正常返回，API 不被回退吞掉。"""
     from sqlalchemy.orm import sessionmaker

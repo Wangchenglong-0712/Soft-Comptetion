@@ -76,7 +76,8 @@ def build_runtime(
     ws_manager = ConnectionManager()
     ws_notifier = WSNotifier(ws_manager)
 
-    llm = DeepSeekClient(settings) if with_llm else None
+    # 没配 DeepSeek key 时直接走规则解析，不发起注定失败的外网调用（也避免等待超时）
+    llm = DeepSeekClient(settings) if (with_llm and settings.deepseek_api_key) else None
     parser = OrderParser(llm)
     order_service = OrderService(session_factory)
     user_service = UserService(session_factory)
