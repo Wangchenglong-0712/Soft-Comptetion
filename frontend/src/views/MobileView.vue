@@ -20,6 +20,7 @@ const createError = ref('')
 
 // 操作结果提示
 const toast = ref('')
+const bookingLink = ref('')  // 真实源：官方渠道支付链接
 
 const EXAMPLES = [
   '帮我蹲2月14日MU5108福州到成都的晚班机票，预算800，两张，2月10日前有效',
@@ -38,7 +39,7 @@ async function refresh() {
 
 function showToast(text) {
   toast.value = text
-  setTimeout(() => (toast.value = ''), 5000)
+  setTimeout(() => (toast.value = ''), 6000)
 }
 
 async function parseDraft() {
@@ -78,9 +79,18 @@ async function submitOrder() {
 async function onConfirm(card) {
   try {
     const { booking, order } = await api.confirmCard(card.id)
-    showToast(`✅ 成交 ${booking.order_no} · 总价 ¥${booking.total_price}`)
-    if (window.Notification && Notification.permission === 'granted') {
-      new Notification('替你等 · 已成交', { body: `${booking.order_no} 总价 ¥${booking.total_price}` })
+    if (booking.mode === 'booking_link') {
+      bookingLink.value = booking.url
+      showToast('✅ 已按 ¥' + booking.unit_price + ' 锁定意向，请打开链接完成官方支付')
+      if (window.Notification && Notification.permission === 'granted') {
+        new Notification('替你等 · 已锁定意向价', { body: '请在飞猪官方链接完成支付' })
+      }
+    } else {
+      bookingLink.value = ''
+      showToast(`✅ 成交 ${booking.order_no} · 总价 ¥${booking.total_price}`)
+      if (window.Notification && Notification.permission === 'granted') {
+        new Notification('替你等 · 已成交', { body: `${booking.order_no} 总价 ¥${booking.total_price}` })
+      }
     }
     await refresh()
   } catch (e) {
@@ -154,6 +164,9 @@ onMounted(async () => {
     </header>
 
     <div v-if="toast" class="toast">{{ toast }}</div>
+    <a v-if="bookingLink" :href="bookingLink" target="_blank" rel="noopener" class="pay-link">
+      🛒 打开飞猪官方链接完成支付 →
+    </a>
 
     <div v-if="pendingCards.length" class="panel incoming">
       <div class="panel-title">📲 决策卡待确认</div>
@@ -265,6 +278,13 @@ onMounted(async () => {
   background: var(--green); color: #06281c; font-weight: 600;
   padding: 10px 18px; border-radius: 999px; z-index: 10; font-size: 13px;
   box-shadow: 0 6px 24px rgba(0, 0, 0, 0.4);
+  max-width: 92vw; text-align: center;
+}
+
+.pay-link {
+  display: block; margin: 10px auto 0; text-align: center;
+  background: var(--amber); color: #33200a; font-weight: 700;
+  padding: 10px 16px; border-radius: 10px; text-decoration: none; font-size: 13px;
 }
 
 .incoming { margin-top: 14px; border-color: var(--green); box-shadow: 0 0 24px rgba(47, 208, 140, 0.15); }

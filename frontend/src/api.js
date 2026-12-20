@@ -41,4 +41,5 @@ export const api = {
   inject: (scenario) => request(`/demo/inject/${scenario}`, { method: 'POST' }),
   resetDemo: () => request('/demo/reset', { method: 'POST' }),
   seedDemo: () => request('/demo/seed', { method: 'POST' }),
+  pollRealFlights: () => request('/demo/poll', { method: 'POST' }),
 }

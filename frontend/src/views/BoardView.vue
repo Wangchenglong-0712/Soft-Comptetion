@@ -87,6 +87,27 @@ async function seedDemo() {
   await Promise.all([refreshOrders(), refreshReceipts()])
 }
 
+async function pollRealFlights() {
+  pushFeed({
+    kind: 'seed',
+    icon: '🔍',
+    title: '真实盯票巡检中（飞猪现价）…',
+    meta: '查询蹲守航线的实时票价，预算内出现/降价会推送决策卡',
+  })
+  try {
+    const { stats } = await api.pollRealFlights()
+    pushFeed({
+      kind: stats.events > 0 ? 'card' : 'seed',
+      icon: stats.events > 0 ? '📲' : '🔍',
+      title: `真实巡检完成：查询 ${stats.queries} 条航线，命中 ${stats.events} 个预算内价格`,
+      meta: stats.events > 0 ? '决策卡已推送手机端（真实价格 + 官方预订链接）' : '暂无预算内变化，继续蹲守',
+    })
+    await Promise.all([refreshOrders(), refreshReceipts()])
+  } catch (e) {
+    pushFeed({ kind: 'error', icon: '⚠️', title: `真实巡检不可用：${e.message}`, meta: '' })
+  }
+}
+
 async function cancelOrder(id) {
   try {
     await api.cancelOrder(id)
@@ -217,6 +238,7 @@ onUnmounted(() => {
             <button v-for="[s, text] in SCENARIOS" :key="s" class="btn primary" @click="inject(s)">
               {{ text }}
             </button>
+            <button class="btn green" @click="pollRealFlights">🔍 立即真实巡检（飞猪现价）</button>
             <button class="btn ghost" @click="seedDemo">🌱 一键预置演示数据</button>
             <button class="btn ghost" @click="resetDemo">♻️ 重置演示现场</button>
           </div>
