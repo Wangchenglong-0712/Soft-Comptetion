@@ -1,0 +1,170 @@
+"""执行器：用户一键确认后，只走官方渠道完成预订（设计方案 §4.2）。
+
+关键设计：
+- 执行以**事件 payload**为准（场次/日期/航班号），不是委托单的模糊目标；
+- 部分成交：自动更新委托单数量，回蹲守剩余（"只剩一张"演示的核心逻辑）；
+- 官方渠道库存不足：委托单回蹲守、卡片作废，写 EXECUTION_FAILED 回执，绝不打死单。
+"""
+
+from __future__ import annotations
+
+import logging
+
+from sqlalchemy.orm import sessionmaker
+
+from app.engines.state_machine import transition
+from app.enums import CardStatus, OrderCategory, OrderStatus, ReceiptAction
+from app.models import DecisionCard, DelegationOrder, MonitorEvent
+from app.mock.base import BookingResult, MockServiceBase, MockSoldOutError
+from app.services.receipt_service import record_receipt
+
+logger = logging.getLogger(__name__)
+
+
+class ExecutionError(RuntimeError):
+    """执行失败或状态不满足（卡片已处理/状态不对/官方渠道售罄）。"""
+
+
+class Executor:
+    def __init__(
+        self, session_factory: sessionmaker, services: dict[OrderCategory, MockServiceBase]
+    ) -> None:
+        self._session_factory = session_factory
+        self._services = services
+
+    def confirm_card(self, card_id: int) -> tuple[DecisionCard, DelegationOrder, dict]:
+        """一键确认：官方渠道下单；部分成交自动回蹲剩余。
+
+        失败路径（类别不支持/官方售罄）也必须提交"回蹲守 + 失败回执"，
+        然后在事务外抛 ExecutionError——审计留痕不能被回滚。
+        """
+        failure: ExecutionError | None = None
+        booking_dict: dict = {}
+        with self._session_factory.begin() as session:
+            card, order = self._load_card_and_order(session, card_id)
+            if card.status is not CardStatus.PENDING:
+                raise ExecutionError(f"决策卡已处理过: {card.status.value}")
+            if order.status is not OrderStatus.TRIGGERED:
+                raise ExecutionError(f"委托单当前状态不允许执行: {order.status.value}")
+
+            event_row = session.get(MonitorEvent, card.event_id)
+            payload = event_row.payload or {}
+
+            card.status = CardStatus.CONFIRMED
+            transition(order, OrderStatus.EXECUTING)
+            record_receipt(
+                session, order.id, ReceiptAction.CONFIRMED, {"card_id": card.id}
+            )
+
+            service = self._services.get(order.category)
+            if service is None:
+                transition(order, OrderStatus.WATCHING)
+                card.status = CardStatus.EXPIRED
+                record_receipt(
+                    session,
+                    order.id,
+                    ReceiptAction.EXECUTION_FAILED,
+                    {"card_id": card.id, "reason": f"该类别暂不支持自动执行: {order.category.value}"},
+                )
+                failure = ExecutionError(f"该类别暂不支持自动执行: {order.category.value}")
+            else:
+                try:
+                    booking = self._book(service, order.category, payload, card.quantity)
+                except MockSoldOutError as exc:
+                    transition(order, OrderStatus.WATCHING)
+                    card.status = CardStatus.EXPIRED
+                    record_receipt(
+                        session,
+                        order.id,
+                        ReceiptAction.EXECUTION_FAILED,
+                        {"card_id": card.id, "reason": str(exc)},
+                    )
+                    failure = ExecutionError(f"官方渠道执行失败，已回蹲守: {exc}")
+                else:
+                    record_receipt(
+                        session,
+                        order.id,
+                        ReceiptAction.EXECUTED,
+                        {
+                            "card_id": card.id,
+                            "order_no": booking.order_no,
+                            "unit_price": booking.unit_price,
+                            "quantity": booking.quantity,
+                            "total_price": booking.total_price,
+                        },
+                    )
+                    remaining = order.quantity - card.quantity
+                    if remaining > 0:
+                        record_receipt(
+                            session,
+                            order.id,
+                            ReceiptAction.UPDATED,
+                            {
+                                "quantity_before": order.quantity,
+                                "quantity_after": remaining,
+                                "reason": "部分接受，继续蹲守剩余",
+                            },
+                        )
+                        order.quantity = remaining
+                        transition(order, OrderStatus.WATCHING)
+                    else:
+                        transition(order, OrderStatus.EXECUTED)
+                    booking_dict = _booking_out(booking)
+        if failure is not None:
+            raise failure
+        return card, order, booking_dict
+
+    def reject_card(self, card_id: int) -> tuple[DecisionCard, DelegationOrder]:
+        """用户拒绝：卡片作废，委托单回蹲守继续等。"""
+        with self._session_factory.begin() as session:
+            card, order = self._load_card_and_order(session, card_id)
+            if card.status is not CardStatus.PENDING:
+                raise ExecutionError(f"决策卡已处理过: {card.status.value}")
+            if order.status is not OrderStatus.TRIGGERED:
+                raise ExecutionError(f"委托单当前状态不允许执行: {order.status.value}")
+
+            card.status = CardStatus.REJECTED
+            transition(order, OrderStatus.WATCHING)
+            record_receipt(
+                session,
+                order.id,
+                ReceiptAction.REJECTED,
+                {"card_id": card.id, "reason": "用户拒绝，继续蹲守"},
+            )
+        return card, order
+
+    @staticmethod
+    def _load_card_and_order(
+        session, card_id: int
+    ) -> tuple[DecisionCard, DelegationOrder]:
+        card = session.get(DecisionCard, card_id)
+        if card is None:
+            raise LookupError(f"决策卡不存在: #{card_id}")
+        order = session.get(DelegationOrder, card.order_id)
+        if order is None:
+            raise LookupError(f"委托单不存在: #{card.order_id}")
+        return card, order
+
+    @staticmethod
+    def _book(
+        service: MockServiceBase,
+        category: OrderCategory,
+        payload: dict,
+        quantity: int,
+    ) -> BookingResult:
+        if category is OrderCategory.TICKET:
+            return service.book(payload["target"], payload["date"], quantity)
+        if category is OrderCategory.RESTAURANT:
+            return service.book_table(
+                payload["restaurant"], payload["date"], payload["time_slot"], quantity
+            )
+        return service.book_flight(payload["flight_no"], payload["date"], quantity)
+
+
+def _booking_out(booking: BookingResult) -> dict:
+    return {
+        "order_no": booking.order_no,
+        "unit_price": booking.unit_price,
+        "quantity": booking.quantity,
+        "total_price": booking.total_price,
+    }

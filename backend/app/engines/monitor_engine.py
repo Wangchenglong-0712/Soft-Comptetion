@@ -111,6 +111,8 @@ class MonitorEngine:
                         ReceiptAction.BLOCKED,
                         {"event_id": event.get("event_id"), "violations": result.violations},
                     )
+                    # 看板红色标记"已拦截"（手机不被打扰）
+                    self._notifier.notify_blocked(order, event, result.violations)
 
         # 提交成功后再通知（W4 时 Notifier 变成 WebSocket 推送）
         for order, card in to_notify:
