@@ -44,6 +44,17 @@ class DelegationOrder(Base):
     status: Mapped[OrderStatus] = mapped_column(
         str_enum(OrderStatus), default=OrderStatus.DRAFT, index=True
     )
+    # 真实巡检防重（持久化，重启不丢）：上次已通知价 + 哪一程（往返单 out/back）
+    last_notified_price: Mapped[int | None] = mapped_column(
+        Integer, comment="真实巡检上次已通知价；只有更低价才再提醒"
+    )
+    last_notified_leg: Mapped[str | None] = mapped_column(
+        String(8), comment="上次通知的是哪一程（往返单 out/back，单程为空）"
+    )
+    # 付款闭环：真实链接单确认后进入「待付款」，暂存支付链接与金额
+    payment_url: Mapped[str | None] = mapped_column(String(512), comment="官方支付链接（待付款时）")
+    payment_total: Mapped[int | None] = mapped_column(Integer, comment="待付款总金额（元）")
+    payment_quantity: Mapped[int | None] = mapped_column(Integer, comment="本次锁定的数量")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now_utc)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=now_utc, onupdate=now_utc)
 

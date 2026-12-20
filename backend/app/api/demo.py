@@ -10,7 +10,14 @@ from sqlalchemy import select
 from app.api.deps import get_runtime
 from app.engines.order_parser import ParsedOrderSpec
 from app.enums import OrderCategory
-from app.models import DecisionCard, DelegationOrder, MonitorEvent, Receipt
+from app.models import (
+    DecisionCard,
+    DelegationOrder,
+    FlightPollLog,
+    FlightPriceSnapshot,
+    MonitorEvent,
+    Receipt,
+)
 from app.runtime import Runtime
 from app.services.clock import now_utc, shanghai_now
 
@@ -73,14 +80,19 @@ def poll_real_flights(rt: Runtime = Depends(get_runtime)) -> dict:
 
 @router.post("/reset")
 async def reset_demo(rt: Runtime = Depends(get_runtime)) -> dict:
-    """清空演示数据 + Mock 库存 + 真实盯票防重状态，彩排可反复进行。"""
+    """清空演示数据 + Mock 库存（含价格快照/巡检日志），彩排可反复进行。"""
     rt.mock_ticket.reset()
     rt.mock_restaurant.reset()
     rt.mock_flight.reset()
-    if rt.real_flight_poller is not None:
-        rt.real_flight_poller.reset_notified()
     with rt.session_factory.begin() as session:
-        for model in (DecisionCard, Receipt, MonitorEvent, DelegationOrder):
+        for model in (
+            DecisionCard,
+            Receipt,
+            MonitorEvent,
+            DelegationOrder,
+            FlightPriceSnapshot,
+            FlightPollLog,
+        ):
             session.query(model).delete()
     return {"status": "reset"}
 

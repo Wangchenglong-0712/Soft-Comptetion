@@ -178,3 +178,97 @@ def test_llm_invalid_output_falls_back_to_rules():
     spec = parser.parse("帮我蹲周六的梵高光影艺术展退票，预算200，两张，出现先问我，周五前有效")
 
     assert spec.parse_mode == "rules"
+
+
+# ---------- 纵深解析：灵活日期 / 出行偏好 / 往返 / 一句话改单 ----------
+
+
+def test_rules_parses_next_week_window():
+    """“下周” → 下周一~下周日（NOW=2026-12-20 周日）。"""
+    parser = OrderParser(now_fn=lambda: NOW)
+    spec = parser.parse("帮我盯下周福州到成都的机票，哪天便宜哪天走，直飞，经济舱，预算800，一张")
+
+    assert spec.category.value == "flight"
+    assert spec.conditions["route"] == "福州-成都"
+    assert spec.conditions["date_start"] == "2026-12-21"
+    assert spec.conditions["date_end"] == "2026-12-27"
+    assert "date" not in spec.conditions
+    assert spec.conditions["direct_only"] == "true"
+    assert spec.conditions["cabin"] == "economy"
+    assert spec.budget_max == 800
+    assert spec.quantity == 1
+
+
+def test_rules_parses_explicit_date_range():
+    parser = OrderParser(now_fn=lambda: NOW)
+    spec = parser.parse("帮我盯12月22日到24日福州到成都的机票，预算800，一张")
+
+    assert spec.conditions["date_start"] == "2026-12-22"
+    assert spec.conditions["date_end"] == "2026-12-24"
+
+
+def test_rules_parses_preferences():
+    parser = OrderParser(now_fn=lambda: NOW)
+    spec = parser.parse(
+        "帮我盯2月14日MU5108和MU5209福州到成都的晚班机票，国航直飞，经济舱，预算800，两张"
+    )
+
+    assert spec.conditions["flight_no"] == "MU5108,MU5209"
+    assert spec.conditions["time_pref"] == "晚"
+    assert spec.conditions["direct_only"] == "true"
+    assert spec.conditions["airline"] == "国航"
+    assert spec.conditions["cabin"] == "economy"
+
+
+def test_rules_parses_roundtrip():
+    parser = OrderParser(now_fn=lambda: NOW)
+    spec = parser.parse("帮我盯福州到成都的往返机票，预算1000，去程2月14日，回程2月21日，各一张")
+
+    assert spec.category.value == "flight"
+    assert spec.target == "福州-成都 往返"
+    assert spec.conditions["round_trip"] == "1"
+    assert spec.conditions["route"] == "福州-成都"
+    assert spec.conditions["date"] == "2027-02-14"
+    assert spec.conditions["back_route"] == "成都-福州"
+    assert spec.conditions["back_date"] == "2027-02-21"
+    assert spec.quantity == 1
+    assert spec.budget_max == 1000
+
+
+def test_rules_parses_roundtrip_alt_phrasing():
+    parser = OrderParser(now_fn=lambda: NOW)
+    spec = parser.parse("福州到成都往返机票，2月14日去，2月21日回，预算1000，一张")
+    assert spec.conditions.get("round_trip") == "1"
+    assert spec.conditions.get("back_date") == "2027-02-21"
+
+
+# ---------- 一句话改委托（规则解析） ----------
+
+
+def test_update_rules_budget():
+    parser = OrderParser(now_fn=lambda: NOW)
+    out = parser.parse_update("预算改成700", {"target": "福州-成都"})
+    assert out.patch == {"budget_max": 700}
+    assert out.parse_mode == "rules"
+
+
+def test_update_rules_quantity_and_date():
+    parser = OrderParser(now_fn=lambda: NOW)
+    out = parser.parse_update("改到后天出发，改成三张", {"target": "福州-成都"})
+    assert out.patch["date"] == "2026-12-22"
+    assert out.patch["quantity"] == 3
+
+
+def test_update_rules_preferences():
+    parser = OrderParser(now_fn=lambda: NOW)
+    out = parser.parse_update("只要直飞，晚班也行，国航", {"target": "福州-成都"})
+    assert out.patch["direct_only"] == "true"
+    assert out.patch["time_pref"] == "晚"
+    assert out.patch["airline"] == "国航"
+
+
+def test_update_rules_unknown_text_gives_hint():
+    parser = OrderParser(now_fn=lambda: NOW)
+    out = parser.parse_update("嗯……就那样吧", {"target": "福州-成都"})
+    assert out.patch == {}
+    assert "换个说法" in out.reply

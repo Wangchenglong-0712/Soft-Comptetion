@@ -84,3 +84,86 @@ def test_missing_order_returns_404(client):
 
 def test_unknown_inject_scenario_returns_404(client):
     assert client.post("/api/demo/inject/nonexistent").status_code == 404
+
+
+def test_flight_polls_endpoint_empty(client):
+    resp = client.get("/api/flight/polls")
+    assert resp.status_code == 200
+    assert resp.json() == {"polls": []}
+
+
+def _make_real_link_card(runtime, order_id: int) -> int:
+    """给蹲守单造一张真实来源的待确认卡（带预订链接），返回卡片 id。"""
+    from datetime import timedelta
+
+    from app.enums import OrderStatus
+    from app.models import DecisionCard, DelegationOrder, MonitorEvent
+    from app.services.clock import now_utc
+
+    with runtime.session_factory.begin() as session:
+        session.get(DelegationOrder, order_id).status = OrderStatus.TRIGGERED
+        event = MonitorEvent(
+            event_id=f"evt-real-api-{order_id}",
+            source="flight",
+            channel="official",
+            type="price_drop",
+            payload={
+                "flight_no": "MU5108",
+                "route": "福州-成都",
+                "date": "2027-02-14",
+                "price": 250,
+                "seats": 5,
+                "depart_time": "20:10",
+                "booking_url": "https://router.feizhu.com/real-link",
+                "source_type": "real",
+                "checked_at": "21:05",
+            },
+        )
+        session.add(event)
+        session.flush()
+        card = DecisionCard(
+            order_id=order_id,
+            event_id=event.id,
+            title="福州-成都：降价出现！",
+            price=250,
+            quantity=2,
+            deadline_at=now_utc() + timedelta(minutes=15),
+        )
+        session.add(card)
+        session.flush()
+        return card.id
+
+
+def _create_watching_flight(client) -> dict:
+    spec = _spec_payload(client, "帮我蹲2月14日MU5108福州到成都的晚班机票，预算800，两张，2月10日前有效")
+    order = client.post("/api/orders", json=spec).json()["order"]
+    return client.post(f"/api/orders/{order['id']}/activate").json()["order"]
+
+
+def test_real_link_payment_flow_via_api(client, runtime):
+    order = _create_watching_flight(client)
+    card_id = _make_real_link_card(runtime, order["id"])
+
+    confirm = client.post(f"/api/cards/{card_id}/confirm").json()
+    assert confirm["booking"]["mode"] == "booking_link"
+    assert confirm["order"]["status"] == "awaiting_payment"
+    assert confirm["order"]["payment"]["url"] == "https://router.feizhu.com/real-link"
+    assert confirm["order"]["payment"]["total"] == 500
+
+    done = client.post(f"/api/orders/{order['id']}/payment/confirm").json()
+    assert done["done"] is True
+    assert done["order"]["status"] == "executed"
+    assert done["order"]["payment"] is None
+
+    # 已成交后重复操作 → 409
+    assert client.post(f"/api/orders/{order['id']}/payment/confirm").status_code == 409
+
+
+def test_real_link_abandon_payment_returns_watching(client, runtime):
+    order = _create_watching_flight(client)
+    card_id = _make_real_link_card(runtime, order["id"])
+    client.post(f"/api/cards/{card_id}/confirm")
+
+    back = client.post(f"/api/orders/{order['id']}/payment/abandon").json()
+    assert back["order"]["status"] == "watching"
+    assert back["order"]["payment"] is None

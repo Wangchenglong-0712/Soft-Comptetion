@@ -19,12 +19,16 @@ class RecorderNotifier:
     def __init__(self) -> None:
         self.card_updates: list[tuple[int, str]] = []
         self.deadline_warnings: list[tuple[int, float]] = []
+        self.departure_warnings: list[tuple[int, str]] = []
 
     def push_card_update(self, card, order) -> None:
         self.card_updates.append((card.id, order.status.value))
 
     def push_deadline_warning(self, order, hours_left) -> None:
         self.deadline_warnings.append((order.id, hours_left))
+
+    def push_departure_warning(self, order, days_left) -> None:
+        self.departure_warnings.append((order.id, days_left))
 
 
 @pytest.fixture()
@@ -143,3 +147,39 @@ def test_no_warning_for_far_deadline(session_factory, sweeper, recorder):
     stats = sweeper.sweep_once()
     assert stats["deadline_warnings"] == 0
     assert recorder.deadline_warnings == []
+
+
+def _flight_order_for_trip(session_factory, trip_date_iso: str) -> int:
+    from app.enums import OrderCategory
+
+    with session_factory.begin() as session:
+        order = make_order(category=OrderCategory.FLIGHT, target="福州-成都")
+        order.status = OrderStatus.WATCHING
+        order.conditions = {"route": "福州-成都", "date": trip_date_iso}
+        order.valid_until = now_utc() + timedelta(days=5)
+        session.add(order)
+        session.flush()
+        return order.id
+
+
+def test_departure_warning_when_flight_is_tomorrow(session_factory, sweeper, recorder):
+    """起飞前提醒：出行日期就在明天、还没蹲到 → 提醒一次“要不要放宽条件”。"""
+    from app.services.clock import utc_to_local
+
+    tomorrow = (utc_to_local(now_utc()).date() + timedelta(days=1)).isoformat()
+    order_id = _flight_order_for_trip(session_factory, tomorrow)
+
+    stats = sweeper.sweep_once()
+
+    assert stats["departure_warnings"] == 1
+    assert recorder.departure_warnings == [(order_id, "明天")]
+    # 只提醒一次
+    assert sweeper.sweep_once()["departure_warnings"] == 0
+
+
+def test_no_departure_warning_for_far_flight(session_factory, sweeper, recorder):
+    future = (now_utc() + timedelta(days=10)).date().isoformat()
+    _flight_order_for_trip(session_factory, future)
+
+    assert sweeper.sweep_once()["departure_warnings"] == 0
+    assert recorder.departure_warnings == []

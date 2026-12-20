@@ -1,10 +1,13 @@
-"""真实机票盯票：飞猪 FlyAI CLI 数据源 + 轮询降价事件。
+"""真实机票盯票：飞猪 FlyAI CLI 数据源 + 巡检事件（垂类纵深版）。
 
-数据源为阿里官方开源的 @fly-ai/flyai-cli（飞猪真实库存，体验模式免 Key），
-subprocess 调用、单行 JSON 输出。任何失败一律静默降级，绝不影响主链路。
+能力：
+- 按委托单的航线/日期（单日或日期窗口）/往返两程 查询实时票价；
+- 按委托单偏好过滤：只直飞、舱等、航司、起飞时段、指定航班号；
+- 价格记忆：每次巡检存快照（同航线同日最低直飞价），决策卡可写“比上次通知便宜/近 7 天最低”；
+- 巡检日志：每查一条航线留痕（几班直达、最低价、命中几单）；
+- 防重持久化在委托单上（last_notified_price/leg），重启后同价不再重复推。
 
-触发语义：直达航班价格 ≤ 蹲守预算，且（首次见到 或 低于上次通知价）→ 发事件；
-同价不重复打扰。事件走与 Mock 完全相同的总线与监视引擎链路。
+任何失败一律静默降级，绝不影响主链路。
 """
 
 from __future__ import annotations
@@ -15,16 +18,26 @@ import logging
 import subprocess
 import time
 import uuid
-from datetime import datetime
+from datetime import date as date_cls
+from datetime import datetime, timedelta
 
 from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
 from app.enums import EventChannel, EventSource, EventType, OrderCategory, OrderStatus
-from app.models import DelegationOrder, MonitorEvent
-from app.services.clock import now_utc
+from app.models import (
+    DelegationOrder,
+    FlightPollLog,
+    FlightPriceSnapshot,
+    MonitorEvent,
+)
+from app.services.clock import now_utc, shanghai_now, utc_to_local
 
 logger = logging.getLogger(__name__)
+
+_TIME_WINDOWS = {"早": (5, 12), "午": (12, 16), "晚": (16, 24)}
+_CABIN_CN = {"economy": "经济舱", "business": "商务舱", "first": "头等舱"}
+_MAX_WINDOW_DAYS = 14
 
 
 def _to_int(value) -> int | None:
@@ -109,6 +122,7 @@ class FlyAISource:
             "date": dep_dt[:10] or fallback_date,
             "price": price,
             "seats": _to_int(seg.get("quantity")) or 0,
+            "cabin_class": str(seg.get("seatClassName") or ""),
             "duration_min": _to_int(journeys[0].get("totalDuration")) or 0,
             "dep_airport": str(seg.get("depStationName") or ""),
             "arr_airport": str(seg.get("arrStationName") or ""),
@@ -128,69 +142,72 @@ class RealFlightPoller:
         self._session_factory = session_factory
         self._bus = bus
         self._source = source
-        # 委托单 → 上次通知的最优价；只有更便宜才再通知（同价/换更贵航班不打扰）。
-        # 按委托单维度而非全局：新委托单不会被旧单的防重记录饿死。
-        self._notified: dict[int, int] = {}
 
-    # ---- 巡检 ----
+    # ---- 巡检主流程 ----
 
     def poll_once(self) -> dict[str, int]:
         stats = {"queries": 0, "events": 0, "failed": 0, "directs": 0}
-        orders = self._watching_orders()
-        # 同一 (航线, 日期) 只查一次，各委托单按自己的预算分别决策
-        grouped: dict[tuple[str, str], list[dict]] = {}
-        for order in orders:
-            grouped.setdefault((order["route"], order["date"]), []).append(order)
+        legs = self._watching_legs()
+        if not legs:
+            return stats
 
-        for (route, date), group in grouped.items():
+        # 同一 (航线, 日期) 只查一次
+        keys = sorted({(leg["route"], d) for leg in legs for d in leg["dates"]})
+        results: dict[tuple[str, str], list[dict] | None] = {}
+        for (route, d) in keys:
             origin, dest = route.split("-", 1)
-            flights = self._source.search_flights(origin, dest, date)
+            flights = self._source.search_flights(origin, dest, d)
+            results[(route, d)] = flights
             stats["queries"] += 1
-            if not flights:
+            if flights is None:
                 stats["failed"] += 1
                 continue
-            directs = [
-                f
-                for f in flights
-                if f["journey_type"] == "直达" and f["flight_no"] and f["seats"] > 0
-            ]
-            directs.sort(key=lambda f: f["price"])  # 最便宜优先
-            stats["directs"] += len(directs)
+            stats["directs"] += len(
+                [f for f in flights if f["journey_type"] == "直达" and f["flight_no"] and f["seats"] > 0]
+            )
 
-            for order in group:
-                candidate = self._pick_candidate(directs, order)
-                if candidate is None:
-                    continue
-                competitors = [f for f in directs if f["flight_no"] != candidate["flight_no"]][:2]
-                self._emit_price_event(route, date, candidate, competitors)
-                stats["events"] += 1
-                # 只在事件真的让该单进入 TRIGGERED（生成了决策卡）时记防重，
-                # 避免被别的单抢先触发而白白吃掉本单的通知机会
-                if self._status_of(order["id"]) is OrderStatus.TRIGGERED:
-                    self._notified[order["id"]] = candidate["price"]
+        now = now_utc()
+        hist_lows = self._history_lows(keys, now)
+        self._save_snapshots(results, now)
+
+        hits_by_query: dict[tuple[str, str], int] = {}
+        for leg in legs:
+            # 同一委托单的多程（往返回程）：前序程已触发时，后续程本轮跳过
+            if self._status_of(leg["order_id"]) is not OrderStatus.WATCHING:
+                continue
+            eligible: list[dict] = []
+            for d in leg["dates"]:
+                for flight in results.get((leg["route"], d)) or []:
+                    if self._eligible(flight, leg):
+                        eligible.append(flight)
+            if not eligible:
+                continue
+            eligible.sort(key=lambda f: f["price"])
+            candidate = self._pick_candidate(eligible, leg)
+            if candidate is None:
+                continue
+            d = candidate["date"]
+            trend: dict = {"hist_low": hist_lows.get((leg["route"], d))}
+            if leg["last_leg"] == leg["leg"] and leg["last_price"] is not None:
+                trend["prev_price"] = leg["last_price"]
+            competitors = [f for f in eligible if f["flight_no"] != candidate["flight_no"]][:2]
+            self._emit_price_event(
+                leg["route"], d, candidate, competitors, leg=leg["leg"], trend=trend
+            )
+            stats["events"] += 1
+            hits_by_query[(leg["route"], d)] = hits_by_query.get((leg["route"], d), 0) + 1
+            # 只在事件真的让该单进入 TRIGGERED（生成了决策卡）时记防重，
+            # 避免被别的单抢先触发而白白吃掉本单的通知机会
+            if self._status_of(leg["order_id"]) is OrderStatus.TRIGGERED:
+                self._mark_notified(leg["order_id"], candidate["price"], leg["leg"])
+
+        self._save_poll_logs(results, hits_by_query, now)
         return stats
 
-    def _pick_candidate(self, directs: list[dict], order: dict) -> dict | None:
-        """为单个委托单挑预算内最便宜且“比上次通知价更低”的直达航班。"""
-        budget = order["budget"]
-        in_budget = [
-            f for f in directs if budget is None or f["price"] <= budget
-        ]
-        if not in_budget:
-            return None
-        best = in_budget[0]  # directs 已按价格升序
-        last = self._notified.get(order["id"])
-        if last is not None and best["price"] >= last:
-            return None  # 没有更便宜的（同价或换更贵航班都不打扰）
-        return best
+    # ---- 委托单 → 蹲守“程”（单程 / 往返两程 / 日期窗口） ----
 
-    def reset_notified(self) -> None:
-        """清空防重状态（演示重置用：重置后手动巡检立即生效）。"""
-        self._notified.clear()
-
-    def _watching_orders(self) -> list[dict]:
-        """蹲守中的机票委托单（target 已由路由级条件决定，不锁航班号）。"""
-        result: list[dict] = []
+    def _watching_legs(self) -> list[dict]:
+        legs: list[dict] = []
         with self._session_factory() as session:
             orders = session.scalars(
                 select(DelegationOrder).where(
@@ -199,14 +216,196 @@ class RealFlightPoller:
                 )
             ).all()
             for order in orders:
-                route = (order.conditions or {}).get("route")
-                date = (order.conditions or {}).get("date")
-                if not route or "-" not in route or not date:
+                cond = order.conditions or {}
+                route = cond.get("route")
+                if not route or "-" not in route:
                     continue
-                result.append(
-                    {"id": order.id, "route": route, "date": date, "budget": order.budget_max}
-                )
+                base = {
+                    "order_id": order.id,
+                    "budget": order.budget_max,
+                    "direct_only": cond.get("direct_only") == "true",
+                    "cabin": cond.get("cabin"),
+                    "airline": cond.get("airline"),
+                    "time_pref": cond.get("time_pref"),
+                    "flight_nos": {
+                        x.strip().upper()
+                        for x in str(cond.get("flight_no") or "").split(",")
+                        if x.strip()
+                    },
+                    "last_price": order.last_notified_price,
+                    "last_leg": order.last_notified_leg,
+                }
+                if (
+                    cond.get("round_trip") == "1"
+                    and cond.get("back_route")
+                    and cond.get("back_date")
+                ):
+                    if cond.get("date"):
+                        legs.append(
+                            {**base, "leg": "out", "route": route, "dates": [str(cond["date"])]}
+                        )
+                    legs.append(
+                        {
+                            **base,
+                            "leg": "back",
+                            "route": str(cond["back_route"]),
+                            "dates": [str(cond["back_date"])],
+                        }
+                    )
+                    continue
+                dates = self._window_dates(cond)
+                if dates:
+                    legs.append({**base, "leg": None, "route": route, "dates": dates})
+        return legs
+
+    @staticmethod
+    def _window_dates(cond: dict) -> list[str]:
+        """委托单要盯的日期列表：单日，或日期窗口（最长 14 天）。"""
+        if cond.get("date"):
+            return [str(cond["date"])]
+        start, end = cond.get("date_start"), cond.get("date_end")
+        if not start or not end:
+            return []
+        try:
+            d1 = date_cls.fromisoformat(str(start))
+            d2 = date_cls.fromisoformat(str(end))
+        except ValueError:
+            return []
+        if d2 < d1:
+            return []
+        days = min((d2 - d1).days + 1, _MAX_WINDOW_DAYS)
+        return [(d1 + timedelta(days=i)).isoformat() for i in range(days)]
+
+    # ---- 偏好过滤与候选挑选 ----
+
+    @staticmethod
+    def _eligible(flight: dict, leg: dict) -> bool:
+        if not flight.get("flight_no") or flight.get("seats", 0) <= 0:
+            return False
+        if leg["direct_only"] and flight.get("journey_type") != "直达":
+            return False
+        if leg["flight_nos"] and flight["flight_no"].upper() not in leg["flight_nos"]:
+            return False
+        cabin_cn = _CABIN_CN.get(str(leg["cabin"] or ""))
+        if cabin_cn and cabin_cn not in str(flight.get("cabin_class") or ""):
+            return False
+        airline = str(leg["airline"] or "")
+        if airline:
+            fa = str(flight.get("airline") or "")
+            if airline not in fa and fa not in airline:
+                return False
+        pref = leg["time_pref"]
+        if pref:
+            lo, hi = _TIME_WINDOWS.get(pref, (0, 24))
+            try:
+                hour = int(str(flight.get("depart_time") or "")[:2])
+            except ValueError:
+                return False
+            if not (lo <= hour < hi):
+                return False
+        return True
+
+    @staticmethod
+    def _pick_candidate(eligible: list[dict], leg: dict) -> dict | None:
+        """挑预算内最便宜、且比上次通知价更低的航班（同价/更贵不打扰）。"""
+        budget = leg["budget"]
+        in_budget = [f for f in eligible if budget is None or f["price"] <= budget]
+        if not in_budget:
+            return None
+        best = in_budget[0]  # directed: 已按价格升序
+        last = leg["last_price"] if leg["last_leg"] == leg["leg"] else None
+        if last is not None and best["price"] >= last:
+            return None
+        return best
+
+    # ---- 价格记忆：快照 / 趋势 / 巡检日志 ----
+
+    def _history_lows(
+        self, keys: list[tuple[str, str]], now: datetime
+    ) -> dict[tuple[str, str], int | None]:
+        cutoff = now - timedelta(days=7)
+        result: dict[tuple[str, str], int | None] = {}
+        with self._session_factory() as session:
+            for route, d in keys:
+                values = session.scalars(
+                    select(FlightPriceSnapshot.min_price).where(
+                        FlightPriceSnapshot.route == route,
+                        FlightPriceSnapshot.date == d,
+                        FlightPriceSnapshot.checked_at >= cutoff,
+                    )
+                ).all()
+                result[(route, d)] = min(values) if values else None
         return result
+
+    def _save_snapshots(
+        self, results: dict[tuple[str, str], list[dict] | None], now: datetime
+    ) -> None:
+        rows: list[FlightPriceSnapshot] = []
+        for (route, d), flights in results.items():
+            if not flights:
+                continue
+            pool = [f for f in flights if f["flight_no"] and f["seats"] > 0]
+            if not pool:
+                continue
+            directs = [f for f in pool if f["journey_type"] == "直达"]
+            base = directs or pool
+            lowest = min(base, key=lambda f: f["price"])
+            rows.append(
+                FlightPriceSnapshot(
+                    route=route,
+                    date=d,
+                    min_price=lowest["price"],
+                    flight_no=lowest["flight_no"],
+                    checked_at=now,
+                )
+            )
+        if rows:
+            with self._session_factory.begin() as session:
+                session.add_all(rows)
+
+    def _save_poll_logs(
+        self,
+        results: dict[tuple[str, str], list[dict] | None],
+        hits_by_query: dict[tuple[str, str], int],
+        now: datetime,
+    ) -> None:
+        rows: list[FlightPollLog] = []
+        for (route, d), flights in results.items():
+            failed = flights is None
+            directs = 0
+            min_price: int | None = None
+            if flights:
+                dl = [
+                    f for f in flights
+                    if f["journey_type"] == "直达" and f["flight_no"] and f["seats"] > 0
+                ]
+                directs = len(dl)
+                pool = dl or [f for f in flights if f["flight_no"] and f["seats"] > 0]
+                if pool:
+                    min_price = min(f["price"] for f in pool)
+            rows.append(
+                FlightPollLog(
+                    route=route,
+                    query_date=d,
+                    directs=directs,
+                    min_price=min_price,
+                    hits=hits_by_query.get((route, d), 0),
+                    failed=failed,
+                    created_at=now,
+                )
+            )
+        if rows:
+            with self._session_factory.begin() as session:
+                session.add_all(rows)
+
+    # ---- 防重状态（持久化在委托单上，重启不丢） ----
+
+    def _mark_notified(self, order_id: int, price: int, leg: str | None) -> None:
+        with self._session_factory.begin() as session:
+            order = session.get(DelegationOrder, order_id)
+            if order is not None:
+                order.last_notified_price = price
+                order.last_notified_leg = leg
 
     def _status_of(self, order_id: int) -> OrderStatus | None:
         with self._session_factory() as session:
@@ -216,31 +415,47 @@ class RealFlightPoller:
     # ---- 事件发布（与 Mock 同一信封，走同一条链路） ----
 
     def _emit_price_event(
-        self, route: str, date: str, flight: dict, competitors: list[dict]
+        self,
+        route: str,
+        d: str,
+        flight: dict,
+        competitors: list[dict],
+        *,
+        leg: str | None = None,
+        trend: dict | None = None,
     ) -> dict:
         payload = {
             "flight_no": flight["flight_no"],
-            "date": date,
+            "date": d,
             "route": route,
             "price": flight["price"],
             "seats": flight["seats"],
             "depart_time": flight["depart_time"],
             "duration_min": flight["duration_min"],
             "airline": flight["airline"],
+            "journey_type": flight.get("journey_type") or "",
+            "cabin_class": flight.get("cabin_class") or "",
             "dep_airport": flight["dep_airport"],
             "arr_airport": flight["arr_airport"],
             "booking_url": flight["booking_url"],
             "source_type": "real",
+            "checked_at": shanghai_now().strftime("%H:%M"),
             "competitors": [
                 {
                     "flight_no": c["flight_no"],
                     "depart_time": c["depart_time"],
                     "price": c["price"],
                     "seats": c["seats"],
+                    "airline": c.get("airline") or "",
+                    "journey_type": c.get("journey_type") or "",
                 }
                 for c in competitors
             ],
         }
+        if leg:
+            payload["leg"] = leg
+        if trend:
+            payload["trend"] = {k: v for k, v in trend.items() if v is not None}
         event = {
             "event_id": f"evt-{uuid.uuid4().hex[:12]}",
             "source": EventSource.FLIGHT.value,

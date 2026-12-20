@@ -22,6 +22,7 @@ class OrderStatus(str, Enum):
     WATCHING   蹲守中：监视引擎持续匹配事件
     TRIGGERED  已触发：决策卡已推送，等待用户确认
     EXECUTING  执行中：用户已确认，正在官方渠道下单
+    AWAITING_PAYMENT 待付款：真实链接已锁定意向价，等用户到官方页面付款（不代付）
     EXECUTED   已成交（终态）
     EXPIRED    有效期到，自动放弃（终态）
     CANCELLED  用户主动终止（终态）
@@ -31,6 +32,7 @@ class OrderStatus(str, Enum):
     WATCHING = "watching"
     TRIGGERED = "triggered"
     EXECUTING = "executing"
+    AWAITING_PAYMENT = "awaiting_payment"
     EXECUTED = "executed"
     EXPIRED = "expired"
     CANCELLED = "cancelled"
@@ -83,8 +85,11 @@ class ReceiptAction(str, Enum):
     MATCHED = "matched"     # 监视引擎命中事件
     NOTIFIED = "notified"   # 决策卡推送成功
     CONFIRMED = "confirmed"  # 用户一键确认
+    PRICE_LOCKED = "price_locked"  # 真实链接单：已锁定意向价，等用户去官方页面付款
+    PAYMENT_CONFIRMED = "payment_confirmed"  # 用户标记已付款
+    PAYMENT_ABANDONED = "payment_abandoned"  # 用户没付款，回蹲守继续盯
     EXECUTED = "executed"   # 官方渠道执行完成（含订单号）
-    UPDATED = "updated"     # 条件变化，自动更新委托单
+    UPDATED = "updated"     # 委托单被更新（条件变化自动改量 / 用户一句话改单）
     REJECTED = "rejected"    # 用户拒绝决策卡
     EXPIRED = "expired"     # 有效期到，自动放弃
     BLOCKED = "blocked"     # 规则引擎拦截（黄牛/超预算等），不打扰用户

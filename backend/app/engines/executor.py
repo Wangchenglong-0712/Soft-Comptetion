@@ -68,14 +68,19 @@ class Executor:
             )
 
             service = self._services.get(order.category)
-            # 真实源（飞猪 FlyAI）：官方链接下单模式——AI 锁定意向价，
-            # 支付由用户在官方渠道自助完成，绝不代付
+            # 真实源（飞猪 FlyAI）：官方链接下单模式——AI 只锁定意向价，
+            # 用户去官方页面付款，确认后订单进入「待付款」（AI 绝不代付）
             booking_url = str(payload.get("booking_url") or "")
             if booking_url:
+                total = card.price * card.quantity
+                order.payment_url = booking_url
+                order.payment_total = total
+                order.payment_quantity = card.quantity
+                transition(order, OrderStatus.AWAITING_PAYMENT)
                 record_receipt(
                     session,
                     order.id,
-                    ReceiptAction.EXECUTED,
+                    ReceiptAction.PRICE_LOCKED,
                     {
                         "card_id": card.id,
                         "mode": "booking_link",
@@ -83,34 +88,17 @@ class Executor:
                         "flight_no": payload.get("flight_no"),
                         "price": card.price,
                         "quantity": card.quantity,
-                        "total_price": card.price * card.quantity,
-                        "note": "AI 已锁定意向价，请在官方链接自助完成支付",
+                        "total_price": total,
+                        "note": "AI 已锁定意向价，请到飞猪官方页面付款（AI 不代付）",
                     },
                 )
-                remaining = order.quantity - card.quantity
-                if remaining > 0:
-                    record_receipt(
-                        session,
-                        order.id,
-                        ReceiptAction.UPDATED,
-                        {
-                            "quantity_before": order.quantity,
-                            "quantity_after": remaining,
-                            "reason": "部分接受，继续蹲守剩余",
-                        },
-                    )
-                    order.quantity = remaining
-                    transition(order, OrderStatus.WATCHING)
-                else:
-                    order.quantity = remaining
-                    transition(order, OrderStatus.EXECUTED)
                 booking_dict = {
                     "mode": "booking_link",
                     "url": booking_url,
-                    "order_no": f"LINK-{card.id}",
+                    "order_no": f"LOCK-{card.id}",
                     "unit_price": card.price,
                     "quantity": card.quantity,
-                    "total_price": card.price * card.quantity,
+                    "total_price": total,
                 }
             elif service is None:
                 transition(order, OrderStatus.WATCHING)
@@ -188,6 +176,74 @@ class Executor:
                 {"card_id": card.id, "reason": "用户拒绝，继续蹲守"},
             )
         return card, order
+
+    # ---------- 付款闭环（真实链接单：待付款 → 已付款 / 没付继续盯） ----------
+
+    def confirm_payment(self, order_id: int) -> tuple[DelegationOrder, bool]:
+        """用户点“我已付款”：待付款 → 已订好（或部分锁价 → 继续蹲剩余）。"""
+        with self._session_factory.begin() as session:
+            order = self._require_order(session, order_id)
+            if order.status is not OrderStatus.AWAITING_PAYMENT:
+                raise ExecutionError(f"委托单当前不是待付款状态: {order.status.value}")
+            locked_qty = int(order.payment_quantity or 0)
+            total = order.payment_total
+            order.payment_url = None
+            order.payment_total = None
+            order.payment_quantity = None
+            record_receipt(
+                session,
+                order.id,
+                ReceiptAction.PAYMENT_CONFIRMED,
+                {"quantity": locked_qty, "total_price": total},
+            )
+            remaining = order.quantity - locked_qty
+            if remaining > 0:
+                record_receipt(
+                    session,
+                    order.id,
+                    ReceiptAction.UPDATED,
+                    {
+                        "quantity_before": order.quantity,
+                        "quantity_after": remaining,
+                        "reason": "已付款这一单，继续蹲守剩余",
+                    },
+                )
+                order.quantity = remaining
+                # 继续蹲剩余：清掉“上次通知价”，同价出现也会再提醒
+                order.last_notified_price = None
+                order.last_notified_leg = None
+                transition(order, OrderStatus.WATCHING)
+                done = False
+            else:
+                order.quantity = 0
+                transition(order, OrderStatus.EXECUTED)
+                done = True
+        return order, done
+
+    def abandon_payment(self, order_id: int) -> DelegationOrder:
+        """用户点“没付，继续盯”：待付款 → 回蹲守（同价不打扰，等更低价）。"""
+        with self._session_factory.begin() as session:
+            order = self._require_order(session, order_id)
+            if order.status is not OrderStatus.AWAITING_PAYMENT:
+                raise ExecutionError(f"委托单当前不是待付款状态: {order.status.value}")
+            order.payment_url = None
+            order.payment_total = None
+            order.payment_quantity = None
+            record_receipt(
+                session,
+                order.id,
+                ReceiptAction.PAYMENT_ABANDONED,
+                {"reason": "没付款，回蹲守继续盯"},
+            )
+            transition(order, OrderStatus.WATCHING)
+        return order
+
+    @staticmethod
+    def _require_order(session, order_id: int) -> DelegationOrder:
+        order = session.get(DelegationOrder, order_id)
+        if order is None:
+            raise LookupError(f"委托单不存在: #{order_id}")
+        return order
 
     @staticmethod
     def _load_card_and_order(

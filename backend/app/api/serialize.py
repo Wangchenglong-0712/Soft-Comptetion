@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from app.enums import OrderStatus
 from app.models import DecisionCard, DelegationOrder, Receipt
 from app.services.clock import now_utc, utc_to_local
 
@@ -11,6 +12,13 @@ def _fmt(dt) -> str | None:
 
 
 def order_out(order: DelegationOrder) -> dict:
+    payment = None
+    if order.status is OrderStatus.AWAITING_PAYMENT and order.payment_url:
+        payment = {
+            "url": order.payment_url,
+            "total": order.payment_total,
+            "quantity": order.payment_quantity,
+        }
     return {
         "id": order.id,
         "user_id": order.user_id,
@@ -21,6 +29,7 @@ def order_out(order: DelegationOrder) -> dict:
         "budget_max": order.budget_max,
         "alternatives": order.alternatives or [],
         "status": order.status.value,
+        "payment": payment,
         "valid_until_utc": order.valid_until.isoformat(),
         "valid_until_local": _fmt(utc_to_local(order.valid_until)),
         "created_at_local": _fmt(utc_to_local(order.created_at)),
@@ -37,7 +46,9 @@ def card_out(card: DecisionCard, order_target: str | None = None) -> dict:
         "price": card.price,
         "quantity": card.quantity,
         "alternatives": card.alternatives or [],
+        "comparisons": card.comparisons or [],
         "reasons": card.reasons or [],
+        "source_note": card.source_note,
         "weather": card.weather,
         "status": card.status.value,
         "remaining_seconds": remaining,

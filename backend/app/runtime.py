@@ -79,8 +79,15 @@ def build_runtime(
     card_generator = CardGenerator(
     weather_client=weather_client,
     )  # price_board 由 runtime 在 mock 服务创建后通过 bind_price_board 注入
+    quiet_hours = None
+    if settings.quiet_hours_start is not None and settings.quiet_hours_end is not None:
+        quiet_hours = (int(settings.quiet_hours_start), int(settings.quiet_hours_end))
     monitor_engine = MonitorEngine(
-        session_factory, bus, notifier=ws_notifier, card_generator=card_generator
+        session_factory,
+        bus,
+        notifier=ws_notifier,
+        card_generator=card_generator,
+        quiet_hours=quiet_hours,
     )
 
     mock_ticket = MockTicketService(session_factory, bus)

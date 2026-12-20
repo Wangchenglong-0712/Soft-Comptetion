@@ -27,7 +27,13 @@ class DecisionCard(Base):
     quantity: Mapped[int] = mapped_column(Integer, comment="本次可成交数量")
     deadline_at: Mapped[datetime] = mapped_column(DateTime, comment="确认截止（UTC naive）")
     alternatives: Mapped[list] = mapped_column(JSON, default=list, comment="替代方案对比")
+    comparisons: Mapped[list] = mapped_column(
+        JSON, default=list, comment="结构化竞品对比：[{flight_no,depart_time,price,seats,diff,...}]"
+    )
     reasons: Mapped[list] = mapped_column(JSON, default=list, comment="为什么推送给你：命中条件明细")
+    source_note: Mapped[str | None] = mapped_column(
+        String(128), comment="数据来源说明，如『飞猪实时价 · 21:10 查询』"
+    )
     weather: Mapped[str | None] = mapped_column(
         String(128), comment="目的地天气预报摘要（高德真实 API，可缺失）"
     )

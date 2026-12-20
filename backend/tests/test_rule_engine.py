@@ -25,7 +25,7 @@ def test_official_in_budget_full_match_passes():
     assert result.match_level is MatchLevel.FULL
     assert any("官方渠道" in r for r in result.reasons)
     assert any("预算" in r for r in result.reasons)
-    assert any("数量充足" in r for r in result.reasons)
+    assert any("余票充足" in r for r in result.reasons)
     assert result.violations == []
 
 
@@ -62,7 +62,7 @@ def test_zero_quantity_rejected():
     event = make_event(payload={"target": "展", "price": 180, "quantity": 0})
     result = engine.evaluate(make_order(), event)
     assert not result.passed
-    assert any("无可售数量" in v for v in result.violations)
+    assert any("无可售" in v or "没有可售" in v for v in result.violations)
 
 
 def test_flight_time_pref_mismatch_rejected():
@@ -107,7 +107,7 @@ def test_flight_time_pref_match_passes():
     )
     result = engine.evaluate(order, event)
     assert result.passed
-    assert any("时段符合" in r for r in result.reasons)
+    assert any("正是你要的晚班" in r for r in result.reasons)
 
 
 def test_no_time_pref_skips_window_check():
@@ -147,3 +147,28 @@ def test_restaurant_vacancy_full_match():
     assert any("4 位" in r for r in result.reasons)
     # 无价格/无预算 → 不做预算判断
     assert not any("预算" in r for r in result.reasons)
+
+
+def test_trend_reasons_written_in_plain_language():
+    """价格记忆理由：比上次通知便宜 / 打破近 7 天最低。"""
+    from app.enums import OrderCategory
+
+    order = make_order(category=OrderCategory.FLIGHT, quantity=1, budget_max=900)
+    order.conditions = {"route": "福州-成都", "date": "2027-02-14"}
+    event = make_event(
+        source="flight",
+        type="price_drop",
+        payload={
+            "flight_no": "CA4230",
+            "route": "福州-成都",
+            "date": "2027-02-14",
+            "depart_time": "22:00",
+            "price": 250,
+            "seats": 9,
+            "trend": {"prev_price": 300, "hist_low": 280},
+        },
+    )
+    result = engine.evaluate(order, event)
+    assert result.passed
+    assert any("比上次通知便宜 ¥50" in r for r in result.reasons)
+    assert any("打破了近 7 天最低" in r for r in result.reasons)

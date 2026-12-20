@@ -8,17 +8,22 @@ from sqlalchemy import select
 
 from app.api.deps import get_runtime
 from app.api.serialize import order_out, receipt_out
+from app.engines.executor import ExecutionError
 from app.engines.order_parser import ParsedOrderSpec
 from app.enums import OrderStatus, ReceiptAction
 from app.models import DelegationOrder, Receipt
 from app.runtime import Runtime
 from app.services.calendar import build_order_ics
-from app.services.order_service import DuplicateActiveOrderError
+from app.services.order_service import DuplicateActiveOrderError, OrderEditError
 
 router = APIRouter(prefix="/orders", tags=["orders"])
 
 
 class ParseRequest(BaseModel):
+    text: str
+
+
+class UpdateRequest(BaseModel):
     text: str
 
 
@@ -78,6 +83,63 @@ async def cancel_order(order_id: int, rt: Runtime = Depends(get_runtime)) -> dic
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:  # 状态机非法迁移（如已成交）
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"order": order_out(order)}
+
+
+@router.post("/{order_id}/update")
+async def update_order(
+    order_id: int, body: UpdateRequest, rt: Runtime = Depends(get_runtime)
+) -> dict:
+    """一句话改委托：“预算改成 700 / 改到后天出发 / 只要直飞”（原地更新，不取消重建）。"""
+    with rt.session_factory() as session:
+        order = session.get(DelegationOrder, order_id)
+        if order is None:
+            raise HTTPException(status_code=404, detail=f"委托单不存在: #{order_id}")
+        ctx = {
+            "target": order.target,
+            "category": order.category.value,
+            "conditions": order.conditions or {},
+            "quantity": order.quantity,
+            "budget_max": order.budget_max,
+        }
+    parsed = rt.parser.parse_update(body.text, ctx)
+    if not parsed.patch:
+        raise HTTPException(status_code=422, detail=parsed.reply or "没听出要改什么，换个说法试试")
+    try:
+        order, changes = rt.order_service.update_order(
+            order_id, parsed.patch, text=body.text, parse_mode=parsed.parse_mode
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except OrderEditError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    rt.ws_notifier.push_order_update(order)
+    return {"order": order_out(order), "changes": changes, "reply": parsed.reply}
+
+
+@router.post("/{order_id}/payment/confirm")
+def payment_confirm(order_id: int, rt: Runtime = Depends(get_runtime)) -> dict:
+    """用户点「我已付款」：待付款 → 已订好（部分锁价则继续蹲剩余）。"""
+    try:
+        order, done = rt.executor.confirm_payment(order_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ExecutionError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    rt.ws_notifier.push_order_update(order)
+    return {"order": order_out(order), "done": done}
+
+
+@router.post("/{order_id}/payment/abandon")
+def payment_abandon(order_id: int, rt: Runtime = Depends(get_runtime)) -> dict:
+    """用户点「没付，继续盯」：待付款 → 回蹲守继续盯。"""
+    try:
+        order = rt.executor.abandon_payment(order_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ExecutionError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    rt.ws_notifier.push_order_update(order)
     return {"order": order_out(order)}
 
 

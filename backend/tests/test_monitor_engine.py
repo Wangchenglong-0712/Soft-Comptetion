@@ -194,7 +194,7 @@ def test_flight_one_left_partial_card(session_factory, orders, flight, engine):
 
         card = session.scalars(select(DecisionCard)).one()
         assert "仅剩 1 张" in card.title
-        assert any("数量不足" in r for r in card.reasons)
+        assert any("余票不多" in r for r in card.reasons)
         assert card.alternatives[0].startswith("部分接受")
 
 
@@ -312,3 +312,40 @@ def test_flight_route_mismatch_ignored(session_factory, bus, orders, engine):
         row = session.get(DelegationOrder, order.id)
         assert row.status is OrderStatus.WATCHING
         assert session.scalars(select(DecisionCard)).all() == []
+
+
+def test_quiet_hours_suppress_card_but_keep_watching(session_factory, bus, orders, ticket):
+    """免打扰时段（23:00–07:00）：不推卡、不改状态，继续蹲守。"""
+    from datetime import datetime as dt
+
+    from app.engines.monitor_engine import MonitorEngine
+
+    MonitorEngine(
+        session_factory, bus, quiet_hours=(23, 7), local_now_fn=lambda: dt(2026, 12, 20, 23, 30)
+    )
+    order = orders.create_from_spec(_ticket_spec())
+    orders.activate(order.id)
+
+    ticket.emit_refund("周六·梵高光影艺术展", "2026-12-26", price=180, quantity=2)
+
+    with session_factory() as session:
+        assert session.get(DelegationOrder, order.id).status is OrderStatus.WATCHING
+        assert session.scalars(select(DecisionCard)).all() == []
+
+
+def test_quiet_hours_end_exclusive_allows_daytime(session_factory, bus, orders, ticket):
+    """07:00 已出免打扰时段：正常推卡。"""
+    from datetime import datetime as dt
+
+    from app.engines.monitor_engine import MonitorEngine
+
+    MonitorEngine(
+        session_factory, bus, quiet_hours=(23, 7), local_now_fn=lambda: dt(2026, 12, 21, 7, 0)
+    )
+    order = orders.create_from_spec(_ticket_spec())
+    orders.activate(order.id)
+
+    ticket.emit_refund("周六·梵高光影艺术展", "2026-12-26", price=180, quantity=2)
+
+    with session_factory() as session:
+        assert session.get(DelegationOrder, order.id).status is OrderStatus.TRIGGERED

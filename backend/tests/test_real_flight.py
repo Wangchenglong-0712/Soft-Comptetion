@@ -1,4 +1,4 @@
-"""真实盯票测试：FlyAI 数据解析、轮询触发语义、链接下单模式。"""
+"""真实盯票测试：数据解析、轮询触发语义、偏好/窗口/往返、趋势与快照、付款闭环。"""
 
 import json
 import subprocess
@@ -7,13 +7,21 @@ from datetime import timedelta
 import pytest
 from sqlalchemy import select
 
-from app.engines.executor import Executor
-from app.enums import OrderCategory, OrderStatus, ReceiptAction
-from app.models import DelegationOrder, DecisionCard, MonitorEvent, Receipt
+from app.engines.executor import ExecutionError, Executor
+from app.engines.monitor_engine import MonitorEngine
+from app.enums import CardStatus, OrderCategory, OrderStatus, ReceiptAction
+from app.models import (
+    DelegationOrder,
+    DecisionCard,
+    FlightPollLog,
+    FlightPriceSnapshot,
+    MonitorEvent,
+    Receipt,
+)
 from app.services.clock import now_utc
 from app.services.real_flight import FlyAISource, RealFlightPoller
 
-from factories import make_event, make_order
+from factories import make_order
 
 # 实测 FlyAI 输出样例（截取的关键结构）
 FLYAI_SAMPLE = {
@@ -74,49 +82,70 @@ FLYAI_SAMPLE = {
 
 
 class FakeFlyAISource:
-    """数据源桩：可编程返回航班列表。"""
+    """数据源桩：可编程返回航班列表；查询日期自动填进每个航班。"""
 
-    def __init__(self, flights_by_query: dict[tuple[str, str, str], list[dict]]) -> None:
+    def __init__(self, flights_by_query: dict[tuple[str, str, str], list[dict] | None]) -> None:
         self._data = flights_by_query
         self.calls: list[tuple[str, str, str]] = []
 
     def search_flights(self, origin: str, dest: str, date: str) -> list[dict] | None:
         self.calls.append((origin, dest, date))
-        return self._data.get((origin, dest, date))
+        flights = self._data.get((origin, dest, date))
+        if flights is None:
+            return None
+        return [{**f, "date": f.get("date") or date} for f in flights]
 
 
-def _flight(flight_no: str, price: int, seats: int = 9, depart: str = "18:50") -> dict:
+def _flight(
+    flight_no: str,
+    price: int,
+    *,
+    seats: int = 9,
+    depart: str = "18:50",
+    journey: str = "直达",
+    cabin: str = "经济舱",
+    airline: str = "深航",
+) -> dict:
     return {
         "flight_no": flight_no,
-        "airline": "深航",
-        "journey_type": "直达",
+        "airline": airline,
+        "journey_type": journey,
         "depart_time": depart,
-        "date": "2027-02-14",
+        "date": "",
         "price": price,
         "seats": seats,
+        "cabin_class": cabin,
         "duration_min": 185,
-        "dep_airport": "泉州晋江国际机场",
-        "arr_airport": "天府机场",
+        "dep_airport": "福州长乐",
+        "arr_airport": "成都天府",
         "booking_url": f"https://router.feizhu.com/{flight_no}",
     }
 
 
-def _watching_flight_order(session_factory, *, budget: int | None = 1000) -> DelegationOrder:
+def _watching_order_id(
+    session_factory,
+    *,
+    budget: int | None = 1000,
+    quantity: int = 2,
+    conditions: dict | None = None,
+    target: str = "福州-成都",
+) -> int:
+    cond = conditions or {"route": "福州-成都", "date": "2027-02-14"}
     with session_factory.begin() as session:
         order = make_order(
             category=OrderCategory.FLIGHT,
-            target="福州-成都",
-            quantity=2,
+            target=target,
+            quantity=quantity,
             budget_max=budget,
         )
         order.status = OrderStatus.WATCHING
-        order.conditions = {"route": "福州-成都", "date": "2027-02-14"}
+        order.conditions = cond
         session.add(order)
         session.flush()
         return order.id
 
 
-# ---------- FlyAI 输出解析 ----------
+# ---------- FlyAI 输出解析与重试 ----------
 
 
 def test_flyai_parse_extracts_structured_flights():
@@ -129,6 +158,7 @@ def test_flyai_parse_extracts_structured_flights():
     assert direct["seats"] == 9
     assert direct["depart_time"] == "18:50"
     assert direct["journey_type"] == "直达"
+    assert direct["cabin_class"] == "经济舱"
     assert direct["booking_url"].startswith("https://router.feizhu.com")
 
     transfer = flights[1]
@@ -171,22 +201,15 @@ def test_flyai_search_returns_none_after_all_retries_fail(monkeypatch):
     assert FlyAISource("flyai").search_flights("福州", "成都", "2027-02-14") is None
 
 
-# ---------- 轮询触发语义 ----------
+# ---------- 轮询触发语义（含防重、趋势、日志） ----------
 
 
 def test_poll_emits_event_for_in_budget_flight(session_factory, bus):
-    """首次巡检：预算内直达航班 → 立即触发事件（payload 带预订链接与竞品）。"""
-    from app.engines.monitor_engine import MonitorEngine
-
-    monitor = MonitorEngine(session_factory, bus)  # 真实链路：事件 → 引擎 → 状态变更
-    order_id = _watching_flight_order(session_factory)
+    """首次巡检：预算内航班 → 立即触发事件（payload 带预订链接与竞品）。"""
+    MonitorEngine(session_factory, bus)
+    order_id = _watching_order_id(session_factory)
     source = FakeFlyAISource(
-        {
-            ("福州", "成都", "2027-02-14"): [
-                _flight("ZH9494", 960),
-                _flight("CA2766", 1050),
-            ]
-        }
+        {("福州", "成都", "2027-02-14"): [_flight("ZH9494", 960), _flight("CA2766", 1050)]}
     )
     received: list[dict] = []
     bus.subscribe(received.append)
@@ -198,17 +221,17 @@ def test_poll_emits_event_for_in_budget_flight(session_factory, bus):
     assert stats["events"] == 1
     assert source.calls == [("福州", "成都", "2027-02-14")]
 
-    event = received[0]
-    payload = event["payload"]
+    payload = received[0]["payload"]
     assert payload["flight_no"] == "ZH9494"
     assert payload["price"] == 960
     assert payload["route"] == "福州-成都"
     assert payload["source_type"] == "real"
+    assert payload["checked_at"]  # HH:MM
     assert payload["booking_url"].startswith("https://")
     assert [c["flight_no"] for c in payload["competitors"]] == ["CA2766"]
 
     with session_factory() as session:
-        assert session.scalars(select(MonitorEvent)).one().event_id == event["event_id"]
+        assert session.scalars(select(MonitorEvent)).one().event_id == received[0]["event_id"]
         assert session.get(DelegationOrder, order_id).status is OrderStatus.TRIGGERED
 
 
@@ -219,7 +242,7 @@ def test_poll_counts_failures_when_source_unavailable(session_factory, bus):
         def search_flights(self, origin, dest, date):
             return None
 
-    order_id = _watching_flight_order(session_factory)
+    order_id = _watching_order_id(session_factory)
     poller = RealFlightPoller(session_factory, bus, FailingSource())
 
     stats = poller.poll_once()
@@ -227,73 +250,42 @@ def test_poll_counts_failures_when_source_unavailable(session_factory, bus):
     assert stats == {"queries": 1, "events": 0, "failed": 1, "directs": 0}
     with session_factory() as session:
         assert session.get(DelegationOrder, order_id).status is OrderStatus.WATCHING
+        log = session.scalars(select(FlightPollLog)).one()
+        assert log.failed is True
 
 
 def test_poll_skips_over_budget_flights(session_factory, bus):
     """价格超预算：不值得打扰（规则层面之前就过滤）。"""
-    _watching_flight_order(session_factory, budget=800)
-    source = FakeFlyAISource(
-        {("福州", "成都", "2027-02-14"): [_flight("ZH9494", 1280)]}
-    )
+    _watching_order_id(session_factory, budget=800)
+    source = FakeFlyAISource({("福州", "成都", "2027-02-14"): [_flight("ZH9494", 1280)]})
     received: list[dict] = []
     bus.subscribe(received.append)
     poller = RealFlightPoller(session_factory, bus, source)
 
-    stats = poller.poll_once()
-    assert stats["events"] == 0
+    assert poller.poll_once()["events"] == 0
     assert received == []
 
 
 def test_per_order_budget_decided_independently(session_factory, bus):
     """多张蹲守单同航线：各按自己的预算决策，互不牵连（¥960 只触发预算 ¥1000 的单）。"""
-    from app.engines.monitor_engine import MonitorEngine
-
     MonitorEngine(session_factory, bus)
-    small_id = _watching_flight_order(session_factory, budget=700)
-    big_id = _watching_flight_order(session_factory, budget=1000)
-    source = FakeFlyAISource(
-        {("福州", "成都", "2027-02-14"): [_flight("ZH9494", 960)]}
-    )
-    received: list[dict] = []
-    bus.subscribe(received.append)
+    small_id = _watching_order_id(session_factory, budget=700)
+    big_id = _watching_order_id(session_factory, budget=1000)
+    source = FakeFlyAISource({("福州", "成都", "2027-02-14"): [_flight("ZH9494", 960)]})
     poller = RealFlightPoller(session_factory, bus, source)
 
     stats = poller.poll_once()
 
     assert stats["events"] == 1
-    assert len(received) == 1
     with session_factory() as session:
         assert session.get(DelegationOrder, big_id).status is OrderStatus.TRIGGERED
         assert session.get(DelegationOrder, small_id).status is OrderStatus.WATCHING
 
 
-@pytest.fixture()
-def ticket(session_factory, bus):
-    from app.mock import MockTicketService
-
-    return MockTicketService(session_factory, bus)
-
-
-@pytest.fixture()
-def restaurant(session_factory, bus):
-    from app.mock import MockRestaurantService
-
-    return MockRestaurantService(session_factory, bus)
-
-
-@pytest.fixture()
-def flight(session_factory, bus):
-    from app.mock import MockFlightService
-
-    return MockFlightService(session_factory, bus)
-
-
 def test_same_price_not_repeated_for_same_order(session_factory, bus):
-    """同单同价不重复打扰：卡片释放回蹲后同价不再发卡，真降价才再通知。"""
-    from app.engines.monitor_engine import MonitorEngine
-
+    """同单同价不重复打扰：卡片释放回蹲后同价不再发卡，真降价才再通知（防重持久化在订单上）。"""
     MonitorEngine(session_factory, bus)
-    order_id = _watching_flight_order(session_factory)
+    order_id = _watching_order_id(session_factory)
     flights = [_flight("ZH9494", 960)]
     source = FakeFlyAISource({("福州", "成都", "2027-02-14"): flights})
     received: list[dict] = []
@@ -302,28 +294,30 @@ def test_same_price_not_repeated_for_same_order(session_factory, bus):
 
     poller.poll_once()
     assert len(received) == 1
+    with session_factory() as session:
+        order = session.get(DelegationOrder, order_id)
+        assert order.last_notified_price == 960
 
-    # 模拟卡片被拒绝/超时释放 → 订单回蹲守
+    # 模拟卡片被拒绝/超时释放 → 订单回蹲守（新建 poller 模拟“重启”，防重仍生效）
     with session_factory.begin() as session:
         session.get(DelegationOrder, order_id).status = OrderStatus.WATCHING
+    poller2 = RealFlightPoller(session_factory, bus, source)
 
-    poller.poll_once()  # 同价：不打扰
+    poller2.poll_once()  # 同价：不打扰
     assert len(received) == 1
     with session_factory() as session:
         assert session.get(DelegationOrder, order_id).status is OrderStatus.WATCHING
 
     flights[0]["price"] = 720  # 真降价：重新通知
-    poller.poll_once()
+    poller2.poll_once()
     assert len(received) == 2
     assert received[1]["payload"]["price"] == 720
 
 
 def test_rejected_card_not_replaced_by_pricier_flight(session_factory, bus):
     """拒绝/超时后出现更贵的其它航班：不算新机会，不打扰。"""
-    from app.engines.monitor_engine import MonitorEngine
-
     MonitorEngine(session_factory, bus)
-    order_id = _watching_flight_order(session_factory, budget=1200)
+    order_id = _watching_order_id(session_factory, budget=1200)
     flights = [_flight("ZH9494", 960), _flight("CA2766", 1050)]
     source = FakeFlyAISource({("福州", "成都", "2027-02-14"): flights})
     received: list[dict] = []
@@ -347,22 +341,16 @@ def test_rejected_card_not_replaced_by_pricier_flight(session_factory, bus):
 
 def test_new_order_not_starved_by_other_orders_notification(session_factory, bus):
     """防重按委托单维度：旧单通知过同价，新单仍能收到属于自己的一张卡。"""
-    from app.enums import CardStatus
-    from app.engines.monitor_engine import MonitorEngine
-
     MonitorEngine(session_factory, bus)
-    first_id = _watching_flight_order(session_factory)
-    source = FakeFlyAISource(
-        {("福州", "成都", "2027-02-14"): [_flight("ZH9494", 960)]}
-    )
+    first_id = _watching_order_id(session_factory)
+    source = FakeFlyAISource({("福州", "成都", "2027-02-14"): [_flight("ZH9494", 960)]})
     poller = RealFlightPoller(session_factory, bus, source)
 
     assert poller.poll_once()["events"] == 1
-    # 旧单退出蹲守（用户取消 / 已成交）
     with session_factory.begin() as session:
         session.get(DelegationOrder, first_id).status = OrderStatus.CANCELLED
 
-    second_id = _watching_flight_order(session_factory)
+    second_id = _watching_order_id(session_factory)
     stats = poller.poll_once()
 
     assert stats["events"] == 1
@@ -373,7 +361,254 @@ def test_new_order_not_starved_by_other_orders_notification(session_factory, bus
         assert card.status is CardStatus.PENDING
 
 
-# ---------- 官方链接下单模式 ----------
+def test_price_trend_reasons_on_price_drop(session_factory, bus):
+    """价格记忆：第二次降价通知带“比上次通知便宜 / 打破近 7 天最低”的大白话理由。"""
+    MonitorEngine(session_factory, bus)
+    order_id = _watching_order_id(session_factory)
+    flights = [_flight("ZH9494", 960)]
+    source = FakeFlyAISource({("福州", "成都", "2027-02-14"): flights})
+    poller = RealFlightPoller(session_factory, bus, source)
+
+    poller.poll_once()
+    with session_factory.begin() as session:
+        session.get(DelegationOrder, order_id).status = OrderStatus.WATCHING
+
+    flights[0]["price"] = 720
+    poller.poll_once()
+
+    with session_factory() as session:
+        cards = session.scalars(select(DecisionCard).order_by(DecisionCard.id)).all()
+        assert len(cards) == 2
+        joined = " ".join(cards[1].reasons)
+        assert "比上次通知便宜 ¥240" in joined
+        assert "打破了近 7 天最低" in joined
+
+
+def test_snapshots_and_poll_logs_recorded(session_factory, bus):
+    """行情记忆与工作留痕：快照记直飞最低价；巡检日志记直达数/最低价/命中数。"""
+    MonitorEngine(session_factory, bus)
+    _watching_order_id(session_factory, budget=2000)
+    source = FakeFlyAISource(
+        {
+            ("福州", "成都", "2027-02-14"): [
+                _flight("ZH9494", 960),
+                _flight("CA2766", 1050),
+            ]
+        }
+    )
+    poller = RealFlightPoller(session_factory, bus, source)
+
+    stats = poller.poll_once()
+    assert stats["events"] == 1
+
+    with session_factory() as session:
+        snap = session.scalars(select(FlightPriceSnapshot)).one()
+        assert snap.route == "福州-成都"
+        assert snap.date == "2027-02-14"
+        assert snap.min_price == 960
+        assert snap.flight_no == "ZH9494"
+
+        log = session.scalars(select(FlightPollLog)).one()
+        assert log.route == "福州-成都"
+        assert log.query_date == "2027-02-14"
+        assert log.directs == 2
+        assert log.min_price == 960
+        assert log.hits == 1
+        assert log.failed is False
+
+
+# ---------- 出行偏好 / 日期窗口 / 往返 ----------
+
+
+def test_date_window_queries_each_day_and_picks_cheapest(session_factory, bus):
+    """灵活日期：窗口内每天各查一次，取窗口内最便宜那天；卡片标题带日期。"""
+    MonitorEngine(session_factory, bus)
+    _watching_order_id(
+        session_factory,
+        budget=900,
+        conditions={
+            "route": "福州-成都",
+            "date_start": "2027-02-14",
+            "date_end": "2027-02-16",
+        },
+    )
+    source = FakeFlyAISource(
+        {
+            ("福州", "成都", "2027-02-14"): [_flight("MU1001", 880)],
+            ("福州", "成都", "2027-02-15"): [_flight("MU1002", 620)],
+            ("福州", "成都", "2027-02-16"): [_flight("MU1003", 700)],
+        }
+    )
+    poller = RealFlightPoller(session_factory, bus, source)
+
+    stats = poller.poll_once()
+
+    assert stats["queries"] == 3
+    assert set(source.calls) == {
+        ("福州", "成都", "2027-02-14"),
+        ("福州", "成都", "2027-02-15"),
+        ("福州", "成都", "2027-02-16"),
+    }
+    assert stats["events"] == 1
+    with session_factory() as session:
+        card = session.scalars(select(DecisionCard)).one()
+        assert card.price == 620
+        assert "2月15日" in card.title
+        payload = session.scalars(select(MonitorEvent)).one().payload
+        assert payload["date"] == "2027-02-15"
+
+
+def test_preferences_filter_flights(session_factory, bus):
+    """出行偏好：只要直飞 + 经济舱 + 晚班 → 中转/商务舱/早班都被过滤。"""
+    MonitorEngine(session_factory, bus)
+    _watching_order_id(
+        session_factory,
+        budget=2000,
+        conditions={
+            "route": "福州-成都",
+            "date": "2027-02-14",
+            "direct_only": "true",
+            "cabin": "economy",
+            "time_pref": "晚",
+        },
+    )
+    source = FakeFlyAISource(
+        {
+            ("福州", "成都", "2027-02-14"): [
+                _flight("TR0001", 300, journey="中转", depart="20:00"),
+                _flight("BI0001", 400, cabin="商务舱", depart="21:00"),
+                _flight("AM0001", 450, depart="07:40"),
+                _flight("OK0001", 780, depart="20:30"),
+            ]
+        }
+    )
+    poller = RealFlightPoller(session_factory, bus, source)
+
+    stats = poller.poll_once()
+
+    assert stats["events"] == 1
+    with session_factory() as session:
+        payload = session.scalars(select(MonitorEvent)).one().payload
+        assert payload["flight_no"] == "OK0001"
+
+
+def test_flight_no_pref_filters_to_named_flights(session_factory, bus):
+    """指定航班号（可多个）：只盯指定航班。"""
+    MonitorEngine(session_factory, bus)
+    _watching_order_id(
+        session_factory,
+        budget=2000,
+        conditions={
+            "route": "福州-成都",
+            "date": "2027-02-14",
+            "flight_no": "MU5108,MU5209",
+        },
+    )
+    source = FakeFlyAISource(
+        {
+            ("福州", "成都", "2027-02-14"): [
+                _flight("OTHER1", 500),
+                _flight("MU5209", 700),
+            ]
+        }
+    )
+    poller = RealFlightPoller(session_factory, bus, source)
+
+    poller.poll_once()
+
+    with session_factory() as session:
+        payload = session.scalars(select(MonitorEvent)).one().payload
+        assert payload["flight_no"] == "MU5209"
+
+
+def test_airline_pref_filters(session_factory, bus):
+    MonitorEngine(session_factory, bus)
+    _watching_order_id(
+        session_factory,
+        budget=2000,
+        conditions={"route": "福州-成都", "date": "2027-02-14", "airline": "国航"},
+    )
+    source = FakeFlyAISource(
+        {
+            ("福州", "成都", "2027-02-14"): [
+                _flight("MU1111", 500, airline="东航"),
+                _flight("CA1111", 800, airline="国航"),
+            ]
+        }
+    )
+    poller = RealFlightPoller(session_factory, bus, source)
+
+    poller.poll_once()
+    with session_factory() as session:
+        payload = session.scalars(select(MonitorEvent)).one().payload
+        assert payload["flight_no"] == "CA1111"
+
+
+def test_roundtrip_watches_both_legs(session_factory, bus):
+    """往返联程：去程、回程各盯一程；卡片标题标明去程/回程与日期。"""
+    MonitorEngine(session_factory, bus)
+    order_id = _watching_order_id(
+        session_factory,
+        budget=1000,
+        quantity=1,
+        target="福州-成都 往返",
+        conditions={
+            "route": "福州-成都",
+            "date": "2027-02-14",
+            "round_trip": "1",
+            "back_route": "成都-福州",
+            "back_date": "2027-02-21",
+        },
+    )
+    source = FakeFlyAISource(
+        {
+            ("福州", "成都", "2027-02-14"): [_flight("OUT001", 800)],
+            ("成都", "福州", "2027-02-21"): [_flight("BACK01", 650)],
+        }
+    )
+    poller = RealFlightPoller(session_factory, bus, source)
+
+    stats = poller.poll_once()
+    assert stats["queries"] == 2
+    assert stats["events"] == 1  # 去程先触发；回程等这一程处理完再提醒
+    with session_factory() as session:
+        card = session.scalars(select(DecisionCard)).one()
+        assert "去程" in card.title and "2月14日" in card.title
+        assert session.get(DelegationOrder, order_id).status is OrderStatus.TRIGGERED
+
+    # 模拟去程卡片拒绝 → 回蹲守 → 下一轮提醒回程
+    with session_factory.begin() as session:
+        session.get(DelegationOrder, order_id).status = OrderStatus.WATCHING
+    poller.poll_once()
+    with session_factory() as session:
+        cards = session.scalars(select(DecisionCard).order_by(DecisionCard.id)).all()
+        assert len(cards) == 2
+        assert "回程" in cards[1].title and "2月21日" in cards[1].title
+        assert cards[1].price == 650
+
+
+# ---------- 官方链接付款闭环 ----------
+
+
+@pytest.fixture()
+def ticket(session_factory, bus):
+    from app.mock import MockTicketService
+
+    return MockTicketService(session_factory, bus)
+
+
+@pytest.fixture()
+def restaurant(session_factory, bus):
+    from app.mock import MockRestaurantService
+
+    return MockRestaurantService(session_factory, bus)
+
+
+@pytest.fixture()
+def flight(session_factory, bus):
+    from app.mock import MockFlightService
+
+    return MockFlightService(session_factory, bus)
 
 
 @pytest.fixture()
@@ -388,7 +623,7 @@ def executor(session_factory, ticket, restaurant, flight) -> Executor:
     )
 
 
-def _triggered_real_card(session_factory, order_id: int) -> int:
+def _triggered_real_card(session_factory, order_id: int, *, quantity: int = 2) -> int:
     """造一张由真实事件触发的待确认卡片（payload 带预订链接）。"""
     with session_factory.begin() as session:
         event = MonitorEvent(
@@ -412,21 +647,20 @@ def _triggered_real_card(session_factory, order_id: int) -> int:
             DecisionCard(
                 order_id=order_id,
                 event_id=event.id,
-                title="MU5108 福州-成都：降价出现！",
+                title="福州-成都：降价出现！",
                 price=960,
-                quantity=2,
+                quantity=quantity,
                 deadline_at=now_utc() + timedelta(minutes=15),
             )
         )
         session.get(DelegationOrder, order_id).status = OrderStatus.TRIGGERED
         session.flush()
-        card_id = session.scalars(select(DecisionCard)).one().id
-    return card_id
+        return session.scalars(select(DecisionCard)).one().id
 
 
-def test_confirm_real_card_returns_booking_link(session_factory, executor):
-    """真实卡确认：官方链接下单模式——AI 不代付，回执带支付链接。"""
-    order_id = _watching_flight_order(session_factory, budget=1000)
+def test_confirm_real_card_enters_awaiting_payment(session_factory, executor):
+    """真实卡确认：官方链接下单——AI 只锁价，订单进入「待付款」，不代付。"""
+    order_id = _watching_order_id(session_factory, budget=1000)
     card_id = _triggered_real_card(session_factory, order_id)
 
     card, order, booking = executor.confirm_card(card_id)
@@ -434,27 +668,77 @@ def test_confirm_real_card_returns_booking_link(session_factory, executor):
     assert booking["mode"] == "booking_link"
     assert booking["url"].startswith("https://router.feizhu.com")
     assert booking["total_price"] == 1920
-    assert order.status is OrderStatus.EXECUTED
+    assert card.status is CardStatus.CONFIRMED
+    assert order.status is OrderStatus.AWAITING_PAYMENT
+    assert order.payment_url == "https://router.feizhu.com/zh9494"
+    assert order.payment_total == 1920
+    assert order.payment_quantity == 2
 
     with session_factory() as session:
-        executed = session.scalars(
-            select(Receipt).where(Receipt.action == ReceiptAction.EXECUTED)
+        locked = session.scalars(
+            select(Receipt).where(Receipt.action == ReceiptAction.PRICE_LOCKED)
         ).one()
-        assert executed.detail["mode"] == "booking_link"
-        assert "自助完成支付" in executed.detail["note"]
+        assert locked.detail["mode"] == "booking_link"
+        assert "不代付" in locked.detail["note"]
 
 
-def test_confirm_real_card_partial_keeps_watching(session_factory, executor):
-    """真实卡部分接受：只锁定 1 张，回蹲继续等第二张。"""
-    order_id = _watching_flight_order(session_factory, budget=1000)
-    with session_factory.begin() as session:
-        session.get(DelegationOrder, order_id).quantity = 3
+def test_payment_confirmed_marks_executed(session_factory, executor):
+    """用户点“我已付款”：待付款 → 已订好（全量）。"""
+    order_id = _watching_order_id(session_factory, budget=1000)
     card_id = _triggered_real_card(session_factory, order_id)
-    with session_factory.begin() as session:
-        session.get(DecisionCard, card_id).quantity = 1  # 只锁 1 张
+    executor.confirm_card(card_id)
 
-    card, order, booking = executor.confirm_card(card_id)
+    order, done = executor.confirm_payment(order_id)
 
+    assert done is True
+    assert order.status is OrderStatus.EXECUTED
+    assert order.quantity == 0
+    assert order.payment_url is None
+    with session_factory() as session:
+        actions = [r.action for r in session.scalars(select(Receipt)).all()]
+        assert ReceiptAction.PAYMENT_CONFIRMED in actions
+
+
+def test_payment_confirmed_partial_keeps_watching(session_factory, executor):
+    """部分锁价：只锁定 1 张；付款确认后继续蹲守剩余 2 张。"""
+    order_id = _watching_order_id(session_factory, budget=1000, quantity=3)
+    card_id = _triggered_real_card(session_factory, order_id, quantity=1)
+    executor.confirm_card(card_id)
+    with session_factory() as session:
+        assert session.get(DelegationOrder, order_id).status is OrderStatus.AWAITING_PAYMENT
+
+    order, done = executor.confirm_payment(order_id)
+
+    assert done is False
     assert order.status is OrderStatus.WATCHING
     assert order.quantity == 2
-    assert booking["quantity"] == 1
+    assert order.last_notified_price is None  # 继续蹲剩余：同价出现也会再提醒
+    with session_factory() as session:
+        updated = session.scalars(
+            select(Receipt).where(Receipt.action == ReceiptAction.UPDATED)
+        ).one()
+        assert updated.detail["quantity_before"] == 3
+        assert updated.detail["quantity_after"] == 2
+
+
+def test_payment_abandon_returns_to_watching(session_factory, executor):
+    """用户点“没付，继续盯”：待付款 → 回蹲守继续盯。"""
+    order_id = _watching_order_id(session_factory, budget=1000)
+    card_id = _triggered_real_card(session_factory, order_id)
+    executor.confirm_card(card_id)
+
+    order = executor.abandon_payment(order_id)
+
+    assert order.status is OrderStatus.WATCHING
+    assert order.payment_url is None
+    with session_factory() as session:
+        actions = [r.action for r in session.scalars(select(Receipt)).all()]
+        assert ReceiptAction.PAYMENT_ABANDONED in actions
+
+
+def test_payment_actions_require_awaiting_state(session_factory, executor):
+    order_id = _watching_order_id(session_factory, budget=1000)
+    with pytest.raises(ExecutionError):
+        executor.confirm_payment(order_id)
+    with pytest.raises(ExecutionError):
+        executor.abandon_payment(order_id)

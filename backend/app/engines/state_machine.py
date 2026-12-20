@@ -8,12 +8,15 @@
     DRAFT     -> WATCHING, CANCELLED
     WATCHING  -> TRIGGERED, EXPIRED, CANCELLED
     TRIGGERED -> EXECUTING, WATCHING, EXPIRED, CANCELLED
-    EXECUTING -> EXECUTED, WATCHING, CANCELLED
+    EXECUTING -> AWAITING_PAYMENT, EXECUTED, WATCHING, CANCELLED
+    AWAITING_PAYMENT -> EXECUTED, WATCHING, CANCELLED
     EXECUTED / EXPIRED / CANCELLED 为终态，不再迁移。
 
 设计说明：
   - TRIGGERED -> WATCHING：用户拒绝或超时未确认，自动释放继续蹲守；
   - EXECUTING -> WATCHING：官方渠道下单失败，回到蹲守而不是报错误单；
+  - EXECUTING -> AWAITING_PAYMENT：真实链接单已锁价，等用户去官方页面付款（不代付）；
+  - AWAITING_PAYMENT -> EXECUTED：用户告知已付款；-> WATCHING：用户说没付继续盯；
   - 已成交（EXECUTED）不允许迁移到 CANCELLED——退改签属于官方渠道自身流程，
     不在本代理「终止委托」的语义内。
 """
@@ -37,6 +40,14 @@ _TRANSITIONS: dict[OrderStatus, frozenset[OrderStatus]] = {
         }
     ),
     OrderStatus.EXECUTING: frozenset(
+        {
+            OrderStatus.AWAITING_PAYMENT,
+            OrderStatus.EXECUTED,
+            OrderStatus.WATCHING,
+            OrderStatus.CANCELLED,
+        }
+    ),
+    OrderStatus.AWAITING_PAYMENT: frozenset(
         {OrderStatus.EXECUTED, OrderStatus.WATCHING, OrderStatus.CANCELLED}
     ),
     OrderStatus.EXECUTED: frozenset(),

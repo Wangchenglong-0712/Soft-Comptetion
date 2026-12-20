@@ -1,8 +1,9 @@
 """监视引擎：事件流 → 匹配蹲守中的委托单 → 触发决策卡 / 写拦截回执。
 
-链路：订阅事件总线 → 目标匹配（含日期过滤）→ 规则评估 →
+链路：订阅事件总线 → 目标匹配（日期窗口/指定航班/往返两程）→ 规则评估 →
   - 通过：WATCHING→TRIGGERED + 决策卡 + MATCHED 回执 + 通知
   - 不通过：BLOCKED 回执（含拦截原因），不打扰用户、不改状态
+  - 免打扰时段：继续蹲守，不生成卡、不通知（下轮巡检/事件再评估）
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from app.engines.rule_engine import RuleEngine
 from app.engines.state_machine import transition
 from app.enums import EventSource, OrderCategory, OrderStatus, ReceiptAction
 from app.models import DelegationOrder, DecisionCard, MonitorEvent
+from app.services.clock import shanghai_now
 from app.services.event_bus import EventBus
 from app.services.notifier import LoggingNotifier, Notifier
 from app.services.receipt_service import record_receipt
@@ -43,6 +45,10 @@ def _event_target(event: dict) -> str:
     return str(payload.get("target") or payload.get("restaurant") or "")
 
 
+def _split_flight_nos(raw: str | None) -> set[str]:
+    return {x.strip().upper() for x in str(raw or "").split(",") if x.strip()}
+
+
 class MonitorEngine:
     def __init__(
         self,
@@ -52,16 +58,31 @@ class MonitorEngine:
         rule_engine: RuleEngine | None = None,
         card_generator: CardGenerator | None = None,
         notifier: Notifier | None = None,
+        quiet_hours: tuple[int, int] | None = None,
+        local_now_fn=None,
     ) -> None:
         self._session_factory = session_factory
         self._rule_engine = rule_engine or RuleEngine()
         self._card_generator = card_generator or CardGenerator()
         self._notifier = notifier or LoggingNotifier()
+        self._quiet_hours = quiet_hours  # (start_hour, end_hour)，本地时间；支持跨夜
+        self._local_now_fn = local_now_fn or shanghai_now
         self._unsubscribe = bus.subscribe(self.handle_event)
 
     def close(self) -> None:
         """退订事件总线。"""
         self._unsubscribe()
+
+    def _in_quiet_hours(self) -> bool:
+        if not self._quiet_hours:
+            return False
+        start, end = self._quiet_hours
+        if start == end:
+            return False
+        hour = self._local_now_fn().hour
+        if start < end:
+            return start <= hour < end
+        return hour >= start or hour < end  # 跨夜，如 23 → 7
 
     def handle_event(self, event: dict) -> list[DecisionCard]:
         """事件入口（由总线调用）。返回本次生成的决策卡。"""
@@ -93,6 +114,9 @@ class MonitorEngine:
                 if result.passed:
                     # 已有待确认卡片时不重复触发（确认窗口结束回蹲后再评估）
                     if order.status is not OrderStatus.WATCHING:
+                        continue
+                    # 免打扰时段：继续蹲着，不生成卡、不通知（下轮再提醒）
+                    if self._in_quiet_hours():
                         continue
                     transition(order, OrderStatus.TRIGGERED)
                     event_row = session.scalars(
@@ -127,10 +151,17 @@ class MonitorEngine:
             self._notifier.notify(order, card)
         return cards
 
+    # ---------- 匹配 ----------
+
     def _matches(self, order: DelegationOrder, event: dict) -> bool:
         """目标与日期匹配。日期不符视为不相干事件：静默忽略，不写回执。"""
         payload = event.get("payload") or {}
-        order_date = (order.conditions or {}).get("date")
+        cond = order.conditions or {}
+        if order.category is OrderCategory.FLIGHT and event.get("source") == "flight":
+            return self._flight_matches(order, cond, payload)
+
+        # 其它类别（票务/餐厅）与黄牛事件：目标 + 日期
+        order_date = cond.get("date")
         event_date = payload.get("date")
         if order_date and event_date and order_date != event_date:
             return False
@@ -139,11 +170,49 @@ class MonitorEngine:
         if normalized_match(order.target, target):
             return True
 
-        # 航班兜底：航线级蹲守（无具体航班号）或按 conditions.flight_no 精确匹配
         if order.category is OrderCategory.FLIGHT:
-            order_route = (order.conditions or {}).get("route")
-            if order_route and normalized_match(order_route, payload.get("route")):
+            route = cond.get("route")
+            if route and normalized_match(route, target):
                 return True
-            wanted = (order.conditions or {}).get("flight_no")
-            return bool(wanted) and wanted == payload.get("flight_no")
+            wanted = _split_flight_nos(cond.get("flight_no"))
+            if wanted and str(payload.get("flight_no") or "").upper() in wanted:
+                return True
+        return False
+
+    def _flight_matches(
+        self, order: DelegationOrder, cond: dict, payload: dict
+    ) -> bool:
+        """航班事件匹配：日期（单日/窗口/往返两程）+ 航班号限制 + 航线（含回程）。"""
+        if not self._flight_date_ok(cond, str(payload.get("date") or "")):
+            return False
+        wanted = _split_flight_nos(cond.get("flight_no"))
+        flight_no = str(payload.get("flight_no") or "")
+        if wanted and flight_no.upper() not in wanted:
+            return False
+        routes = [r for r in (cond.get("route"), cond.get("back_route")) if r]
+        event_route = str(payload.get("route") or "")
+        if routes and event_route:
+            return any(normalized_match(route, event_route) for route in routes)
+        # 无航线条件（只按航班号蹲）或事件不带航线：用航班号/目标兜底
+        if wanted and flight_no.upper() in wanted:
+            return True
+        return normalized_match(order.target, event_route or flight_no)
+
+    @staticmethod
+    def _flight_date_ok(cond: dict, event_date: str) -> bool:
+        if not event_date:
+            return True
+        date = cond.get("date")
+        start = cond.get("date_start")
+        end = cond.get("date_end")
+        back = cond.get("back_date")
+        has_any = bool(date or (start and end) or back)
+        if not has_any:
+            return True
+        if date and event_date == date:
+            return True
+        if start and end and start <= event_date <= end:
+            return True
+        if back and event_date == back:
+            return True
         return False

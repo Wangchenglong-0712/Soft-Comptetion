@@ -105,6 +105,27 @@ class WSNotifier:
             }
         )
 
+    def push_order_update(self, order: DelegationOrder) -> None:
+        """委托单状态/条件变更后通知前端刷新（改单、付款闭环等）。"""
+        self._push(
+            {
+                "type": "order_update",
+                "order_id": order.id,
+                "order_status": order.status.value,
+            }
+        )
+
+    def push_departure_warning(self, order: DelegationOrder, days_left: str) -> None:
+        """起飞前提醒：马上要出发了还没蹲到，提示要不要放宽条件。"""
+        self._push(
+            {
+                "type": "departure_warning",
+                "order_id": order.id,
+                "target": order.target,
+                "days_left": days_left,
+            }
+        )
+
     # ---- 内部 ----
 
     @staticmethod

@@ -6,10 +6,11 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from datetime import date, datetime, timedelta
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, ValidationError
 
@@ -28,6 +29,82 @@ logger = logging.getLogger(__name__)
 _NUM_CN = {"一": 1, "两": 2, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
 _WEEKDAY_KEYS = "一二三四五六天日"  # index % 7 == date.weekday()
 _DT_FORMATS = ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d")
+
+# 航司简称（与 FlyAI 返回的 marketingTransportName 对齐）
+_AIRLINE_ALIASES = (
+    "国航", "东航", "南航", "海航", "川航", "厦航", "深航", "山航",
+    "春秋", "吉祥", "成都航空", "天津航空", "奥凯", "长龙", "昆明航空", "苏南瑞丽",
+)
+_CABIN_MAP = {"经济舱": "economy", "商务舱": "business", "头等舱": "first", "超级经济舱": "economy"}
+_CABIN_NAMES = {"economy": "经济舱", "business": "商务舱", "first": "头等舱"}
+
+
+def _mk_date(today: date, month: int, day: int) -> date:
+    """未标年份的日期：早于今天按明年（蹲守只针对未来）。"""
+    year = today.year if (month, day) >= (today.month, today.day) else today.year + 1
+    return date(year, month, day)
+
+
+def _next_week_range(today: date) -> tuple[date, date]:
+    """下周一 ~ 下周日。"""
+    days = (7 - today.weekday()) % 7 or 7
+    start = today + timedelta(days=days)
+    return start, start + timedelta(days=6)
+
+
+_RE_RANGE = re.compile(
+    r"(\d{1,2})月(\d{1,2})日?\s*(?:到|至|-|—|~|～)\s*(?:(\d{1,2})月)?(\d{1,2})日"
+)
+
+
+def _date_range(text: str, today: date) -> tuple[str, str] | None:
+    """灵活日期窗口："下周" / "12月22日到24日" / "2月13到15日" → (start, end) ISO。"""
+    if "下周" in text:
+        s, e = _next_week_range(today)
+        return s.isoformat(), e.isoformat()
+    m = _RE_RANGE.search(text)
+    if not m:
+        return None
+    m1, d1 = int(m.group(1)), int(m.group(2))
+    m2 = int(m.group(3)) if m.group(3) else m1
+    d2 = int(m.group(4))
+    start = _mk_date(today, m1, d1)
+    end = date(start.year, m2, d2) if (m2, d2) >= (m1, d1) else date(start.year + 1, m2, d2)
+    if end < start:
+        return None
+    return start.isoformat(), end.isoformat()
+
+
+def _roundtrip_dates(text: str, today: date) -> tuple[date, date] | None:
+    """往返回程日期："去程2月14日，回程2月21日" / "2月14日去 2月21日回"。"""
+    patterns = (
+        r"去程.{0,6}?(\d{1,2})月(\d{1,2})日?.*?回程.{0,6}?(\d{1,2})月(\d{1,2})日?",
+        r"(\d{1,2})月(\d{1,2})日?\s*(?:去|出发).{0,10}?(\d{1,2})月(\d{1,2})日?\s*(?:回|返回|返程|返)",
+    )
+    for pat in patterns:
+        m = re.search(pat, text)
+        if not m:
+            continue
+        out = _mk_date(today, int(m.group(1)), int(m.group(2)))
+        bm, bd = int(m.group(3)), int(m.group(4))
+        year = out.year if (bm, bd) >= (out.month, out.day) else out.year + 1
+        return out, date(year, bm, bd)
+    return None
+
+
+def _extract_airline(text: str) -> str | None:
+    """从文本识别航司简称（只认常见航司，避免误伤普通词汇）。"""
+    for alias in _AIRLINE_ALIASES:
+        if alias in text:
+            return "成都航" if alias == "成都航空" else alias
+    return None
+
+
+def _extract_cabin(text: str) -> str | None:
+    for cn, code in _CABIN_MAP.items():
+        if cn in text:
+            return code
+    return None
 
 
 def _relative_days(text: str) -> int | None:
@@ -73,16 +150,18 @@ def _extract_route(text: str) -> str | None:
     cleaned = re.sub(r"大后天|后天|后晚|明天|明晚|明早|明日", " ", cleaned)
     cleaned = re.sub(r"(10|[1-9]|[一两二三四五六七八九])天[后以]", " ", cleaned)
     cleaned = re.sub(r"(帮我|麻烦|我?想?)(蹲|盯|抢)", " ", cleaned)
+    cleaned = re.sub(r"下周|本周|这周", " ", cleaned)
 
     m = re.search(
         r"([\u4e00-\u9fa5]{2,6}?)(?:到|至|飞往?|→|->|—|-)([\u4e00-\u9fa5]{2,6}?)"
-        r"(?:的)?(?:特价|直飞|中转|晚班|早班|午班)?的?(?:机票|航班)",
+        r"(?:的)?(?:特价|直飞|中转|晚班|早班|午班|往返|双程|来回)?的?(?:机票|航班)",
         cleaned,
     )
     if not m:
         return None
     origin, dest = m.group(1), m.group(2)
-    if origin == dest:
+    origin = re.sub(r"^(从|由)", "", origin)
+    if origin == dest or not origin or not dest:
         return None
     return f"{origin}-{dest}"
 
@@ -102,26 +181,43 @@ class ParsedOrderSpec(BaseModel):
     parse_mode: Literal["llm", "rules"] = "rules"
 
 
+class ParsedUpdate(BaseModel):
+    """一句话改委托的解析产物：patch 只含要改的字段（值为 null 表示删除该条件）。"""
+
+    patch: dict[str, Any] = Field(default_factory=dict)
+    reply: str = ""
+    parse_mode: Literal["llm", "rules"] = "rules"
+
+
 def _system_prompt(today: date) -> str:
     soon = (today + timedelta(days=2)).isoformat()
     return f"""你是「替你等」系统的委托单解析器，把用户的一句话委托解析成 JSON 候补委托单。
 今天是 {today.isoformat()}（Asia/Shanghai，星期{weekday_char(today)}）。相对日期按此换算。
 
 只输出 JSON 对象，字段如下：
-- target: 蹲守目标本体，去掉日期/数量/票种等修饰词（机票填航线，如 "福州-成都"；也可带航班号如 "MU5108 福州-成都"）
+- target: 蹲守目标本体，去掉日期/数量/票种等修饰词（机票填航线，如 "福州-成都"；也可带航班号如 "MU5108 福州-成都"；往返填 "福州-成都 往返"）
 - category: "ticket"（票务）| "restaurant"（餐厅等位）| "flight"（机票）| "other"
-- conditions: 对象，机票可含 route(如 "福州-成都")、date(YYYY-MM-DD)、time_pref("早"|"午"|"晚")、flight_no；没有就 {{}}
+- conditions: 对象（值都是字符串），机票可含：
+    route(如 "福州-成都")、date(单日 YYYY-MM-DD)、date_start+date_end(灵活日期窗口，如"下周""某日到某日")、
+    time_pref("早"|"午"|"晚")、flight_no(航班号，多个用英文逗号)、direct_only("true" 表示只要直飞)、
+    cabin("economy"|"business"|"first" 舱等)、airline(航司简称，如 "国航"、"东航"、"川航")、
+    round_trip("1") + back_date + back_route（往返：去程用 route/date，回程用 back_route/back_date）
+  没有的条件不要出现
 - quantity: 数量（张/人/位），未提及填 null
 - budget_max: 单件预算上限（元），未提及填 null
 - alternatives: 替代选项字符串数组，没有填 []
 - valid_until: 有效期，"YYYY-MM-DD HH:MM:SS"（本地时间，只有日期时取 23:59:59），未提及填 null
 - follow_up_questions: 当 quantity/budget_max/target 无法确定时的简短中文追问数组，否则 []
 
-规则：只提取文本明确给出的信息，绝不编造；金额按"单件"理解；相对日期（明天/后天/X天后/周X）换算成绝对日期；**未标年份的日期若早于今天，按明年同期理解（蹲守只针对未来）**；用户说"晚班/晚上"→ time_pref="晚"（早班/中午同理）；必须输出合法 JSON。
+规则：只提取文本明确给出的信息，绝不编造；金额按"单件"理解；相对日期（明天/后天/X天后/周X/下周）换算成绝对日期；**未标年份的日期若早于今天，按明年同期理解（蹲守只针对未来）**；用户说"晚班/晚上"→ time_pref="晚"（早班/中午同理）；"直飞/只要直飞"→ direct_only="true"；必须输出合法 JSON。
 
 示例：
 用户：帮我蹲2月14日福州到成都的晚班机票，预算800，两张，出现先问我
-输出：{{"target": "福州-成都", "category": "flight", "conditions": {{"route": "福州-成都", "date": "{soon}", "time_pref": "晚"}}, "quantity": 2, "budget_max": 800, "alternatives": [], "valid_until": null, "follow_up_questions": []}}"""
+输出：{{"target": "福州-成都", "category": "flight", "conditions": {{"route": "福州-成都", "date": "2027-02-14", "time_pref": "晚"}}, "quantity": 2, "budget_max": 800, "alternatives": [], "valid_until": null, "follow_up_questions": []}}
+用户：帮我盯下周福州到成都的机票，哪天便宜哪天走，直飞，经济舱，预算800，一张
+输出：{{"target": "福州-成都", "category": "flight", "conditions": {{"route": "福州-成都", "date_start": "{today.isoformat()}", "date_end": "{today.isoformat()}", "direct_only": "true", "cabin": "economy"}}, "quantity": 1, "budget_max": 800, "alternatives": [], "valid_until": null, "follow_up_questions": []}}
+用户：帮我盯福州到成都的往返机票，预算1000，去程2月14日，回程2月21日，各一张
+输出：{{"target": "福州-成都 往返", "category": "flight", "conditions": {{"route": "福州-成都", "date": "2027-02-14", "round_trip": "1", "back_route": "成都-福州", "back_date": "2027-02-21"}}, "quantity": 1, "budget_max": 1000, "alternatives": [], "valid_until": null, "follow_up_questions": []}}"""
 
 
 def _parse_local_dt(raw: str | None) -> datetime | None:
@@ -231,23 +327,54 @@ class OrderParser:
 
         # 条件与目标
         conditions: dict[str, str] = {}
-        resolved_date = self._resolve_date(text, today)
-        if resolved_date:
-            conditions["date"] = resolved_date
+        follow_up: str | None = None
         if category is OrderCategory.FLIGHT:
-            fm = self._RE_FLIGHT_NO.search(text)
-            if fm:
-                conditions["flight_no"] = fm.group(1)
+            flight_nos = list(dict.fromkeys(self._RE_FLIGHT_NO.findall(text)))
+            if flight_nos:
+                conditions["flight_no"] = ",".join(flight_nos)
             route = _extract_route(text)
             if route:
                 conditions["route"] = route
-                target = route if not fm else f"{fm.group(1)} {route}"
+            is_roundtrip = any(k in text for k in ("往返", "双程", "来回", "往返程"))
+            if is_roundtrip and route:
+                rt = _roundtrip_dates(text, today)
+                if rt:
+                    out_d, back_d = rt
+                    conditions["round_trip"] = "1"
+                    conditions["date"] = out_d.isoformat()
+                    conditions["back_route"] = "-".join(reversed(route.split("-", 1)))
+                    conditions["back_date"] = back_d.isoformat()
+                else:
+                    follow_up = "往返的话，去程和回程分别是哪天？"
+            if "date" not in conditions:
+                rng = _date_range(text, today)
+                if rng:
+                    conditions["date_start"], conditions["date_end"] = rng
+                else:
+                    d = self._resolve_date(text, today)
+                    if d:
+                        conditions["date"] = d
+            if is_roundtrip and route:
+                target = f"{route} 往返"
+            elif route:
+                target = f"{flight_nos[0]} {route}" if flight_nos else route
             else:
                 target = conditions.get("flight_no") or text[:30]
             pref = _time_pref(text)
             if pref:
                 conditions["time_pref"] = pref
+            if any(k in text for k in ("直飞", "不要中转", "只坐直飞")):
+                conditions["direct_only"] = "true"
+            cabin = _extract_cabin(text)
+            if cabin:
+                conditions["cabin"] = cabin
+            airline = _extract_airline(text)
+            if airline:
+                conditions["airline"] = airline
         else:
+            resolved_date = self._resolve_date(text, today)
+            if resolved_date:
+                conditions["date"] = resolved_date
             if category is OrderCategory.RESTAURANT:
                 tm = self._RE_TARGET_RESTAURANT.search(text)
             else:
@@ -279,6 +406,8 @@ class OrderParser:
             raw_text=text,
             parse_mode="rules",
         )
+        if follow_up:
+            spec.follow_up_questions.append(follow_up)
         self._fill_missing_questions(spec)
         return spec
 
@@ -317,3 +446,157 @@ class OrderParser:
             spec.follow_up_questions.append("需要几张/几位？")
         if spec.budget_max is None and "预算" not in joined:
             spec.follow_up_questions.append("单件预算上限是多少（元）？")
+
+    # ---------- 一句话改委托（在已有委托单上做修改，不取消重建） ----------
+
+    def parse_update(self, text: str, order_ctx: dict[str, Any]) -> ParsedUpdate:
+        """把“预算改成700 / 改到后天出发 / 只要直飞”解析成 patch。"""
+        text = (text or "").strip()
+        if not text:
+            return ParsedUpdate(reply="想怎么改？比如：预算改成 700、改到后天出发")
+        if self._llm is not None:
+            try:
+                return self._parse_update_via_llm(text, order_ctx)
+            except LLMError:
+                logger.warning("LLM 改单解析失败，降级规则解析", exc_info=True)
+        return self._parse_update_via_rules(text)
+
+    def _parse_update_via_llm(self, text: str, order_ctx: dict[str, Any]) -> ParsedUpdate:
+        today = self._now_fn().date()
+        data = self._llm.parse_json(_update_system_prompt(today, order_ctx), f"用户说：{text}")
+        raw_patch = data.get("patch") if isinstance(data.get("patch"), dict) else {}
+        return ParsedUpdate(
+            patch=self._normalize_patch(raw_patch),
+            reply=str(data.get("reply") or ""),
+            parse_mode="llm",
+        )
+
+    @staticmethod
+    def _normalize_patch(raw: dict[str, Any]) -> dict[str, Any]:
+        """统一 patch 值类型：条件类一律字符串（或 None=删除），数量/预算转整数。"""
+        str_keys = {
+            "date", "date_start", "date_end", "time_pref", "direct_only", "cabin",
+            "airline", "flight_no", "route", "back_date", "back_route", "round_trip",
+        }
+        patch: dict[str, Any] = {}
+        for key, value in raw.items():
+            if key in ("quantity", "budget_max"):
+                if value is None:
+                    patch[key] = None
+                else:
+                    try:
+                        patch[key] = int(value)
+                    except (TypeError, ValueError):
+                        continue
+            elif key == "valid_until":
+                if value is None:
+                    patch[key] = None
+                else:
+                    dt = _parse_local_dt(str(value))
+                    if dt is not None:
+                        patch[key] = local_to_utc(dt).isoformat()
+            elif key in str_keys:
+                if value is None or value is False:
+                    patch[key] = None
+                elif value is True:
+                    patch[key] = "true"
+                else:
+                    text_value = str(value).strip()
+                    patch[key] = text_value or None
+        return patch
+
+    def _parse_update_via_rules(self, text: str) -> ParsedUpdate:
+        today = self._now_fn().date()
+        patch: dict[str, Any] = {}
+
+        # 有效期（"周五前有效" / "12月25日前有效"）
+        vm = self._RE_VALID_WEEKDAY.search(text)
+        if vm:
+            weekday = _WEEKDAY_KEYS.index(vm.group(1)) % 7
+            patch["valid_until"] = local_to_utc(
+                end_of_day(next_weekday(weekday, today))
+            ).isoformat()
+        else:
+            am = self._RE_VALID_ABS.search(text)
+            if am:
+                patch["valid_until"] = local_to_utc(
+                    end_of_day(_mk_date(today, int(am.group(1)), int(am.group(2))))
+                ).isoformat()
+
+        # 数量（"改成两张"）
+        qm = re.search(r"(\d+|[一两二三四五六七八九十])\s*(?:张|人|位)", text)
+        if qm:
+            token = qm.group(1)
+            patch["quantity"] = int(token) if token.isdigit() else _NUM_CN.get(token)
+
+        # 预算（"预算改成700" / "改到 700 元"）
+        bm = re.search(r"预算[^\d]{0,6}(\d+)", text)
+        if not bm:
+            bm = re.search(
+                r"(?:改成|改到|改为|调到|调成|降到|变成|换成|设为|设成)\s*(\d+)\s*(?:元|块)",
+                text,
+            )
+        if bm:
+            patch["budget_max"] = int(bm.group(1))
+
+        # 日期（"改到后天" / "改到周五" / "2月15日到2月17日之间"）
+        if "valid_until" not in patch:
+            is_roundtrip = any(k in text for k in ("往返", "双程", "来回"))
+            rt = _roundtrip_dates(text, today) if is_roundtrip else None
+            if rt:
+                patch["date"] = rt[0].isoformat()
+                patch["back_date"] = rt[1].isoformat()
+                patch["round_trip"] = "1"
+            else:
+                rng = _date_range(text, today)
+                if rng:
+                    patch["date_start"], patch["date_end"] = rng
+                    patch["date"] = None
+                else:
+                    resolved = self._resolve_date(text, today)
+                    if resolved:
+                        patch["date"] = resolved
+
+        pref = _time_pref(text)
+        if pref:
+            patch["time_pref"] = pref
+        if "不要直飞" in text or (
+            "中转" in text and any(k in text for k in ("也行", "可以", "接受"))
+        ):
+            patch["direct_only"] = None
+        elif "直飞" in text:
+            patch["direct_only"] = "true"
+        cabin = _extract_cabin(text)
+        if cabin:
+            patch["cabin"] = cabin
+        airline = _extract_airline(text)
+        if airline:
+            patch["airline"] = airline
+        flight_nos = list(dict.fromkeys(self._RE_FLIGHT_NO.findall(text)))
+        if flight_nos:
+            patch["flight_no"] = ",".join(flight_nos)
+
+        reply = "" if patch else "没听出要改什么，换个说法试试（比如：预算改成 700、改到后天出发）"
+        return ParsedUpdate(patch=patch, reply=reply, parse_mode="rules")
+
+
+def _update_system_prompt(today: date, order_ctx: dict[str, Any]) -> str:
+    soon = (today + timedelta(days=2)).isoformat()
+    ctx = json.dumps(order_ctx, ensure_ascii=False)
+    return f"""你是「替你等」系统的委托单修改解析器。用户已有一张候补委托单，现在说了一句话想修改它。
+当前委托单：{ctx}
+今天是 {today.isoformat()}（Asia/Shanghai）。相对日期按此换算。
+
+只输出 JSON 对象：
+- patch: 只写要修改的字段（没提到的不要出现；删除某条件填 null）：
+  quantity(整数张数) / budget_max(整数，每张预算上限元) / date("YYYY-MM-DD" 单日) /
+  date_start 与 date_end("YYYY-MM-DD" 日期窗口) / time_pref("早"|"午"|"晚") /
+  direct_only("true" 只要直飞) / cabin("economy"|"business"|"first") / airline(航司简称如 "国航") /
+  flight_no(航班号，多个用英文逗号) / valid_until("YYYY-MM-DD HH:MM:SS" 本地时间)
+- reply: 一句简短中文说明你改了什么；没听懂就 patch={{}} 并在 reply 里提示用户怎么说
+
+规则：只输出 JSON；未标年份的日期早于今天按明年；相对日期（明天/后天/周X）换算绝对日期。
+示例：
+用户说：预算改成700 → {{"patch": {{"budget_max": 700}}, "reply": "预算改成 ¥700"}}
+用户说：改到后天出发 → {{"patch": {{"date": "{soon}"}}, "reply": "改到后天出发"}}
+用户说：只要直飞 → {{"patch": {{"direct_only": "true"}}, "reply": "只盯直飞航班"}}"""

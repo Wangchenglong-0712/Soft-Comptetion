@@ -1,9 +1,10 @@
 """清扫器：长事务的时间维度自动管理（设计方案 §4.3"条件变化自动更新或放弃"）。
 
-三项职责：
+四项职责：
   1. 决策卡超时未确认 → 自动释放，委托单回蹲守（绝不替用户乱买）；
   2. 委托单有效期到 → 自动放弃，写回执；
-  3. 临近截止（默认 24h）→ 温和提醒一次（仅 WS 提示，不写回执）。
+  3. 临近截止（默认 24h）→ 温和提醒一次（仅 WS 提示，不写回执）；
+  4. 起飞前提醒（机票）：出行日期就在今天/明天还没蹲到 → 提醒“要不要放宽预算/日期”。
 
 sweep_once 为同步方法（演示规模毫秒级），由 async 外壳周期调度。
 """
@@ -12,15 +13,16 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import date as date_cls
 from datetime import timedelta
 
 from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
 from app.engines.state_machine import transition
-from app.enums import CardStatus, OrderStatus, ReceiptAction
+from app.enums import CardStatus, OrderCategory, OrderStatus, ReceiptAction
 from app.models import DecisionCard, DelegationOrder
-from app.services.clock import now_utc
+from app.services.clock import now_utc, utc_to_local
 from app.services.receipt_service import record_receipt
 
 logger = logging.getLogger(__name__)
@@ -36,14 +38,20 @@ class Sweeper:
         warn_window: timedelta = timedelta(hours=24),
     ) -> None:
         self._session_factory = session_factory
-        self._notifier = notifier  # 需实现 push_card_update / push_deadline_warning
+        self._notifier = notifier
         self._now_fn = now_fn or now_utc
         self._warn_window = warn_window
         self._warned: set[int] = set()
+        self._departure_warned: set[int] = set()
 
     def sweep_once(self) -> dict[str, int]:
         """执行一轮清扫，返回统计。"""
-        stats = {"cards_expired": 0, "orders_expired": 0, "deadline_warnings": 0}
+        stats = {
+            "cards_expired": 0,
+            "orders_expired": 0,
+            "deadline_warnings": 0,
+            "departure_warnings": 0,
+        }
         now = self._now_fn()
         released: list[tuple[DecisionCard, DelegationOrder]] = []
 
@@ -87,7 +95,8 @@ class Sweeper:
                 )
                 stats["orders_expired"] += 1
 
-        # 3) 临近截止 → 温和提醒（每个委托单只提醒一次）
+        # 3) 临近截止 / 4) 起飞前提醒（每个委托单各只提醒一次）
+        today_local = utc_to_local(now).date()
         with self._session_factory() as session:
             watching = session.scalars(
                 select(DelegationOrder).where(DelegationOrder.status == OrderStatus.WATCHING)
@@ -103,9 +112,37 @@ class Sweeper:
                     self._notifier.push_deadline_warning(order, hours_left=hours_left)
                     stats["deadline_warnings"] += 1
 
+                dep_days = self._departure_days_left(order, today_local)
+                if (
+                    dep_days is not None
+                    and 0 <= dep_days <= 1
+                    and order.id not in self._departure_warned
+                ):
+                    self._departure_warned.add(order.id)
+                    text = "今天" if dep_days == 0 else "明天"
+                    pusher = getattr(self._notifier, "push_departure_warning", None)
+                    if pusher is not None:
+                        pusher(order, text)
+                    stats["departure_warnings"] += 1
+
         for card, order in released:
             self._notifier.push_card_update(card, order)
         return stats
+
+    @staticmethod
+    def _departure_days_left(order: DelegationOrder, today_local: date_cls) -> int | None:
+        """机票委托单的出行日期（单日/窗口起始日）距今天数；非机票或无日期返回 None。"""
+        if order.category is not OrderCategory.FLIGHT:
+            return None
+        cond = order.conditions or {}
+        raw = cond.get("date") or cond.get("date_start")
+        if not raw:
+            return None
+        try:
+            trip_date = date_cls.fromisoformat(str(raw))
+        except ValueError:
+            return None
+        return (trip_date - today_local).days
 
     async def run_forever(self, interval_seconds: float = 30.0) -> None:
         """后台周期任务；异常绝不外泄（长事务容错）。"""

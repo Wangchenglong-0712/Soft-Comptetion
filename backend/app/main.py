@@ -20,7 +20,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import cards, demo, orders, receipts, ws
+from app.api import cards, demo, flight, orders, receipts, ws
 from app.db import build_engine, init_db, make_session_factory
 from app.runtime import Runtime, build_runtime
 
@@ -62,6 +62,7 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
     app.include_router(cards.router, prefix="/api")
     app.include_router(receipts.router, prefix="/api")
     app.include_router(demo.router, prefix="/api")
+    app.include_router(flight.router, prefix="/api")
     app.include_router(ws.router)
 
     @app.get("/health")

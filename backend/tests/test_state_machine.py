@@ -22,9 +22,13 @@ LEGAL = {
     (OrderStatus.TRIGGERED, OrderStatus.WATCHING),
     (OrderStatus.TRIGGERED, OrderStatus.EXPIRED),
     (OrderStatus.TRIGGERED, OrderStatus.CANCELLED),
+    (OrderStatus.EXECUTING, OrderStatus.AWAITING_PAYMENT),
     (OrderStatus.EXECUTING, OrderStatus.EXECUTED),
     (OrderStatus.EXECUTING, OrderStatus.WATCHING),
     (OrderStatus.EXECUTING, OrderStatus.CANCELLED),
+    (OrderStatus.AWAITING_PAYMENT, OrderStatus.EXECUTED),
+    (OrderStatus.AWAITING_PAYMENT, OrderStatus.WATCHING),
+    (OrderStatus.AWAITING_PAYMENT, OrderStatus.CANCELLED),
 }
 
 ALL_STATUSES = set(OrderStatus)

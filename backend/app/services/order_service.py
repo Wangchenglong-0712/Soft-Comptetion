@@ -15,17 +15,31 @@ from app.services.clock import end_of_day, local_to_utc, shanghai_now
 from app.services.receipt_service import record_receipt
 from app.services.text import normalized_match
 
-# 「一人一单」视为进行中的状态：草稿/蹲守/已触发/执行中
+# 「一人一单」视为进行中的状态：草稿/蹲守/已触发/执行中/待付款
 ACTIVE_STATUSES = (
     OrderStatus.DRAFT,
     OrderStatus.WATCHING,
     OrderStatus.TRIGGERED,
     OrderStatus.EXECUTING,
+    OrderStatus.AWAITING_PAYMENT,
 )
+
+# 可被“一句话改单”修改的状态（成交/取消等终态不可改）
+EDITABLE_STATUSES = (OrderStatus.DRAFT, OrderStatus.WATCHING)
+
+# 可写入 conditions 的可编辑条件键
+_EDITABLE_CONDITION_KEYS = {
+    "date", "date_start", "date_end", "time_pref", "direct_only", "cabin",
+    "airline", "flight_no", "route", "back_date", "back_route", "round_trip",
+}
 
 
 class DuplicateActiveOrderError(ValueError):
     """同用户对同目标已有进行中的委托单。"""
+
+
+class OrderEditError(ValueError):
+    """委托单当前状态不可修改 / 没听出要改什么。"""
 
 
 class OrderService:
@@ -110,8 +124,96 @@ class OrderService:
         with self._session_factory.begin() as session:
             order = self._require_order(session, order_id)
             transition(order, OrderStatus.CANCELLED)
+            # 待付款单被取消：清掉付款链接暂存
+            order.payment_url = None
+            order.payment_total = None
+            order.payment_quantity = None
             record_receipt(session, order.id, ReceiptAction.CANCELLED, {})
         return order
+
+    def update_order(
+        self, order_id: int, patch: dict, *, text: str, parse_mode: str
+    ) -> tuple[DelegationOrder, dict]:
+        """一句话改单：把 patch 原地应用到委托单（不取消重建），返回 (订单, 变更明细)。
+
+        允许改的状态：草稿 / 蹲守中；待确认卡或已成交、已取消不可改。
+        变更明细形如 {"budget_max": [800, 700], "date": ["2027-02-14", "2027-02-16"]}。
+        """
+        with self._session_factory.begin() as session:
+            order = self._require_order(session, order_id)
+            if order.status not in EDITABLE_STATUSES:
+                raise OrderEditError(
+                    f"委托单当前是「{order.status.value}」状态，不能修改；"
+                    "可以取消后重新下一单"
+                )
+            changes: dict[str, list] = {}
+
+            if "quantity" in patch and patch["quantity"] is not None:
+                new_qty = int(patch["quantity"])
+                if new_qty <= 0:
+                    raise OrderEditError("数量必须大于 0")
+                if new_qty != order.quantity:
+                    changes["quantity"] = [order.quantity, new_qty]
+                    order.quantity = new_qty
+
+            if "budget_max" in patch:
+                new_budget = patch["budget_max"]
+                if new_budget is not None:
+                    new_budget = int(new_budget)
+                    if new_budget <= 0:
+                        raise OrderEditError("预算必须大于 0")
+                if new_budget != order.budget_max:
+                    changes["budget_max"] = [order.budget_max, new_budget]
+                    order.budget_max = new_budget
+
+            if "valid_until" in patch:
+                raw = patch["valid_until"]
+                if raw is None:
+                    raise OrderEditError("有效期不能为空")
+                try:
+                    from datetime import datetime as _dt
+
+                    new_valid = _dt.fromisoformat(str(raw))
+                except ValueError as exc:
+                    raise OrderEditError(f"有效期格式不对: {raw!r}") from exc
+                changes["valid_until"] = [order.valid_until.isoformat(), new_valid.isoformat()]
+                order.valid_until = new_valid
+
+            conditions = dict(order.conditions or {})
+            cond_changed = False
+            for key, value in patch.items():
+                if key not in _EDITABLE_CONDITION_KEYS:
+                    continue
+                old = conditions.get(key)
+                if value is None:
+                    if old is not None:
+                        conditions.pop(key, None)
+                        changes[key] = [old, None]
+                        cond_changed = True
+                else:
+                    text_value = str(value)
+                    if old != text_value:
+                        conditions[key] = text_value
+                        changes[key] = [old, text_value]
+                        cond_changed = True
+            if cond_changed:
+                order.conditions = conditions
+
+            if not changes:
+                raise OrderEditError("没听出要改什么，换个说法试试（比如：预算改成 700、改到后天出发）")
+
+            record_receipt(
+                session,
+                order.id,
+                ReceiptAction.UPDATED,
+                {
+                    "source": "user_edit",
+                    "input": text,
+                    "parse_mode": parse_mode,
+                    "changes": changes,
+                },
+            )
+        return order, changes
 
     @staticmethod
     def _require_order(session, order_id: int) -> DelegationOrder:

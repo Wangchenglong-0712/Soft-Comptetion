@@ -192,9 +192,48 @@ def test_flight_card_carries_competitor_prices(session_factory):
         event_row = session.get(MonitorEvent, event_row_id)
         card = gen.generate(session, order, event_row, event, result)
 
-    assert any("MU5209" in a and "¥820" in a for a in card.alternatives)
-    assert any("3U8962" in a and "¥900" in a for a in card.alternatives)
-    assert any("19:30" in a for a in card.alternatives)  # 起飞时刻随行
+    # 结构化竞品对比（不再拼字符串）
+    assert [c["flight_no"] for c in card.comparisons] == ["MU5209", "3U8962"]
+    assert card.comparisons[0]["price"] == 820
+    assert card.comparisons[0]["depart_time"] == "19:30"
+    assert card.comparisons[0]["diff"] == 820 - 780  # 比候选贵 ¥40
+    assert card.comparisons[1]["diff"] == 900 - 780
+    assert not any("对比" in a for a in card.alternatives)
+
+
+def test_card_source_note_distinguishes_real_and_mock(session_factory, gen):
+    """来源标注：真实巡检事件写“飞猪实时价 · HH:MM 查询”，Mock 写“演示数据”。"""
+    order_id, event_row_id = _persist(session_factory)
+    result = RuleResult(passed=True, match_level=MatchLevel.FULL, reasons=[])
+
+    real_event = {
+        "event_id": "evt-test-0001",
+        "source": "flight",
+        "channel": "official",
+        "type": "price_drop",
+        "payload": {
+            "flight_no": "MU5108", "route": "福州-成都", "date": "2027-02-14",
+            "price": 780, "seats": 2, "source_type": "real", "checked_at": "21:05",
+        },
+    }
+    with session_factory.begin() as session:
+        order = session.get(DelegationOrder, order_id)
+        event_row = session.get(MonitorEvent, event_row_id)
+        card = gen.generate(session, order, event_row, real_event, result)
+        assert card.source_note == "飞猪实时价 · 21:05 查询"
+
+    mock_event = {
+        "event_id": "evt-test-0001",
+        "source": "flight",
+        "channel": "official",
+        "type": "price_drop",
+        "payload": {"flight_no": "MU5108", "date": "2027-02-14", "price": 780, "seats": 2},
+    }
+    with session_factory.begin() as session:
+        order = session.get(DelegationOrder, order_id)
+        event_row = session.get(MonitorEvent, event_row_id)
+        card = gen.generate(session, order, event_row, mock_event, result)
+        assert card.source_note == "演示数据"
 
 
 def test_card_quantity_capped_by_demand(session_factory, gen):
