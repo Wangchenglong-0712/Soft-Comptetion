@@ -19,6 +19,9 @@ class Settings(BaseSettings):
     deepseek_model: str = "deepseek-chat"
     deepseek_timeout_seconds: float = 8.0
 
+    # 高德开放平台（W5 真实公共 API 点缀预留）
+    gaode_api_key: str | None = None
+
     model_config = SettingsConfigDict(
         env_file=".env", env_file_encoding="utf-8", extra="ignore"
     )
