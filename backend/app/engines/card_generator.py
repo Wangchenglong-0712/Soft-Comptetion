@@ -104,11 +104,16 @@ class CardGenerator:
                     raw_alts = self._board.current_prices(
                         route, exclude=payload.get("flight_no"), limit=2
                     )
-            for alt in raw_alts[:2]:
+            seen_nos = {str(payload.get("flight_no") or "")}
+            for alt in raw_alts:
+                alt_no = alt.get("flight_no") or ""
+                if alt_no in seen_nos:
+                    continue
+                seen_nos.add(alt_no)
                 alt_price = int(alt.get("price") or 0)
                 comparisons.append(
                     {
-                        "flight_no": alt.get("flight_no") or "",
+                        "flight_no": alt_no,
                         "depart_time": alt.get("depart_time") or "",
                         "price": alt_price,
                         "seats": int(alt.get("seats") or 0),
@@ -117,6 +122,8 @@ class CardGenerator:
                         "journey_type": alt.get("journey_type") or "",
                     }
                 )
+                if len(comparisons) >= 2:
+                    break
 
         # 数据来源说明（评审：AI 的信息来源清晰可查）
         source_note = "演示数据"

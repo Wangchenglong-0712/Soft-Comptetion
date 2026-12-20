@@ -98,8 +98,15 @@ async def reset_demo(rt: Runtime = Depends(get_runtime)) -> dict:
 
 
 def _seed_specs() -> list[tuple[str, dict]]:
-    """预置 3 条机票蹲守单（u_seed 用户，不与现场 u_demo 演示冲突）。"""
-    soon_date = (shanghai_now().date() + timedelta(days=2)).isoformat()
+    """预置 3 条机票蹲守单（u_seed 用户，不与现场 u_demo 演示冲突）。
+
+    覆盖：指定航班+晚班偏好 / 后天出行 / 下周灵活日期+只直飞经济舱。
+    """
+    today = shanghai_now().date()
+    soon_date = (today + timedelta(days=2)).isoformat()
+    days_until_monday = (7 - today.weekday()) % 7 or 7
+    next_monday = today + timedelta(days=days_until_monday)
+    next_sunday = next_monday + timedelta(days=6)
     valid_until = now_utc() + timedelta(days=7)
     common = {"valid_until": valid_until, "category": OrderCategory.FLIGHT}
     return [
@@ -135,10 +142,16 @@ def _seed_specs() -> list[tuple[str, dict]]:
             {
                 **common,
                 "target": "福州-成都",
-                "conditions": {"route": "福州-成都", "date": "2027-02-15"},
+                "conditions": {
+                    "route": "福州-成都",
+                    "date_start": next_monday.isoformat(),
+                    "date_end": next_sunday.isoformat(),
+                    "direct_only": "true",
+                    "cabin": "economy",
+                },
                 "quantity": 1,
-                "budget_max": 900,
-                "raw_text": "帮我蹲2月15日福州飞成都的机票，预算900，一张（航线蹲守，不限航班）",
+                "budget_max": 800,
+                "raw_text": "帮我盯下周福州到成都的机票，哪天便宜哪天走，直飞，经济舱，预算800，一张",
             },
         ),
     ]

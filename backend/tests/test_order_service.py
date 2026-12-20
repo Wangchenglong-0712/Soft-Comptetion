@@ -114,6 +114,31 @@ def test_same_target_different_date_is_allowed(session_factory, orders):
         )
 
 
+def test_date_window_differs_from_single_day(session_factory, orders):
+    """日期窗口与单日视为不同日期：同航线可各蹲一个。"""
+    orders.create_from_spec(
+        _spec(
+            target="福州-成都",
+            category=OrderCategory.FLIGHT,
+            conditions={"route": "福州-成都", "date": "2027-02-14"},
+        ),
+        user_id="u_a",
+    )
+    window = orders.create_from_spec(
+        _spec(
+            target="福州-成都",
+            category=OrderCategory.FLIGHT,
+            conditions={
+                "route": "福州-成都",
+                "date_start": "2026-12-21",
+                "date_end": "2026-12-27",
+            },
+        ),
+        user_id="u_a",
+    )
+    assert window.status is OrderStatus.DRAFT
+
+
 def test_activate_and_cancel_transitions_with_receipts(session_factory, orders):
     order = orders.create_from_spec(_spec())
 

@@ -101,14 +101,23 @@ class OrderService:
         return order
 
     @staticmethod
+    def _date_sig(cond: dict) -> tuple | None:
+        """日期签名：单日 ("d", date) / 窗口 ("w", start, end)；无日期为 None。"""
+        if cond.get("date"):
+            return ("d", str(cond["date"]))
+        if cond.get("date_start") and cond.get("date_end"):
+            return ("w", str(cond["date_start"]), str(cond["date_end"]))
+        return None
+
+    @staticmethod
     def _is_duplicate(existing: DelegationOrder, spec: ParsedOrderSpec) -> bool:
         """同目标（归一化双向包含）且日期不区分 → 视为重复。"""
         if not normalized_match(existing.target, spec.target):
             return False
-        existing_date = (existing.conditions or {}).get("date")
-        new_date = (spec.conditions or {}).get("date")
-        if existing_date and new_date and existing_date != new_date:
-            return False  # 同目标不同日期：合理蹲守需求
+        a = OrderService._date_sig(existing.conditions or {})
+        b = OrderService._date_sig(spec.conditions or {})
+        if a is not None and b is not None and a != b:
+            return False  # 同目标不同日期/窗口：合理蹲守需求
         return True
 
     def activate(self, order_id: int) -> DelegationOrder:

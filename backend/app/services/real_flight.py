@@ -116,7 +116,7 @@ class FlyAISource:
         dep_dt = str(seg.get("depDateTime") or "")
         return {
             "flight_no": str(seg.get("marketingTransportNo") or ""),
-            "airline": str(seg.get("marketingTransportName") or ""),
+            "airline": str(seg.get("marketingTransportName") or "").replace("|", "/"),
             "journey_type": str(journeys[0].get("journeyType") or ""),
             "depart_time": dep_dt[11:16] if len(dep_dt) >= 16 else "",
             "date": dep_dt[:10] or fallback_date,
@@ -190,7 +190,15 @@ class RealFlightPoller:
             trend: dict = {"hist_low": hist_lows.get((leg["route"], d))}
             if leg["last_leg"] == leg["leg"] and leg["last_price"] is not None:
                 trend["prev_price"] = leg["last_price"]
-            competitors = [f for f in eligible if f["flight_no"] != candidate["flight_no"]][:2]
+            seen_nos = {candidate["flight_no"]}
+            competitors: list[dict] = []
+            for flight in eligible:
+                if flight["flight_no"] in seen_nos:
+                    continue
+                seen_nos.add(flight["flight_no"])
+                competitors.append(flight)
+                if len(competitors) == 2:
+                    break
             self._emit_price_event(
                 leg["route"], d, candidate, competitors, leg=leg["leg"], trend=trend
             )
