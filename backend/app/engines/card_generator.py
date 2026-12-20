@@ -23,6 +23,15 @@ class CardGenerator:
         self._now_fn = now_fn or now_utc
         self._window = confirm_window_minutes
 
+    @property
+    def window(self) -> int:
+        """确认窗口（分钟）。"""
+        return self._window
+
+    @window.setter
+    def window(self, minutes: int) -> None:
+        self._window = max(0, int(minutes))
+
     def generate(
         self,
         session: Session,

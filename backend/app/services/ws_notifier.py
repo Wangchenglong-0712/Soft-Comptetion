@@ -94,6 +94,17 @@ class WSNotifier:
             }
         )
 
+    def push_deadline_warning(self, order: DelegationOrder, hours_left: float) -> None:
+        """委托单临近截止的温和提醒（看板+手机）。"""
+        self._push(
+            {
+                "type": "deadline_warning",
+                "order_id": order.id,
+                "target": order.target,
+                "hours_left": hours_left,
+            }
+        )
+
     # ---- 内部 ----
 
     @staticmethod

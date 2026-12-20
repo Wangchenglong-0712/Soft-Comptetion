@@ -13,6 +13,7 @@ from typing import Any
 from sqlalchemy.orm import sessionmaker
 
 from app.config import Settings, get_settings
+from app.engines.card_generator import CardGenerator
 from app.engines.executor import Executor
 from app.engines.monitor_engine import MonitorEngine
 from app.engines.order_parser import OrderParser
@@ -27,6 +28,7 @@ from app.mock import (
 from app.services.event_bus import EventBus
 from app.services.llm_client import DeepSeekClient
 from app.services.order_service import OrderService
+from app.services.sweeper import Sweeper
 from app.services.ws_notifier import ConnectionManager, WSNotifier
 
 logger = logging.getLogger(__name__)
@@ -42,7 +44,9 @@ class Runtime:
     parser: OrderParser
     order_service: OrderService
     monitor_engine: MonitorEngine
+    card_generator: Any  # CardGenerator（避免循环导入用 Any 注解）
     executor: Executor
+    sweeper: Sweeper
     mock_ticket: MockTicketService
     mock_restaurant: MockRestaurantService
     mock_flight: MockFlightService
@@ -67,7 +71,10 @@ def build_runtime(
     order_service = OrderService(session_factory)
 
     # 监视引擎订阅事件总线，触发决策卡时实时广播
-    monitor_engine = MonitorEngine(session_factory, bus, notifier=ws_notifier)
+    card_generator = CardGenerator()
+    monitor_engine = MonitorEngine(
+        session_factory, bus, notifier=ws_notifier, card_generator=card_generator
+    )
 
     mock_ticket = MockTicketService(session_factory, bus)
     mock_restaurant = MockRestaurantService(session_factory, bus)
@@ -84,6 +91,9 @@ def build_runtime(
         },
     )
 
+    # 清扫器：卡片超时释放 / 有效期自动放弃 / 临近截止提醒
+    sweeper = Sweeper(session_factory, ws_notifier)
+
     # 看板时间线：所有原始事件（含黄牛）都广播给前端
     bus.subscribe(ws_notifier.push_event)
 
@@ -96,7 +106,9 @@ def build_runtime(
         parser=parser,
         order_service=order_service,
         monitor_engine=monitor_engine,
+        card_generator=card_generator,
         executor=executor,
+        sweeper=sweeper,
         mock_ticket=mock_ticket,
         mock_restaurant=mock_restaurant,
         mock_flight=mock_flight,

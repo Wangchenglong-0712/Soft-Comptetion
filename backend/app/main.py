@@ -30,8 +30,10 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
         app.state.runtime = rt
         # 引擎同步层 -> WS 异步广播的桥：绑定事件循环
         rt.ws_notifier.bind_loop(asyncio.get_running_loop())
+        # 清扫器后台任务：卡片超时释放 / 有效期放弃 / 临近截止提醒
+        sweep_task = asyncio.create_task(rt.sweeper.run_forever(interval_seconds=30.0))
         yield
-        # MonitorEngine 随进程消亡，无需显式退订
+        sweep_task.cancel()
 
     app = FastAPI(
         title="wait4you · 替你等",

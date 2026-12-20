@@ -90,3 +90,4 @@ class ReceiptAction(str, Enum):
     BLOCKED = "blocked"     # 规则引擎拦截（黄牛/超预算等），不打扰用户
     CANCELLED = "cancelled"  # 用户终止委托
     EXECUTION_FAILED = "execution_failed"  # 官方渠道执行失败，回蹲守
+    CARD_EXPIRED = "card_expired"  # 决策卡确认窗口超时，自动释放回蹲
