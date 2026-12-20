@@ -28,6 +28,9 @@ class DecisionCard(Base):
     deadline_at: Mapped[datetime] = mapped_column(DateTime, comment="确认截止（UTC naive）")
     alternatives: Mapped[list] = mapped_column(JSON, default=list, comment="替代方案对比")
     reasons: Mapped[list] = mapped_column(JSON, default=list, comment="为什么推送给你：命中条件明细")
+    weather: Mapped[str | None] = mapped_column(
+        String(128), comment="目的地天气预报摘要（高德真实 API，可缺失）"
+    )
     status: Mapped[CardStatus] = mapped_column(
         str_enum(CardStatus), default=CardStatus.PENDING, index=True
     )

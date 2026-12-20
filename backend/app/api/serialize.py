@@ -38,6 +38,7 @@ def card_out(card: DecisionCard, order_target: str | None = None) -> dict:
         "quantity": card.quantity,
         "alternatives": card.alternatives or [],
         "reasons": card.reasons or [],
+        "weather": card.weather,
         "status": card.status.value,
         "remaining_seconds": remaining,
         "deadline_local": _fmt(utc_to_local(card.deadline_at)),

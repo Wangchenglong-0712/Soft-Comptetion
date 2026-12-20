@@ -15,6 +15,7 @@ _SCENARIOS = {
     "refund_exhibition": "inject_refund_exhibition",
     "hotpot_vacancy": "inject_hotpot_vacancy",
     "flight_one_left": "inject_flight_one_left",
+    "flight_soon": "inject_flight_soon",
     "scalper_high_price": "inject_scalper_high_price",
 }
 

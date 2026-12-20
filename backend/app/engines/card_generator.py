@@ -19,9 +19,16 @@ _EVENT_TITLE = {
 
 
 class CardGenerator:
-    def __init__(self, *, now_fn=None, confirm_window_minutes: int = 15) -> None:
+    def __init__(
+        self,
+        *,
+        now_fn=None,
+        confirm_window_minutes: int = 15,
+        weather_client=None,
+    ) -> None:
         self._now_fn = now_fn or now_utc
         self._window = confirm_window_minutes
+        self._weather = weather_client  # AmapWeatherClient | None
 
     @property
     def window(self) -> int:
@@ -53,6 +60,13 @@ class CardGenerator:
         if rule_result.match_level is MatchLevel.PARTIAL:
             alternatives.insert(0, f"部分接受: 先要 {available} {unit}，系统继续蹲剩余")
 
+        # 真实世界增强：出行类决策附带目的地天气预报（高德 API，可缺失）
+        weather = None
+        if self._weather is not None and event.get("source") == "flight":
+            adcode = payload.get("adcode")
+            if adcode:
+                weather = self._weather.forecast_brief(str(adcode), payload.get("date"))
+
         card = DecisionCard(
             order_id=order.id,
             event_id=event_row.id,
@@ -62,6 +76,7 @@ class CardGenerator:
             deadline_at=self._now_fn() + timedelta(minutes=self._window),
             alternatives=alternatives,
             reasons=list(rule_result.reasons),
+            weather=weather,
             status=CardStatus.PENDING,
         )
         session.add(card)

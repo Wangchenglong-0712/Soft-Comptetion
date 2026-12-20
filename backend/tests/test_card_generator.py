@@ -14,6 +14,13 @@ from factories import make_event, make_order
 NOW = datetime(2026, 12, 20, 12, 0)
 
 
+class FakeWeatherClient:
+    """天气桩：返回固定摘要。"""
+
+    def forecast_brief(self, adcode: str, date_str) -> str:
+        return "晴转多云 12~25°C"
+
+
 @pytest.fixture()
 def gen() -> CardGenerator:
     return CardGenerator(now_fn=lambda: NOW)
@@ -105,3 +112,47 @@ def test_vacancy_card_title(session_factory, gen):
         assert "空位出现" in card.title
         assert card.price == 0  # 留位无费用
         assert card.quantity == 4
+
+
+def test_flight_card_carries_weather(session_factory):
+    """机票事件带 adcode → 决策卡附带真实天气摘要。"""
+    gen = CardGenerator(now_fn=lambda: NOW, weather_client=FakeWeatherClient())
+    order_id, event_row_id = _persist(session_factory)
+    result = RuleResult(passed=True, match_level=MatchLevel.FULL, reasons=[])
+
+    event = {
+        "event_id": "evt-test-0001",
+        "source": "flight",
+        "channel": "official",
+        "type": "price_drop",
+        "payload": {
+            "flight_no": "MU5209",
+            "date": "2026-12-22",
+            "price": 780,
+            "seats": 2,
+            "adcode": "350100",
+        },
+    }
+    with session_factory.begin() as session:
+        order = session.get(DelegationOrder, order_id)
+        event_row = session.get(MonitorEvent, event_row_id)
+        card = gen.generate(session, order, event_row, event, result)
+        assert card.weather == "晴转多云 12~25°C"
+
+
+def test_card_without_adcode_has_no_weather(session_factory, gen):
+    order_id, event_row_id = _persist(session_factory)
+    result = RuleResult(passed=True, match_level=MatchLevel.FULL, reasons=[])
+
+    event = {
+        "event_id": "evt-test-0001",
+        "source": "flight",
+        "channel": "official",
+        "type": "price_drop",
+        "payload": {"flight_no": "MU5108", "date": "2027-02-14", "price": 780, "seats": 1},
+    }
+    with session_factory.begin() as session:
+        order = session.get(DelegationOrder, order_id)
+        event_row = session.get(MonitorEvent, event_row_id)
+        card = gen.generate(session, order, event_row, event, result)
+        assert card.weather is None

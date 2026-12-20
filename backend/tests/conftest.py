@@ -41,8 +41,11 @@ def session_factory(db_engine):
 
 @pytest.fixture()
 def runtime(session_factory):
-    """测试运行时：内存库 + 不接 LLM（解析走规则兜底，零网络）。"""
-    return build_runtime(session_factory, settings=Settings(database_url="sqlite://"))
+    """测试运行时：内存库 + 不接 LLM/天气（零网络，解析走规则兜底）。"""
+    return build_runtime(
+        session_factory,
+        settings=Settings(database_url="sqlite://", gaode_api_key=None),
+    )
 
 
 @pytest.fixture()

@@ -29,6 +29,7 @@ from app.services.event_bus import EventBus
 from app.services.llm_client import DeepSeekClient
 from app.services.order_service import OrderService
 from app.services.sweeper import Sweeper
+from app.services.weather import AmapWeatherClient
 from app.services.ws_notifier import ConnectionManager, WSNotifier
 
 logger = logging.getLogger(__name__)
@@ -71,7 +72,9 @@ def build_runtime(
     order_service = OrderService(session_factory)
 
     # 监视引擎订阅事件总线，触发决策卡时实时广播
-    card_generator = CardGenerator()
+    # 天气客户端只在配置了高德 key 时启用（无 key 优雅降级）
+    weather_client = AmapWeatherClient(settings) if settings.gaode_api_key else None
+    card_generator = CardGenerator(weather_client=weather_client)
     monitor_engine = MonitorEngine(
         session_factory, bus, notifier=ws_notifier, card_generator=card_generator
     )

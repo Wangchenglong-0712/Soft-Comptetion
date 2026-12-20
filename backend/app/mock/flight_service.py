@@ -17,9 +17,18 @@ class MockFlightService(MockServiceBase):
         super().__init__(session_factory, bus)
         self._inventory: dict[tuple[str, str], dict] = {}
 
-    def emit_price_drop(self, flight_no: str, date: str, price: int, seats: int) -> dict:
-        """降价出现：某航班降至 price 元、余 seats 张。"""
+    def emit_price_drop(
+        self,
+        flight_no: str,
+        date: str,
+        price: int,
+        seats: int,
+        adcode: str | None = None,
+    ) -> dict:
+        """降价出现：某航班降至 price 元、余 seats 张；adcode 为目的地行政区划码（天气增强用）。"""
         payload = {"flight_no": flight_no, "date": date, "price": price, "seats": seats}
+        if adcode:
+            payload["adcode"] = adcode
         event = self._emit(EventSource.FLIGHT, EventChannel.OFFICIAL, EventType.PRICE_DROP, payload)
         self._inventory[(flight_no, date)] = {"price": price, "seats": seats}
         return event

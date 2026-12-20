@@ -103,6 +103,14 @@ def test_flight_price_drop_and_booking(flight):
         flight.book_flight("MU5108", "2027-02-14", 1)
 
 
+def test_flight_event_can_carry_adcode(flight):
+    event = flight.emit_price_drop("MU5209", "2026-12-22", price=780, seats=2, adcode="350100")
+    assert event["payload"]["adcode"] == "350100"
+    # 不传 adcode 时 payload 干净
+    event2 = flight.emit_price_drop("MU5209", "2026-12-23", price=780, seats=2)
+    assert "adcode" not in event2["payload"]
+
+
 def test_scalper_has_no_booking_api(scalper):
     """合规红线：黄牛来源在本系统中没有任何预订入口。"""
     assert not hasattr(scalper, "book")
