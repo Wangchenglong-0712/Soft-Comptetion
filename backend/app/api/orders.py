@@ -1,16 +1,18 @@
-"""委托单 REST 路由：解析 / 创建 / 列表 / 生效 / 终止 / 回执。"""
+"""委托单 REST 路由：解析 / 创建 / 列表 / 生效 / 终止 / 回执 / 日历。"""
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel
 from sqlalchemy import select
 
 from app.api.deps import get_runtime
 from app.api.serialize import order_out, receipt_out
 from app.engines.order_parser import ParsedOrderSpec
+from app.enums import OrderStatus, ReceiptAction
 from app.models import DelegationOrder, Receipt
 from app.runtime import Runtime
+from app.services.calendar import build_order_ics
 from app.services.order_service import DuplicateActiveOrderError
 
 router = APIRouter(prefix="/orders", tags=["orders"])
@@ -90,3 +92,29 @@ async def order_receipts(order_id: int, rt: Runtime = Depends(get_runtime)) -> d
             .order_by(Receipt.id.asc())
         ).all()
         return {"receipts": [receipt_out(r) for r in receipts]}
+
+
+@router.get("/{order_id}/calendar.ics")
+async def order_calendar(order_id: int, rt: Runtime = Depends(get_runtime)) -> Response:
+    """已成交委托单一键导出日历（.ics）。"""
+    with rt.session_factory() as session:
+        order = session.get(DelegationOrder, order_id)
+        if order is None:
+            raise HTTPException(status_code=404, detail=f"委托单不存在: #{order_id}")
+        if order.status is not OrderStatus.EXECUTED:
+            raise HTTPException(status_code=409, detail="仅已成交委托单提供日历导出")
+        executed = session.scalars(
+            select(Receipt).where(
+                Receipt.order_id == order_id,
+                Receipt.action == ReceiptAction.EXECUTED,
+            )
+        ).all()
+        ics_text = build_order_ics(order, executed)
+
+    return Response(
+        content=ics_text,
+        media_type="text/calendar; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="wait4you-order-{order_id}.ics"'
+        },
+    )
