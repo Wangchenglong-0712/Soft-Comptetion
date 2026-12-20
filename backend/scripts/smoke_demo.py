@@ -122,6 +122,20 @@ def main() -> int:
         else:
             print(f"[7] 超时释放: 短窗卡过期 → 订单回蹲守 (清扫统计 {stats})")
 
+        # 8) 真实世界点缀：后天出行机票 + 高德真实天气预报
+        SOON_TEXT = "帮我蹲后天MU5209的特价机票，预算800，一张，出现先问我"
+        spec4 = client.post("/api/orders/parse", json={"text": SOON_TEXT}).json()["spec"]
+        spec4["user_id"] = "u_demo"
+        order4 = client.post("/api/orders", json=spec4).json()["order"]
+        client.post(f"/api/orders/{order4['id']}/activate")
+        client.post("/api/demo/inject/flight_soon")
+        cards = client.get("/api/cards").json()["cards"]
+        soon_card = next(c for c in cards if c["order_id"] == order4["id"])
+        if soon_card.get("weather"):
+            print(f"[8] 真实天气: {soon_card['weather']} (高德 API 实时预报)")
+        else:
+            print("[8] 真实天气: 未取到（预报范围外或网络异常——点缀能力，不影响演示)")
+
         # 收尾：现场清空，方便下次彩排
         client.post("/api/demo/reset")
 
