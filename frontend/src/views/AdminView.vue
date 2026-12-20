@@ -1,7 +1,7 @@
 <script setup>
 import { onMounted, onUnmounted, reactive, ref } from 'vue'
-import { api } from '../api'
-import { connectWS, onWSMessage, onWSStatus } from '../ws'
+import { api, getAdminToken, setAdminToken } from '../api'
+import { closeWS, connectWS, onWSMessage, onWSStatus } from '../ws'
 import StatusBadge from '../components/StatusBadge.vue'
 
 const orders = ref([])
@@ -12,6 +12,12 @@ const wsOk = ref(false)
 const feed = reactive([])
 let offMsg = null
 let offStatus = null
+
+// 管理员端登录态：口令存 localStorage（刷新免重登）；管理员接口自动带 X-Admin-Token
+const authed = ref(false)
+const tokenInput = ref('')
+const loginBusy = ref(false)
+const loginError = ref('')
 
 // 演示工具：现场注入事件（讲故事用）
 const SCENARIOS = [
@@ -177,8 +183,8 @@ function orderMeta(o) {
   return parts.join(' · ')
 }
 
-onMounted(async () => {
-  connectWS()
+function bindWS() {
+  if (offMsg) return
   offMsg = onWSMessage(async (msg) => {
     if (msg.type === 'event') pushFeed(eventToFeed(msg.event))
     if (msg.type === 'card') {
@@ -218,28 +224,120 @@ onMounted(async () => {
     }
   })
   offStatus = onWSStatus((ok) => (wsOk.value = ok))
+}
+
+async function enter() {
   await Promise.all([refreshOrders(), refreshReceipts(), refreshPolls()])
+  bindWS()
+  authed.value = true
+  connectWS({ adminToken: getAdminToken() })
+}
+
+async function submitLogin() {
+  const token = tokenInput.value.trim()
+  if (!token) return
+  loginBusy.value = true
+  loginError.value = ''
+  setAdminToken(token)
+  try {
+    await enter()
+    try {
+      localStorage.setItem('w4u_admin_token', token)
+    } catch {
+      /* 隐私模式可能不可写，忽略 */
+    }
+    tokenInput.value = ''
+  } catch (e) {
+    setAdminToken('')
+    authed.value = false
+    closeWS()
+    loginError.value = e.status === 401 ? '口令不对，再试一次' : e.message || '连接失败'
+  } finally {
+    loginBusy.value = false
+  }
+}
+
+function logout() {
+  closeWS()
+  setAdminToken('')
+  try {
+    localStorage.removeItem('w4u_admin_token')
+  } catch {
+    /* ignore */
+  }
+  authed.value = false
+  orders.value = []
+  receipts.value = []
+  polls.value = []
+  feed.splice(0)
+}
+
+onMounted(async () => {
+  let saved = ''
+  try {
+    saved = localStorage.getItem('w4u_admin_token') || ''
+  } catch {
+    saved = ''
+  }
+  if (!saved) return
+  setAdminToken(saved)
+  try {
+    await enter()
+  } catch {
+    setAdminToken('')
+    authed.value = false
+  }
 })
 
 onUnmounted(() => {
   offMsg?.()
   offStatus?.()
+  closeWS()
 })
 </script>
 
 <template>
-  <div class="b-page">
+  <!-- 未登录：管理员登录页（管理员端入口） -->
+  <div v-if="!authed" class="login-page">
+    <div class="login-card">
+      <div class="login-brand">
+        <span class="logo">等</span>
+        <div>
+          <h1>替你等 · 管理员端</h1>
+          <p>查看所有用户的任务、实时动态与审计记录</p>
+        </div>
+      </div>
+      <label class="login-label" for="admin-token">管理员口令</label>
+      <input
+        id="admin-token"
+        v-model="tokenInput"
+        type="password"
+        placeholder="请输入管理员口令"
+        @keyup.enter="submitLogin"
+      />
+      <p v-if="loginError" class="login-error">{{ loginError }}</p>
+      <button class="btn primary block" :disabled="loginBusy || !tokenInput.trim()" @click="submitLogin">
+        {{ loginBusy ? '正在验证…' : '进入管理员端' }}
+      </button>
+      <p class="login-hint">演示默认口令 wait4you-admin（可在 backend/.env 的 ADMIN_TOKEN 修改）</p>
+      <p class="login-hint">普通用户请走 <a href="/u">用户端 →</a></p>
+    </div>
+  </div>
+
+  <!-- 已登录：管理员工作台 -->
+  <div v-else class="b-page">
     <header class="b-head">
       <div class="b-brand">
         <span class="logo">等</span>
         <div class="b-brand-text">
-          <h1>替你等 · 等候室</h1>
-          <p>所有正在帮你盯的事，都在这里实时显示</p>
+          <h1>替你等 · 管理员端 <span class="role-tag">管理员</span></h1>
+          <p>全部用户的蹲守任务、实时动态与审计记录</p>
         </div>
       </div>
       <div class="b-head-right">
-        <a href="/m" target="_blank" rel="noopener">打开手机端 ↗</a>
+        <a href="/u" target="_blank" rel="noopener">打开用户端 ↗</a>
         <span class="conn"><i class="dot" :class="{ on: wsOk }" />{{ wsOk ? '实时连接中' : '连接中…' }}</span>
+        <button class="logout-btn" @click="logout">退出管理</button>
       </div>
     </header>
 
@@ -324,6 +422,57 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+.login-page {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+.login-card {
+  width: 100%;
+  max-width: 400px;
+  background: var(--card);
+  border-radius: 18px;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04), 0 10px 34px rgba(16, 24, 40, 0.08);
+  padding: 28px 26px 22px;
+}
+.login-brand { display: flex; align-items: center; gap: 12px; margin-bottom: 22px; }
+.login-brand h1 { font-size: 19px; line-height: 1.25; }
+.login-brand p { font-size: 12.5px; color: var(--text-3); margin-top: 3px; }
+.login-label { display: block; font-size: 13px; color: var(--text-2); margin-bottom: 6px; font-weight: 600; }
+.login-card input {
+  width: 100%;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 11px 12px;
+  font-size: 15px;
+  outline: none;
+  margin-bottom: 12px;
+}
+.login-card input:focus { border-color: var(--primary); background: #fff; }
+.login-error { color: var(--red); font-size: 13px; margin: -4px 0 10px; }
+.login-hint { font-size: 12px; color: var(--text-3); margin-top: 12px; text-align: center; }
+
+.role-tag {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--primary);
+  background: var(--primary-soft);
+  border-radius: 999px;
+  padding: 1px 8px;
+  vertical-align: 2px;
+  margin-left: 4px;
+}
+.logout-btn {
+  font-size: 13px;
+  color: var(--text-3);
+  padding: 4px 2px;
+}
+.logout-btn:hover { color: var(--red); }
+
 .b-page {
   max-width: 1400px;
   margin: 0 auto;

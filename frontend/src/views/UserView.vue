@@ -12,6 +12,15 @@ const toast = ref('')
 let offMsg = null
 let offStatus = null
 
+// 用户端身份：本机用户 id（只看/只操作自己的委托与决策卡；不需要管理员口令）
+const USER_ID = (() => {
+  try {
+    return localStorage.getItem('w4u_uid') || 'u_demo'
+  } catch {
+    return 'u_demo'
+  }
+})()
+
 // 新建委托弹层
 const sheetOpen = ref(false)
 const draftText = ref('')
@@ -45,7 +54,7 @@ const finishedOrders = computed(() => orders.value.filter((o) => !ACTIVE.include
 const payOrder = computed(() => orders.value.find((o) => o.status === 'awaiting_payment' && o.payment))
 
 async function refresh() {
-  const [o, c] = await Promise.all([api.listOrders(), api.listCards()])
+  const [o, c] = await Promise.all([api.listOrders(USER_ID), api.listCards(USER_ID)])
   orders.value = o.orders
   cards.value = c.cards
 }
@@ -142,7 +151,7 @@ async function submitOrder() {
   submitting.value = true
   createError.value = ''
   try {
-    const spec = { ...parsedSpec.value, user_id: 'u_demo' }
+    const spec = { ...parsedSpec.value, user_id: USER_ID }
     const { order } = await api.createOrder(spec)
     await api.activateOrder(order.id)
     sheetOpen.value = false
@@ -269,7 +278,7 @@ async function cancelOrder(id) {
 }
 
 onMounted(async () => {
-  connectWS()
+  connectWS({ userId: USER_ID })
   offMsg = onWSMessage(async (msg) => {
     if (msg.type === 'card') {
       notify('替你等 · 蹲到了', msg.card.title)
@@ -303,7 +312,7 @@ onUnmounted(() => {
       <div class="m-brand">
         <span class="logo">等</span>
         <div class="m-brand-text">
-          <h1>替你等</h1>
+          <h1>替你等 <span class="role-tag">用户端</span></h1>
           <p>你说一句，剩下的交给我</p>
         </div>
       </div>
@@ -462,6 +471,17 @@ onUnmounted(() => {
 }
 .m-brand { display: flex; align-items: center; gap: 10px; }
 .m-brand-text h1 { font-size: 20px; line-height: 1.2; }
+.role-tag {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--primary);
+  background: var(--primary-soft);
+  border-radius: 999px;
+  padding: 1px 7px;
+  vertical-align: 2px;
+  margin-left: 4px;
+}
 .m-brand-text p { font-size: 12.5px; color: var(--text-3); margin-top: 2px; }
 .conn { font-size: 12px; color: var(--text-3); white-space: nowrap; }
 
