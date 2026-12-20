@@ -14,12 +14,12 @@ Python   : 3.12.16
   - fastapi 0.168.3          Web 框架 (后端 API + WebSocket)
   - uvicorn 0.58.0           ASGI 服务器
   - websockets 17.4.0        实时事件推送
-  - pydantic 2.14.4          数据校验 (委托单 Schema)
+  - pydantic 2.14.4          数据校验 (委托单 Schema / 入参边界)
   - pydantic-settings 2.16.4 配置管理
   - sqlalchemy 2.1.10        ORM (SQLite 存储)
-  - httpx 0.29.0             异步 HTTP 客户端 (调用 DeepSeek API)
+  - httpx 0.29.0             异步/同步 HTTP 客户端 (DeepSeek / 高德 / Webhook)
   - requests 2.34.2          同步 HTTP 客户端
-  - pytest 9.2.0             单元测试
+  - pytest 9.2.0             单元测试 (当前 271 项)
   - python-dotenv 1.2.4       .env 密钥管理 (API Key 不入库)
   - beautifulsoup4 4.15.0    页面监控 (二期预留)
   - nodejs 22.24.0 (conda-forge)  前端构建工具链
@@ -36,21 +36,34 @@ Python   : 3.12.16
 
 三、常用命令 (均在 conda dasai 环境下, PowerShell)
 ----------------------------------------------------
-一键演示（推荐, 局域网手机可访问, 自动构建前端）:
+一键演示（推荐, 局域网手机可访问, 前端源码有更新会自动重建）:
   D:\软件大赛\启动演示.ps1
-  → PC 看板 http://<本机IP>:8000/board    手机 H5 http://<本机IP>:8000/m
+  → PC 管理员端 http://<本机IP>:8000/admin  （需管理员口令，见 backend/.env 的 ADMIN_TOKEN）
+  → 手机用户端   http://<本机IP>:8000/u      （同一 Wi-Fi，首次自动获得匿名身份）
+  旧链接 /board、/m 会自动跳转到新入口
 后端单独启动 (backend/ 目录):
   C:\miniconda3\envs\dasai\python.exe -X utf8 -m uvicorn app.main:app --host 0.0.0.0 --port 8000
 前端开发模式 (frontend/ 目录, 另开终端, 热更新):
-  C:\miniconda3\envs\dasai\npm.cmd run dev   # http://localhost:5173  (PC看板 /board, 手机H5 /m)
+  C:\miniconda3\envs\dasai\npm.cmd run dev   # http://localhost:5173  (管理员端 /admin, 用户端 /u)
 测试 (backend/ 目录):
   C:\miniconda3\envs\dasai\python.exe -X utf8 -m pytest
-演示自检 (需先启动后端, 彩排前跑一遍):
+演示自检 (需先启动后端, 彩排前跑一遍; 默认连 127.0.0.1:8000, 口令默认 wait4you-admin):
   C:\miniconda3\envs\dasai\python.exe -X utf8 scripts/smoke_demo.py
+  可选环境变量: W4U_BASE_URL / W4U_ADMIN_TOKEN
 注意: Node 22 在 Windows 下 vite 默认监听 IPv6 (localhost), 请用
   http://localhost:5173 访问, 而非 http://127.0.0.1:5173
 
-四、环境使用约束
+四、可选配置 (backend/.env, 均已写入 .env.example)
+----------------------------------------------------
+- DEEPSEEK_API_KEY / GAODE_API_KEY : 可选，缺失时自动降级（规则解析 / 无天气）
+- REAL_FLIGHT_ENABLED / REAL_FLIGHT_INTERVAL_SECONDS / FLYAI_CLI_PATH : 真实盯票
+- ADMIN_TOKEN : 管理员端口令（默认 wait4you-admin，部署/公网演示前请修改）
+- NOTIFY_WEBHOOK_URL : 可选真实推送通道（群机器人/自建网关），页面关闭也能收到决策卡
+- QUIET_HOURS_START / QUIET_HOURS_END : 免打扰时段（时段内候选事件暂存，结束后自动补发；
+  演示若恰好在夜间，启动脚本会提示，建议先注释掉这两行）
+- LLM_RATE_LIMIT_PER_MINUTE / REGISTER_RATE_LIMIT_PER_MINUTE : 按 IP 限流（默认 30 / 10）
+
+五、环境使用约束
 ----------------------------------------------------
 - 所有依赖仅安装于 conda dasai 虚拟环境内, 不改动用户电脑全局环境。
 - 若需安装新的全局工具, 必须先征得用户确认。
