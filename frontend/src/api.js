@@ -244,4 +244,44 @@ export const api = {
   resetDemo: () => request('/demo/reset', { method: 'POST' }),
   seedDemo: () => request('/demo/seed', { method: 'POST' }),
   pollRealFlights: () => request('/demo/poll', { method: 'POST' }),
+  // ---- AI+ 能力（P1/P2） ----
+  aiStatus: () => request('/ai/status'),
+  aiDraft: (payload) => request('/ai/draft', userOpt({ method: 'POST', body: payload })),
+  myAiInvocations: (limit = 30) => request(`/ai/me/invocations?limit=${limit}`, userOpt()),
+  aiInvocations: (limit = 50) => request(`/ai/invocations?limit=${limit}`),
+  aiStats: () => request('/ai/stats'),
+  // P1-5 价格预测 / 时机评分
+  orderForecast: (id) => request(`/orders/${id}/forecast`, userOpt()),
+  // P1-6 偏好记忆
+  getPreferences: () => request('/me/preferences', userOpt()),
+  updatePreferences: (entries) =>
+    request('/me/preferences', userOpt({ method: 'PUT', body: { entries } })),
+  clearPreferences: () => request('/me/preferences', userOpt({ method: 'DELETE' })),
+  refreshPreferences: () => request('/me/preferences/refresh', userOpt({ method: 'POST' })),
+  // P1-7 跨应用入口（飞书绑定码）
+  createBindCode: (channel = 'feishu') =>
+    request(`/me/channel-bindings/${channel}/code`, userOpt({ method: 'POST' })),
+  listBindings: () => request('/me/channel-bindings', userOpt()),
+  deleteBinding: (id) => request(`/me/channel-bindings/${id}`, userOpt({ method: 'DELETE' })),
+  // P2-2 多模态行程规划
+  getTripPlan: (id) => request(`/orders/${id}/trip-plan`, userOpt()),
+  createTripPlan: (id, payload) =>
+    request(`/orders/${id}/trip-plan`, userOpt({ method: 'POST', body: payload })),
+  // P2-3 共享委托 / 搭子偏好协调
+  createShare: (id) => request(`/orders/${id}/share`, userOpt({ method: 'POST' })),
+  getShare: (id) => request(`/orders/${id}/share`, userOpt()),
+  applyShare: (id) => request(`/orders/${id}/share/apply`, userOpt({ method: 'POST' })),
+  closeShare: (id) => request(`/orders/${id}/share`, userOpt({ method: 'DELETE' })),
+  listShares: () => request('/shares', userOpt()),
+  joinShare: (code, displayName, preferences) =>
+    request('/shares/join', userOpt({
+      method: 'POST',
+      body: { code, display_name: displayName, preferences },
+    })),
+  getShareByCode: (code) => request(`/shares/${q(code)}`, userOpt()),
+  updateShareMember: (code, payload) =>
+    request(`/shares/${q(code)}/me`, userOpt({ method: 'PATCH', body: payload })),
+  leaveShare: (code) => request(`/shares/${q(code)}/leave`, userOpt({ method: 'POST' })),
+  voteShareCard: (code, cardId, vote) =>
+    request(`/shares/${q(code)}/cards/${cardId}/vote`, userOpt({ method: 'POST', body: { vote } })),
 }

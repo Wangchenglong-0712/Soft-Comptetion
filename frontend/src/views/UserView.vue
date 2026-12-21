@@ -20,7 +20,7 @@ let offVisibility = null
 // 只看/只操作自己的委托与决策卡；不需要管理员口令，也不需要登录
 const userId = ref('')
 
-// 结构化条件选择：所有字段由用户亲自选择，不调用大模型解析自然语言
+// 结构化条件选择 + 可选 AI 帮填草稿（所有字段最终由用户确认提交）
 const CITY_OPTIONS = [
   '福州', '成都', '北京', '上海', '广州', '深圳', '杭州', '重庆', '西安', '厦门',
   '昆明', '南京', '武汉', '长沙', '青岛', '三亚', '海口', '天津', '郑州', '济南',
@@ -212,6 +212,73 @@ const REMINDER_CATEGORY_ORDER = ['document', 'electronics', 'luggage', 'health',
 const activeReminder = computed(() =>
   reminderOrder.value ? remindersByOrder.value[reminderOrder.value.id] || null : null
 )
+
+/* ---------- AI+ 能力状态（P1/P2） ---------- */
+// P1-5 价格预测 / 时机评分
+const forecastOrder = ref(null)
+const forecastByOrder = ref({})
+const forecastLoading = ref(false)
+const forecastError = ref('')
+const activeForecast = computed(() =>
+  forecastOrder.value ? forecastByOrder.value[forecastOrder.value.id] || null : null
+)
+
+// P1-6 偏好记忆
+const prefOpen = ref(false)
+const prefLoading = ref(false)
+const prefSaving = ref(false)
+const prefError = ref('')
+const prefProfile = ref(null)
+const prefForm = reactive({
+  time_pref: '', direct_only: false, cabin: '', airline: '',
+  quantity: '', budget_max: '', route: '',
+})
+
+// P1-7 跨端连接（飞书机器人 / PWA 分享）
+const bindOpen = ref(false)
+const bindLoading = ref(false)
+const bindCode = ref(null)
+const bindings = ref([])
+const bindError = ref('')
+
+// P2-2 多模态行程规划
+const tripOrder = ref(null)
+const tripPlan = ref(null)
+const tripLoading = ref(false)
+const tripError = ref('')
+const tripNotes = ref('')
+const tripImageBase64 = ref('')
+const tripImageType = ref('image/png')
+const tripImageName = ref('')
+
+// P2-3 共享委托 / 搭子
+const shareOpen = ref(false)
+const shareOrder = ref(null)
+const shareData = ref(null)
+const shareList = ref([])
+const shareLoading = ref(false)
+const shareError = ref('')
+const shareJoinCode = ref('')
+const shareJoinName = ref('')
+const shareJoinPrefs = reactive({ budget_max: '', time_pref: '', direct_only: false, airline: '' })
+const shareJoining = ref(false)
+
+// AI 帮填（创建表单内）
+const aiDraftText = ref('')
+const aiDraftBusy = ref(false)
+const aiDraftError = ref('')
+const aiDraftResult = ref(null)
+const aiDraftImageBase64 = ref('')
+const aiDraftImageType = ref('image/png')
+const aiDraftImageName = ref('')
+const aiStatus = ref(null)
+const SOURCE_LABEL = {
+  cloud_llm: '云端大模型',
+  cloud_vision: '多模态识别',
+  local_model: '本地端侧模型',
+  rules: '规则兜底',
+  none: '—',
+}
 const reminderProgress = computed(() => {
   const r = activeReminder.value
   if (!r || !r.total) return 0
@@ -650,7 +717,7 @@ function orderMeta(o) {
   return parts.join(' · ')
 }
 
-/* ---------- 结构化新建委托（用户自己选择条件，不经大模型） ---------- */
+/* ---------- 结构化新建委托（可手动选择，也可用 AI 帮填草稿后确认） ---------- */
 
 const createSummary = computed(() => {
   const f = createForm
@@ -771,6 +838,11 @@ function openSheet() {
   todayIso.value = localToday()
   Object.assign(createForm, emptyCreateForm())
   createError.value = ''
+  aiDraftText.value = ''
+  aiDraftError.value = ''
+  aiDraftResult.value = null
+  aiDraftImageBase64.value = ''
+  aiDraftImageName.value = ''
   sheetOpen.value = true
   loadServiceStatus()
 }
@@ -951,7 +1023,7 @@ async function abandonPay(order) {
   }
 }
 
-/* ---------- 结构化改委托（表单回填 + 只提交改动 patch，不经大模型） ---------- */
+/* ---------- 结构化改委托（表单回填 + 只提交改动 patch，不经大模型改写） ---------- */
 
 function openEdit(order) {
   todayIso.value = localToday()
@@ -1108,6 +1180,515 @@ async function cancelOrder(id) {
   await refresh()
 }
 
+/* ---------- AI 帮填（一句话 / 截图 → 结构化草稿，只回填不提交） ---------- */
+
+function applyDraftSpecToForm(spec) {
+  if (!spec) return
+  const c = spec.conditions || {}
+  const route = String(c.route || '')
+  if (route.includes('-')) {
+    const [origin, dest] = route.split('-')
+    if (origin.trim()) createForm.origin = origin.trim()
+    if (dest.trim()) createForm.destination = dest.trim()
+  }
+  if (c.flight_no) createForm.flightNo = String(c.flight_no)
+  if (c.round_trip === '1' && c.back_date) {
+    createForm.tripType = 'roundtrip'
+    if (c.date) createForm.date = String(c.date)
+    createForm.backDate = String(c.back_date)
+  } else if (c.date_start && c.date_end) {
+    createForm.tripType = 'oneway'
+    createForm.dateMode = 'window'
+    createForm.dateStart = String(c.date_start)
+    createForm.dateEnd = String(c.date_end)
+  } else if (c.date) {
+    createForm.tripType = 'oneway'
+    createForm.dateMode = 'single'
+    createForm.date = String(c.date)
+  }
+  if (c.time_pref) createForm.timePref = String(c.time_pref)
+  if (c.direct_only === 'true') createForm.directOnly = true
+  if (c.cabin) createForm.cabin = String(c.cabin)
+  if (c.airline) createForm.airline = String(c.airline)
+  if (spec.budget_max != null) createForm.budget = String(spec.budget_max)
+  if (spec.quantity != null) createForm.quantity = Number(spec.quantity)
+  const validDate = localDateFromUtcIso(spec.valid_until)
+  if (validDate) createForm.validUntil = validDate
+}
+
+function readImageFile(file, onDone) {
+  if (!file) return
+  if (!/^image\/(png|jpeg|jpg|webp|gif)$/i.test(file.type || '')) {
+    showToast('仅支持 PNG/JPEG/WEBP/GIF 图片')
+    return
+  }
+  if (file.size > 2_000_000) {
+    showToast('图片请控制在 2MB 以内')
+    return
+  }
+  const reader = new FileReader()
+  reader.onload = () => {
+    const result = String(reader.result || '')
+    const idx = result.indexOf(',')
+    onDone({
+      base64: idx >= 0 ? result.slice(idx + 1) : result,
+      type: file.type || 'image/png',
+      name: file.name || '图片',
+    })
+  }
+  reader.readAsDataURL(file)
+}
+
+function onAiDraftImageChange(event) {
+  const file = event.target.files && event.target.files[0]
+  readImageFile(file, (img) => {
+    aiDraftImageBase64.value = img.base64
+    aiDraftImageType.value = img.type
+    aiDraftImageName.value = img.name
+  })
+}
+
+function clearAiDraftImage() {
+  aiDraftImageBase64.value = ''
+  aiDraftImageName.value = ''
+}
+
+async function runAiDraft() {
+  if (aiDraftBusy.value) return
+  const text = aiDraftText.value.trim()
+  if (!text && !aiDraftImageBase64.value) {
+    aiDraftError.value = '先输入一句话，或上传一张航班/行程截图'
+    return
+  }
+  aiDraftError.value = ''
+  aiDraftBusy.value = true
+  try {
+    const payload = { text, use_preferences: true }
+    if (aiDraftImageBase64.value) {
+      payload.image_base64 = aiDraftImageBase64.value
+      payload.image_media_type = aiDraftImageType.value
+    }
+    const res = await api.aiDraft(payload)
+    const draft = res.draft
+    aiDraftResult.value = draft
+    if (draft.spec) applyDraftSpecToForm(draft.spec)
+    showToast(draft.source === 'local_model' ? '本地端侧模型已生成草稿，请核对' : 'AI 已生成草稿，请核对后提交')
+  } catch (e) {
+    aiDraftError.value = e.message || 'AI 草稿生成失败'
+  } finally {
+    aiDraftBusy.value = false
+  }
+}
+
+async function applyPreferenceDefaultsToForm() {
+  try {
+    const { preferences } = await api.getPreferences()
+    const entries = preferences.entries || {}
+    let count = 0
+    if (entries.route && !createForm.origin && !createForm.destination) {
+      const [o, d] = String(entries.route.value).split('-')
+      if (o && d) { createForm.origin = o; createForm.destination = d; count += 1 }
+    }
+    if (entries.time_pref && !createForm.timePref) { createForm.timePref = entries.time_pref.value; count += 1 }
+    if (entries.direct_only && entries.direct_only.value === true && !createForm.directOnly) { createForm.directOnly = true; count += 1 }
+    if (entries.cabin && !createForm.cabin) { createForm.cabin = entries.cabin.value; count += 1 }
+    if (entries.airline && !createForm.airline) { createForm.airline = entries.airline.value; count += 1 }
+    if (entries.budget_max && !createForm.budget) { createForm.budget = String(entries.budget_max.value); count += 1 }
+    if (entries.quantity) { createForm.quantity = Number(entries.quantity.value); count += 1 }
+    showToast(count ? `已按 AI 记忆预填 ${count} 项，可继续修改` : '还没有可用的偏好记忆')
+  } catch (e) {
+    showToast(e.message || '读取偏好记忆失败')
+  }
+}
+
+/* ---------- P1-5 AI 时机预测 ---------- */
+
+async function openForecast(order) {
+  forecastOrder.value = order
+  forecastError.value = ''
+  forecastLoading.value = true
+  try {
+    const { forecast } = await api.orderForecast(order.id)
+    forecastByOrder.value = { ...forecastByOrder.value, [order.id]: forecast }
+  } catch (e) {
+    forecastError.value = e.message || '时机预测加载失败'
+  } finally {
+    forecastLoading.value = false
+  }
+}
+
+/* ---------- P1-6 偏好记忆 ---------- */
+
+function syncPrefForm(profile) {
+  const entries = (profile && profile.entries) || {}
+  prefForm.time_pref = entries.time_pref ? entries.time_pref.value : ''
+  prefForm.direct_only = entries.direct_only ? entries.direct_only.value === true : false
+  prefForm.cabin = entries.cabin ? entries.cabin.value : ''
+  prefForm.airline = entries.airline ? entries.airline.value : ''
+  prefForm.quantity = entries.quantity ? entries.quantity.value : ''
+  prefForm.budget_max = entries.budget_max ? entries.budget_max.value : ''
+  prefForm.route = entries.route ? entries.route.value : ''
+}
+
+async function openPrefs() {
+  prefOpen.value = true
+  prefError.value = ''
+  prefLoading.value = true
+  try {
+    const { preferences } = await api.getPreferences()
+    prefProfile.value = preferences
+    syncPrefForm(preferences)
+  } catch (e) {
+    prefError.value = e.message || '偏好记忆加载失败'
+  } finally {
+    prefLoading.value = false
+  }
+}
+
+async function savePrefs() {
+  if (prefSaving.value) return
+  prefSaving.value = true
+  prefError.value = ''
+  try {
+    const entries = {}
+    if (prefForm.time_pref) entries.time_pref = prefForm.time_pref
+    if (prefForm.direct_only) entries.direct_only = true
+    if (prefForm.cabin) entries.cabin = prefForm.cabin
+    if (prefForm.airline.trim()) entries.airline = prefForm.airline.trim()
+    if (prefForm.quantity !== '' && prefForm.quantity != null) entries.quantity = Number(prefForm.quantity)
+    if (prefForm.budget_max !== '' && prefForm.budget_max != null) entries.budget_max = Number(prefForm.budget_max)
+    if (prefForm.route.trim()) entries.route = prefForm.route.trim()
+    if (!Object.keys(entries).length) {
+      prefError.value = '至少填写一项偏好，或使用「清空全部记忆」'
+      return
+    }
+    const { preferences } = await api.updatePreferences(entries)
+    prefProfile.value = preferences
+    syncPrefForm(preferences)
+    showToast('偏好记忆已更新（手工设置优先于自动学习）')
+  } catch (e) {
+    prefError.value = e.message || '保存失败'
+  } finally {
+    prefSaving.value = false
+  }
+}
+
+async function clearPrefs() {
+  if (!window.confirm('确定清空全部偏好记忆吗？清空后默认暂停自动学习，可随时点「重新学习」。')) return
+  try {
+    const { preferences } = await api.clearPreferences()
+    prefProfile.value = preferences
+    syncPrefForm(preferences)
+    showToast('偏好记忆已清空')
+  } catch (e) {
+    prefError.value = e.message || '清空失败'
+  }
+}
+
+async function refreshPrefs() {
+  try {
+    const { preferences } = await api.refreshPreferences()
+    prefProfile.value = preferences
+    syncPrefForm(preferences)
+    showToast('已重新开启自动学习并更新偏好记忆')
+  } catch (e) {
+    prefError.value = e.message || '重新学习失败'
+  }
+}
+
+/* ---------- P1-7 跨端连接 ---------- */
+
+async function openBindings() {
+  bindOpen.value = true
+  bindError.value = ''
+  bindCode.value = null
+  bindLoading.value = true
+  try {
+    const res = await api.listBindings()
+    bindings.value = res.bindings || []
+  } catch (e) {
+    bindError.value = e.message || '加载失败'
+  } finally {
+    bindLoading.value = false
+  }
+}
+
+async function generateBindCode() {
+  bindError.value = ''
+  try {
+    const res = await api.createBindCode('feishu')
+    bindCode.value = res.binding_code
+  } catch (e) {
+    bindError.value = e.message || '生成绑定码失败'
+  }
+}
+
+async function unbindChannel(id) {
+  if (!window.confirm('确定解除该渠道绑定吗？')) return
+  try {
+    await api.deleteBinding(id)
+    const res = await api.listBindings()
+    bindings.value = res.bindings || []
+    showToast('已解除绑定')
+  } catch (e) {
+    bindError.value = e.message || '解绑失败'
+  }
+}
+
+/* ---------- P2-2 多模态 AI 行程规划 ---------- */
+
+async function openTripPlan(order) {
+  tripOrder.value = order
+  tripError.value = ''
+  tripPlan.value = null
+  tripNotes.value = ''
+  tripImageBase64.value = ''
+  tripImageName.value = ''
+  tripLoading.value = true
+  try {
+    const { trip_plan } = await api.getTripPlan(order.id)
+    if (trip_plan) tripPlan.value = trip_plan
+  } catch {
+    /* 还没有行程规划时保持空态 */
+  } finally {
+    tripLoading.value = false
+  }
+}
+
+function onTripImageChange(event) {
+  const file = event.target.files && event.target.files[0]
+  readImageFile(file, (img) => {
+    tripImageBase64.value = img.base64
+    tripImageType.value = img.type
+    tripImageName.value = img.name
+  })
+}
+
+async function generateTripPlan() {
+  if (!tripOrder.value || tripLoading.value) return
+  tripLoading.value = true
+  tripError.value = ''
+  try {
+    const payload = { notes: tripNotes.value.trim() }
+    if (tripImageBase64.value) {
+      payload.image_base64 = tripImageBase64.value
+      payload.image_media_type = tripImageType.value
+    }
+    const { trip_plan } = await api.createTripPlan(tripOrder.value.id, payload)
+    tripPlan.value = trip_plan
+    showToast('AI 行程规划已生成')
+  } catch (e) {
+    tripError.value = e.message || '行程规划生成失败'
+  } finally {
+    tripLoading.value = false
+  }
+}
+
+/* ---------- P2-3 共享委托 / 搭子 ---------- */
+
+function resetShareJoinPrefs() {
+  shareJoinPrefs.budget_max = ''
+  shareJoinPrefs.time_pref = ''
+  shareJoinPrefs.direct_only = false
+  shareJoinPrefs.airline = ''
+}
+
+async function openShareHub() {
+  shareOrder.value = null
+  shareData.value = null
+  shareError.value = ''
+  shareOpen.value = true
+  shareLoading.value = true
+  try {
+    const res = await api.listShares()
+    shareList.value = res.shares || []
+  } catch (e) {
+    shareError.value = e.message || '加载共享列表失败'
+  } finally {
+    shareLoading.value = false
+  }
+}
+
+async function openShare(order) {
+  shareOrder.value = order
+  shareData.value = null
+  shareError.value = ''
+  shareOpen.value = true
+  shareLoading.value = true
+  try {
+    const { share } = await api.getShare(order.id)
+    shareData.value = share
+  } catch (e) {
+    if (e.status === 404) {
+      shareData.value = null
+    } else {
+      shareError.value = e.message || '加载共享失败'
+    }
+  } finally {
+    shareLoading.value = false
+  }
+}
+
+async function loadShareByCode(code) {
+  const clean = String(code || '').trim().toUpperCase()
+  if (!clean) return
+  shareOrder.value = null
+  shareData.value = null
+  shareError.value = ''
+  shareOpen.value = true
+  shareLoading.value = true
+  try {
+    const { share } = await api.getShareByCode(clean)
+    shareData.value = share
+    shareJoinCode.value = ''
+    const mine = (share.members || []).find((m) => m.user_id === userId.value)
+    if (mine) {
+      shareJoinPrefs.budget_max = mine.budget_max ?? ''
+      shareJoinPrefs.time_pref = mine.time_pref || ''
+      shareJoinPrefs.direct_only = mine.direct_only === true
+      shareJoinPrefs.airline = mine.airline || ''
+    }
+  } catch (e) {
+    shareError.value = e.message || '加载共享失败'
+  } finally {
+    shareLoading.value = false
+  }
+}
+
+async function createShareForOrder() {
+  if (!shareOrder.value) return
+  shareError.value = ''
+  try {
+    const { share } = await api.createShare(shareOrder.value.id)
+    shareData.value = share
+    showToast(`共享已开启，邀请码 ${share.code}`)
+  } catch (e) {
+    shareError.value = e.message || '开启共享失败'
+  }
+}
+
+async function applyShareConsensus() {
+  if (!shareData.value) return
+  if (!window.confirm('确定按当前成员共识更新你的委托条件吗？')) return
+  try {
+    const res = await api.applyShare(shareData.value.order_id)
+    shareData.value = res.share
+    showToast('已按共识更新委托条件')
+    await refresh()
+  } catch (e) {
+    shareError.value = e.message || '应用共识失败'
+  }
+}
+
+async function closeShareForOrder() {
+  if (!shareData.value) return
+  if (!window.confirm('确定关闭共享吗？成员将无法继续查看或投票。')) return
+  try {
+    await api.closeShare(shareData.value.order_id)
+    shareData.value = null
+    showToast('共享已关闭')
+  } catch (e) {
+    shareError.value = e.message || '关闭共享失败'
+  }
+}
+
+async function joinShareFlow(codeOverride) {
+  if (shareJoining.value) return
+  const code = String(codeOverride || shareJoinCode.value || '').trim().toUpperCase()
+  if (!code) {
+    shareError.value = '请输入邀请码'
+    return
+  }
+  const name = shareJoinName.value.trim()
+  if (!name) {
+    shareError.value = '请填写你的昵称（方便同伴识别）'
+    return
+  }
+  shareJoining.value = true
+  shareError.value = ''
+  try {
+    const prefs = {}
+    if (shareJoinPrefs.budget_max !== '' && shareJoinPrefs.budget_max != null) prefs.budget_max = Number(shareJoinPrefs.budget_max)
+    if (shareJoinPrefs.time_pref) prefs.time_pref = shareJoinPrefs.time_pref
+    if (shareJoinPrefs.direct_only) prefs.direct_only = true
+    if (shareJoinPrefs.airline.trim()) prefs.airline = shareJoinPrefs.airline.trim()
+    await api.joinShare(code, name, prefs)
+    resetShareJoinPrefs()
+    shareJoinName.value = ''
+    await loadShareByCode(code)
+    showToast('已加入共享委托')
+  } catch (e) {
+    shareError.value = e.message || '加入失败'
+  } finally {
+    shareJoining.value = false
+  }
+}
+
+async function saveShareMemberPrefs() {
+  if (!shareData.value) return
+  try {
+    const prefs = {
+      budget_max: shareJoinPrefs.budget_max === '' ? null : Number(shareJoinPrefs.budget_max),
+      time_pref: shareJoinPrefs.time_pref || null,
+      direct_only: shareJoinPrefs.direct_only ? true : null,
+      airline: shareJoinPrefs.airline.trim() || null,
+    }
+    const { share } = await api.updateShareMember(shareData.value.code, { preferences: prefs })
+    shareData.value = share
+    showToast('你的偏好已更新')
+  } catch (e) {
+    shareError.value = e.message || '更新偏好失败'
+  }
+}
+
+async function voteShareCard(cardId, vote) {
+  if (!shareData.value) return
+  try {
+    await api.voteShareCard(shareData.value.code, cardId, vote)
+    await loadShareByCode(shareData.value.code)
+    showToast(vote === 'agree' ? '已投票：同意' : '已投票：再等等')
+  } catch (e) {
+    shareError.value = e.message || '投票失败'
+  }
+}
+
+async function leaveShare() {
+  if (!shareData.value) return
+  if (!window.confirm('确定退出该共享委托吗？')) return
+  try {
+    await api.leaveShare(shareData.value.code)
+    shareData.value = null
+    shareOpen.value = false
+    showToast('已退出共享')
+  } catch (e) {
+    shareError.value = e.message || '退出失败'
+  }
+}
+
+/* ---------- PWA 分享目标（POST /share-target → /u?share=1） ---------- */
+
+async function handleSharedPayload() {
+  try {
+    if (typeof caches === 'undefined') return false
+    const cache = await caches.open('ww-share-v1')
+    const res = await cache.match('/ww-share-payload')
+    if (!res) return false
+    const payload = await res.json()
+    await cache.delete('/ww-share-payload')
+    openSheet()
+    aiDraftText.value = [payload.title, payload.text, payload.url].filter(Boolean).join(' ').trim()
+    if (payload.image_base64) {
+      aiDraftImageBase64.value = payload.image_base64
+      aiDraftImageType.value = payload.image_media_type || 'image/png'
+      aiDraftImageName.value = '分享图片'
+    }
+    if (aiDraftText.value || aiDraftImageBase64.value) await runAiDraft()
+    return true
+  } catch {
+    return false
+  }
+}
+
 onMounted(async () => {
   document.addEventListener('keydown', onManualKeydown)
   loadServiceStatus()
@@ -1171,6 +1752,20 @@ onMounted(async () => {
   document.addEventListener('visibilitychange', offVisibility)
 
   await refresh()
+
+  // P1-7：PWA 分享目标 / 搭子邀请码链接（处理完清理 query，避免刷新重复触发）
+  const params = new URLSearchParams(window.location.search)
+  if (params.get('share') === '1') {
+    await handleSharedPayload()
+    window.history.replaceState({}, '', window.location.pathname)
+  } else if (params.get('join')) {
+    shareJoinCode.value = params.get('join').toUpperCase()
+    shareOrder.value = null
+    shareData.value = null
+    shareError.value = ''
+    shareOpen.value = true
+    window.history.replaceState({}, '', window.location.pathname)
+  }
 })
 
 onUnmounted(() => {
@@ -1194,6 +1789,9 @@ onUnmounted(() => {
       </div>
       <div class="m-head-right">
         <button class="data-link" @click="openManual">使用手册</button>
+        <button class="data-link" @click="openPrefs">AI 记忆</button>
+        <button class="data-link" @click="openBindings">跨端</button>
+        <button class="data-link" @click="openShareHub">搭子</button>
         <button class="data-link" @click="openDataSheet">我的数据</button>
         <span class="conn"><i class="dot" :class="{ on: wsOk }" />{{ wsOk ? '在线' : '连接中' }}</span>
       </div>
@@ -1275,6 +1873,9 @@ onUnmounted(() => {
             @click="refreshRealPrice(o)"
           >{{ refreshingOrder === o.id ? '真实查价中…' : '立即查真实价' }}</button>
           <button v-if="o.category === 'flight'" class="link-btn" @click="openInsight(o)">等待体检</button>
+          <button v-if="o.category === 'flight'" class="link-btn" @click="openForecast(o)">AI 时机预测</button>
+          <button v-if="o.category === 'flight'" class="link-btn" @click="openTripPlan(o)">AI 行程规划</button>
+          <button v-if="ACTIVE.includes(o.status)" class="link-btn" @click="openShare(o)">搭子共享</button>
           <button v-if="o.category === 'flight'" class="link-btn" @click="toggleTrend(o)">
             {{ expandedTrend === o.id ? '收起走势' : '看价格走势' }}
           </button>
@@ -1320,10 +1921,12 @@ onUnmounted(() => {
           <button v-if="o.status === 'executed' && o.category === 'flight'" class="link-btn" @click="openReminders(o)">
             提醒助手{{ remindersByOrder[o.id] ? ` ${remindersByOrder[o.id].done}/${remindersByOrder[o.id].total}` : '' }}
           </button>
+          <button v-if="o.category === 'flight'" class="link-btn" @click="openForecast(o)">AI 时机预测</button>
+          <button v-if="o.category === 'flight'" class="link-btn" @click="openTripPlan(o)">AI 行程规划</button>
+          <button v-if="o.status === 'executed'" class="link-btn" @click="addToCalendar(o)">加日历</button>
           <button v-if="o.category === 'flight'" class="link-btn" @click="toggleTrend(o)">
             {{ expandedTrend === o.id ? '收起走势' : '看价格走势' }}
           </button>
-          <button v-if="o.status === 'executed'" class="link-btn" @click="addToCalendar(o)">加日历</button>
         </div>
         <div v-if="expandedTrend === o.id" class="trend-box">
           <div v-if="loadingTrend === o.id && !trendsByOrder[o.id]" class="r-empty">正在加载走势…</div>
@@ -1370,14 +1973,14 @@ onUnmounted(() => {
       <button class="btn primary block" @click="openSheet">＋ 选条件，盯真实机票</button>
     </div>
 
-    <!-- 新建委托弹层：结构化条件选择（不调用大模型） -->
+    <!-- 新建委托弹层：结构化条件选择 + 可选 AI 帮填草稿 -->
     <div v-if="sheetOpen" class="sheet-mask" @click.self="closeSheet">
       <div class="sheet form-sheet" role="dialog" aria-modal="true" aria-label="新建蹲守条件">
         <div class="sheet-head form-head">
           <h2>新建蹲守 · 自己选条件</h2>
           <button class="x" aria-label="关闭新建弹层" @click="closeSheet">✕</button>
         </div>
-        <p class="form-lead">只盯<b>真实飞猪机票价格</b>：所有条件由你亲自选择，系统不猜测、不经大模型改写，也绝不会用模拟订单代替真实结果。</p>
+        <p class="form-lead">只盯<b>真实飞猪机票价格</b>：可以自己逐项选条件，也可以让 AI 先帮你填好草稿；<b>最终条件必须由你确认后才会提交</b>，绝不会用模拟订单代替真实结果。</p>
         <div class="live-status" :class="{ off: serviceStatus && !liveReady }">
           <template v-if="!serviceStatus">正在确认真实价格源状态…</template>
           <template v-else-if="liveReady">
@@ -1388,6 +1991,41 @@ onUnmounted(() => {
           <template v-else>
             ⚠ 真实价格源未启用：请联系管理员在 backend/.env 开启 REAL_FLIGHT_ENABLED=true 并安装 FlyAI CLI 后重启；未启用时不会产生真实提醒，也不会生成演示订单。
           </template>
+        </div>
+
+        <div class="ai-draft-box">
+          <div class="ai-draft-head">
+            <b>✨ AI 帮填</b>
+            <span class="ai-mode">{{ serviceStatus && serviceStatus.ai_cloud_available ? '云端大模型可用 · 失败自动降级本地端侧模型' : '云端未配置 · 使用本地端侧模型（离线可用）' }}</span>
+          </div>
+          <textarea
+            v-model="aiDraftText"
+            class="ai-draft-input"
+            rows="2"
+            maxlength="500"
+            placeholder="一句话，例如：明天福州飞成都，预算 800 两张，晚班直飞"
+          ></textarea>
+          <div class="ai-draft-row">
+            <label class="ai-file-btn">
+              📷 截图/图片
+              <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" @change="onAiDraftImageChange" />
+            </label>
+            <span v-if="aiDraftImageName" class="ai-file-name">{{ aiDraftImageName }} <button type="button" @click="clearAiDraftImage">移除</button></span>
+            <button type="button" class="btn primary small" :disabled="aiDraftBusy" @click="runAiDraft">{{ aiDraftBusy ? 'AI 思考中…' : 'AI 帮填表单' }}</button>
+            <button type="button" class="btn ghost small" @click="applyPreferenceDefaultsToForm">按 AI 记忆预填</button>
+          </div>
+          <p v-if="aiDraftError" class="err">{{ aiDraftError }}</p>
+          <div v-if="aiDraftResult" class="ai-draft-result">
+            <div><b>{{ SOURCE_LABEL[aiDraftResult.source] || aiDraftResult.source }}</b> · {{ aiDraftResult.reply }}</div>
+            <div v-if="(aiDraftResult.preference_applied || []).length" class="ai-draft-meta">
+              AI 记忆补全：{{ aiDraftResult.preference_applied.map((p) => p.label).join('、') }}
+            </div>
+            <div v-if="(aiDraftResult.follow_up_questions || []).length" class="ai-draft-meta warn">
+              待确认：{{ aiDraftResult.follow_up_questions.join('；') }}
+            </div>
+            <div v-if="aiDraftResult.image_note" class="ai-draft-meta warn">{{ aiDraftResult.image_note }}</div>
+            <div class="ai-draft-disclaimer">{{ aiDraftResult.disclaimer }}</div>
+          </div>
         </div>
 
         <div class="form-block">
@@ -1744,16 +2382,16 @@ onUnmounted(() => {
           <button class="x" aria-label="关闭使用手册" @click="closeManual">✕</button>
         </div>
         <p class="manual-lead">
-          「望航」帮你盯着<b>真实飞猪机票价格和余票</b>：<b>所有条件由你自己选择</b>，不靠大模型猜测你的意思，也绝不使用模拟/演示订单；<b>降价才来找你，你不确认，它绝不下单、更不代付。</b>
+          「望航」帮你盯着<b>真实飞猪机票价格和余票</b>：可以自己逐项选条件，也可以让 <b>AI 帮填草稿</b>（一句话/截图/系统分享）；最终条件由你确认，<b>AI 只做建议与草稿，不自动下单、不代付</b>。
         </p>
 
         <div class="manual-list">
           <div class="manual-step">
             <span class="manual-no">1</span>
             <div>
-              <b>自己选条件，开始盯真实机票</b>
-              <p>点底部「＋ 选条件，盯真实机票」，逐项选择：行程（单程/往返）、出发地与目的地、日期（指定日期 / 灵活日期窗口 / 往返去回程）、预算与张数，以及偏好（起飞时段、只看直飞、舱等、航司、指定航班号）和有效期。</p>
-              <p>所有条件由你亲自点选，<b>系统不猜测、不经大模型改写</b>；底部会实时显示条件摘要，确认无误后点「就按这些条件，开始盯」。该委托只绑定真实飞猪数据源：若真实价格源未启用，表单顶部会明确提示；后台会按周期自动巡检，也可在委托下点「立即查真实价」马上查一次。同一目标同时只保留一张进行中的委托，只走官方渠道。</p>
+              <b>选条件或用 AI 帮填，开始盯真实机票</b>
+              <p>点底部「＋ 选条件，盯真实机票」，可逐项选择行程、出发地/目的地、日期/灵活窗口/往返、预算与张数、时段、直飞、舱等、航司、航班号与有效期；也可以在顶部「AI 帮填」输入一句话或上传截图，由云端大模型或本地端侧模型生成草稿回填表单，底部实时显示条件摘要，核对无误后点「就按这些条件，开始盯」。</p>
+              <p>AI 只会补全缺失字段并标注来源（云端/本地/规则兜底/AI 记忆），不会直接提交；该委托只绑定真实飞猪数据源，同一目标同时只保留一张进行中的委托，只走官方渠道。</p>
             </div>
           </div>
           <div class="manual-step">
@@ -1768,8 +2406,8 @@ onUnmounted(() => {
             <span class="manual-no">3</span>
             <div>
               <b>改条件、看走势、取消</b>
-              <p>委托卡片下方点「改一下」，会用表单回填当前条件：直接调整预算、日期/日期窗口、张数、起飞时段、只看直飞、航司、舱等、航班号或有效期，保存时只提交你真正改动的项，<b>不经大模型改写</b>。如需更换航线或目标，请取消后按新条件重新新建。</p>
-              <p>「看价格走势」可看近 7 天同航线最低含税估算价变化；「取消」会终止本次蹲守。</p>
+              <p>委托卡片下方点「改一下」，会用表单回填当前条件：直接调整预算、日期/日期窗口、张数、起飞时段、只看直飞、航司、舱等、航班号或有效期，保存时只提交你真正改动的项。如需更换航线或目标，请取消后按新条件重新新建。</p>
+              <p>「看价格走势」可看近 7 天同航线最低含税估算价变化；「AI 时机预测」用本地统计学习给出 0–100 时机评分、趋势与可解释因子（不构成保证）；「AI 行程规划」结合订单事实、天气、城市距离与可选截图/备注生成行程时间线；「取消」会终止本次蹲守。</p>
             </div>
           </div>
           <div class="manual-step">
@@ -1804,8 +2442,16 @@ onUnmounted(() => {
           <div class="manual-step">
             <span class="manual-no">8</span>
             <div>
+              <b>AI 记忆、跨端连接与搭子共享</b>
+              <p>顶部「AI 记忆」会从你本人的委托里学习长期偏好（至少 2 条证据），全部显式展示、可手工修改、可清空并暂停学习；AI 帮填只在字段缺失时作为默认建议。「跨端」可生成飞书绑定码，绑定后在飞书机器人里发送「我的委托 / 帮我蹲 … / 确认 单号 / 取消 单号」；手机添加到主屏幕后，还可从系统分享把文本或截图「分享到望航」自动生成 AI 草稿。</p>
+              <p>「搭子」支持邀请码共享委托：搭子加入并填写各自预算/时段/直飞偏好，系统按最严格约束汇总共识并列出冲突，只有发起人确认后才会更新委托；成员可对决策卡投票（仅参考），不会自动下单。</p>
+            </div>
+          </div>
+          <div class="manual-step">
+            <span class="manual-no">9</span>
+            <div>
               <b>我的数据与隐私</b>
-              <p>你使用的是一个只保存在本机的匿名身份，委托、回执、提醒只属于你自己，其他人看不到。点顶部「我的数据」可导出 JSON 审计包（含回执审计链与 sha256 摘要）；也可在二次确认后彻底删除全部数据，系统只保留一条不含原始身份标识的匿名清理审计。</p>
+              <p>你使用的是一个只保存在本机的匿名身份，委托、回执、提醒、偏好记忆、AI 调用记录与共享关系只属于你自己。点顶部「我的数据」可导出 JSON 审计包（含回执审计链、偏好与 AI 调用记录，附 sha256 摘要）；也可在二次确认后彻底删除全部数据，系统只保留一条不含原始身份标识的匿名清理审计。</p>
             </div>
           </div>
           <div class="manual-step">
@@ -1918,6 +2564,372 @@ onUnmounted(() => {
             </div>
           </div>
         </div>
+      </div>
+    </div>
+
+    <!-- P1-5 AI 时机预测弹层 -->
+    <div v-if="forecastOrder" class="sheet-mask" @click.self="forecastOrder = null">
+      <div class="sheet insight-sheet">
+        <div class="sheet-head">
+          <h2>📈 AI 时机预测</h2>
+          <button class="x" @click="forecastOrder = null">✕</button>
+        </div>
+        <p class="ins-sub">{{ forecastOrder.target }}</p>
+        <div v-if="forecastLoading && !activeForecast" class="r-empty">正在基于本地历史报价计算…</div>
+        <p v-else-if="forecastError" class="err">{{ forecastError }}</p>
+        <template v-else-if="activeForecast">
+          <div class="ai-score-row">
+            <div class="ai-score"><b>{{ activeForecast.buy_score ?? '—' }}</b><span>/100 时机评分</span></div>
+            <div class="ai-rec">{{ activeForecast.recommendation_label }}</div>
+          </div>
+          <div class="ins-disclaimer">⚠ {{ activeForecast.disclaimer }}</div>
+          <div class="ins-summary">{{ activeForecast.narrative }}</div>
+          <div class="ai-kv">
+            <span>当前 ¥{{ activeForecast.current_price ?? '—' }}</span>
+            <span>历史最低 ¥{{ activeForecast.history_low ?? '—' }}</span>
+            <span>历史中位 ¥{{ activeForecast.history_median ?? '—' }}</span>
+            <span>样本 {{ activeForecast.sample_count }} 条 · 置信度 {{ activeForecast.confidence }}</span>
+          </div>
+          <div class="ins-block">
+            <div class="ins-block-title">评分依据（可解释因子）</div>
+            <div v-for="f in activeForecast.factors || []" :key="f.key" class="ai-factor">
+              <b>{{ f.label }}</b>
+              <span>{{ f.value }}</span>
+              <em>{{ f.detail }}</em>
+            </div>
+          </div>
+          <div v-if="(activeForecast.forecast_next_days || []).length" class="ins-block">
+            <div class="ins-block-title">未来 5 天趋势外推（线性回归，仅供参考）</div>
+            <div class="ai-forecast-days">
+              <span v-for="d in activeForecast.forecast_next_days" :key="d.date">{{ formatDate(d.date) }} · ¥{{ d.predicted_price }}</span>
+            </div>
+          </div>
+          <p class="ins-tip">模型：{{ activeForecast.model }}（本地统计学习，零网络）；仅提供参考，不会自动改单或下单。</p>
+        </template>
+      </div>
+    </div>
+
+    <!-- P2-2 多模态 AI 行程规划弹层 -->
+    <div v-if="tripOrder" class="sheet-mask" @click.self="tripOrder = null">
+      <div class="sheet insight-sheet">
+        <div class="sheet-head">
+          <h2>🧭 AI 行程规划</h2>
+          <button class="x" @click="tripOrder = null">✕</button>
+        </div>
+        <p class="ins-sub">{{ tripOrder.target }}</p>
+        <div class="form-block compact">
+          <textarea
+            v-model="tripNotes"
+            class="ai-draft-input"
+            rows="2"
+            maxlength="500"
+            placeholder="补充备注：住哪里、和谁去、想吃什么…（可选）"
+          ></textarea>
+          <div class="ai-draft-row">
+            <label class="ai-file-btn">
+              📷 上传截图
+              <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" @change="onTripImageChange" />
+            </label>
+            <span v-if="tripImageName" class="ai-file-name">{{ tripImageName }}</span>
+            <button class="btn primary small" :disabled="tripLoading" @click="generateTripPlan">
+              {{ tripLoading ? 'AI 规划中…' : '生成 AI 行程规划' }}
+            </button>
+          </div>
+        </div>
+        <p v-if="tripError" class="err">{{ tripError }}</p>
+        <div v-if="tripLoading && !tripPlan" class="r-empty">正在规划…</div>
+        <template v-else-if="tripPlan">
+          <div class="ai-source-chip">
+            {{ SOURCE_LABEL[tripPlan.plan.source] || tripPlan.plan.source }} · {{ tripPlan.plan.model }}
+            <template v-if="tripPlan.image_used"> · 已识别图片</template>
+          </div>
+          <div class="ins-summary">{{ tripPlan.plan.summary }}</div>
+          <div class="ai-kv">
+            <span v-if="tripPlan.facts.flight_no">航班 {{ tripPlan.facts.flight_no }}</span>
+            <span v-if="tripPlan.facts.depart_time">起飞 {{ tripPlan.facts.depart_time }}</span>
+            <span v-if="tripPlan.facts.weather">天气 {{ tripPlan.facts.weather }}</span>
+            <span v-if="tripPlan.facts.distance_km">直线距离约 {{ tripPlan.facts.distance_km }} km</span>
+          </div>
+          <p v-if="tripPlan.facts.map_note" class="form-hint">{{ tripPlan.facts.map_note }}</p>
+          <p v-if="tripPlan.image_note" class="ai-draft-meta warn">{{ tripPlan.image_note }}</p>
+          <div class="ins-block">
+            <div class="ins-block-title">行程时间线</div>
+            <div v-for="(item, idx) in tripPlan.plan.timeline || []" :key="idx" class="trip-item">
+              <span class="trip-time">{{ item.time }}</span>
+              <div>
+                <b>{{ item.title }}</b>
+                <p>{{ item.detail }}</p>
+              </div>
+            </div>
+          </div>
+          <div v-if="(tripPlan.plan.tips || []).length" class="ins-block">
+            <div class="ins-block-title">AI 建议</div>
+            <ul class="ai-tips">
+              <li v-for="(t, i) in tripPlan.plan.tips" :key="i">{{ t }}</li>
+            </ul>
+          </div>
+          <div v-if="(tripPlan.plan.checklist_additions || []).length" class="ins-block">
+            <div class="ins-block-title">建议加入出行清单</div>
+            <div class="ai-kv">
+              <span v-for="(c, i) in tripPlan.plan.checklist_additions" :key="i">＋ {{ c }}</span>
+            </div>
+          </div>
+          <p class="ins-tip">{{ tripPlan.disclaimer }}</p>
+        </template>
+        <p v-else class="r-empty">还没有行程规划，填写备注或上传截图后点「生成 AI 行程规划」</p>
+      </div>
+    </div>
+
+    <!-- P1-6 AI 记忆弹层 -->
+    <div v-if="prefOpen" class="sheet-mask" @click.self="prefOpen = false">
+      <div class="sheet">
+        <div class="sheet-head">
+          <h2>🧠 AI 记忆 · 长期偏好</h2>
+          <button class="x" @click="prefOpen = false">✕</button>
+        </div>
+        <p class="data-tip">从你的委托里学习长期偏好（至少 2 条证据），全部显式可见、可改、可清空；只在字段缺失时作为默认建议，不覆盖你明确选择。</p>
+        <div v-if="prefLoading" class="r-empty">正在读取偏好记忆…</div>
+        <p v-else-if="prefError" class="err">{{ prefError }}</p>
+        <template v-else>
+          <div v-if="prefProfile" class="pref-status">
+            <span>自动学习：{{ prefProfile.learning_enabled ? '开启' : '已暂停（手工设置或清空后）' }}</span>
+            <span v-if="prefProfile.list && prefProfile.list.length">共 {{ prefProfile.list.length }} 项</span>
+          </div>
+          <div v-if="prefProfile && prefProfile.list && prefProfile.list.length" class="pref-list">
+            <div v-for="e in prefProfile.list" :key="e.key" class="pref-row">
+              <span class="pref-key">{{ { time_pref: '起飞时段', direct_only: '直飞', cabin: '舱等', airline: '偏好航司', quantity: '常用张数', budget_max: '常见预算', route: '常蹲航线' }[e.key] || e.key }}</span>
+              <b>{{ e.label }}</b>
+              <span class="pref-src" :class="e.source">{{ e.source === 'manual' ? '手工' : `学习 ${e.evidence}/${e.total} · 置信 ${Math.round((e.confidence || 0) * 100)}%` }}</span>
+            </div>
+          </div>
+          <div v-else class="r-empty">还没有学习到偏好：多创建几条相似委托后会自动总结</div>
+          <div class="form-block">
+            <div class="form-block-title">手工设置（保存后优先于自动学习）</div>
+            <div class="form-grid two">
+              <div class="field">
+                <label>起飞时段</label>
+                <select v-model="prefForm.time_pref">
+                  <option value="">不设置</option><option value="早">早班</option><option value="午">午间</option><option value="晚">晚班</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>舱等</label>
+                <select v-model="prefForm.cabin">
+                  <option value="">不设置</option><option value="economy">经济舱</option><option value="business">商务舱</option><option value="first">头等舱</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>偏好航司</label>
+                <input v-model.trim="prefForm.airline" maxlength="32" placeholder="如 川航" />
+              </div>
+              <div class="field">
+                <label>常蹲航线</label>
+                <input v-model.trim="prefForm.route" maxlength="64" placeholder="如 福州-成都" />
+              </div>
+              <div class="field">
+                <label>常见预算（元）</label>
+                <input v-model="prefForm.budget_max" type="number" min="1" />
+              </div>
+              <div class="field">
+                <label>常用张数</label>
+                <input v-model="prefForm.quantity" type="number" min="1" max="99" />
+              </div>
+            </div>
+            <label class="check-row">
+              <input v-model="prefForm.direct_only" type="checkbox" />
+              <span>只看直飞</span>
+            </label>
+          </div>
+          <div class="sheet-actions">
+            <button class="btn ghost" @click="clearPrefs">清空记忆</button>
+            <button class="btn ghost" @click="refreshPrefs">重新学习</button>
+            <button class="btn primary grow" :disabled="prefSaving" @click="savePrefs">{{ prefSaving ? '保存中…' : '保存偏好' }}</button>
+          </div>
+        </template>
+      </div>
+    </div>
+
+    <!-- P1-7 跨端连接弹层 -->
+    <div v-if="bindOpen" class="sheet-mask" @click.self="bindOpen = false">
+      <div class="sheet">
+        <div class="sheet-head">
+          <h2>🔗 跨端连接</h2>
+          <button class="x" @click="bindOpen = false">✕</button>
+        </div>
+        <p class="data-tip">把望航连接到手机系统分享和飞书机器人：在手机上把文本/截图「分享到望航」会自动生成 AI 草稿；在飞书绑定后可用对话查委托、建草稿、确认。</p>
+        <div class="data-block">
+          <b>📱 手机系统分享到望航</b>
+          <p>安装/添加到主屏幕后，在浏览器或聊天 App 点分享 → 选择「望航」；页面会打开并自动用 AI 解析分享的文字或截图（只生成草稿，不直接提交）。</p>
+        </div>
+        <div class="data-block">
+          <b>🤖 飞书应用机器人</b>
+          <p>在望航用户端生成一次性绑定码，然后在飞书机器人对话里发送「绑定 绑定码」。</p>
+          <button class="btn ghost block" @click="generateBindCode">生成飞书绑定码</button>
+          <div v-if="bindCode" class="bind-code-box">
+            <div class="bind-code">{{ bindCode.code }}</div>
+            <p>{{ bindCode.instructions }}</p>
+            <p class="form-hint">可用命令：我的委托 / 帮我蹲 明天福州飞成都 预算800 两张 / 确认 单号 / 取消 单号 / 帮助</p>
+          </div>
+        </div>
+        <div class="data-block">
+          <b>已绑定渠道</b>
+          <div v-if="bindLoading" class="r-empty">加载中…</div>
+          <div v-else-if="!bindings.length" class="r-empty">还没有绑定任何渠道</div>
+          <div v-for="b in bindings" :key="b.id" class="pref-row">
+            <span>{{ b.channel }} · {{ b.external_id_masked }}</span>
+            <button class="btn danger-outline small" @click="unbindChannel(b.id)">解绑</button>
+          </div>
+        </div>
+        <p v-if="bindError" class="err">{{ bindError }}</p>
+      </div>
+    </div>
+
+    <!-- P2-3 搭子共享委托弹层 -->
+    <div v-if="shareOpen" class="sheet-mask" @click.self="shareOpen = false">
+      <div class="sheet insight-sheet">
+        <div class="sheet-head">
+          <h2>👥 搭子共享委托</h2>
+          <button class="x" @click="shareOpen = false">✕</button>
+        </div>
+        <p v-if="shareError" class="err">{{ shareError }}</p>
+        <template v-if="!shareOrder && !shareData">
+          <div class="form-block">
+            <div class="form-block-title">有邀请码？加入搭子的共享委托</div>
+            <div class="form-grid two">
+              <div class="field">
+                <label>邀请码</label>
+                <input v-model.trim="shareJoinCode" maxlength="16" placeholder="8 位邀请码" />
+              </div>
+              <div class="field">
+                <label>你的昵称</label>
+                <input v-model.trim="shareJoinName" maxlength="20" placeholder="如 小王" />
+              </div>
+              <div class="field">
+                <label>你的预算（元，可选）</label>
+                <input v-model="shareJoinPrefs.budget_max" type="number" min="1" />
+              </div>
+              <div class="field">
+                <label>你的时段偏好</label>
+                <select v-model="shareJoinPrefs.time_pref">
+                  <option value="">不限</option><option value="早">早班</option><option value="午">午间</option><option value="晚">晚班</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>偏好航司（可选）</label>
+                <input v-model.trim="shareJoinPrefs.airline" maxlength="32" />
+              </div>
+            </div>
+            <label class="check-row">
+              <input v-model="shareJoinPrefs.direct_only" type="checkbox" />
+              <span>必须直飞</span>
+            </label>
+            <button class="btn primary block" :disabled="shareJoining" @click="joinShareFlow()">
+              {{ shareJoining ? '加入中…' : '加入共享委托' }}
+            </button>
+          </div>
+          <div class="ins-block">
+            <div class="ins-block-title">我参与的共享</div>
+            <div v-if="!shareList.length" class="r-empty">还没有共享委托。在「正在帮你盯」的委托下点「搭子共享」即可开启。</div>
+            <div v-for="s in shareList" :key="s.code" class="share-list-row">
+              <div>
+                <b>#{{ s.order_id }} {{ s.order_target }}</b>
+                <span>{{ s.role === 'owner' ? '我是发起人' : '我是成员' }} · 邀请码 {{ s.code }}</span>
+              </div>
+              <button class="btn ghost small" @click="loadShareByCode(s.code)">打开</button>
+            </div>
+          </div>
+        </template>
+        <template v-else-if="shareOrder && !shareData && !shareLoading">
+          <p class="ins-sub">{{ shareOrder.target }}</p>
+          <p class="data-tip">开启后生成邀请码，搭子可以加入并填写各自预算/时段/直飞偏好；系统自动汇总最严格共识与冲突提示，只有你确认后才会更新委托条件。</p>
+          <button class="btn primary block" @click="createShareForOrder">开启共享并生成邀请码</button>
+        </template>
+        <div v-else-if="shareLoading && !shareData" class="r-empty">正在加载共享信息…</div>
+        <template v-else-if="shareData">
+          <div class="share-head">
+            <div>
+              <b>#{{ shareData.order_id }} {{ shareData.order_target }}</b>
+              <span class="share-role">{{ shareData.viewer_role === 'owner' ? '发起人' : shareData.viewer_role === 'member' ? '成员' : '管理员' }}</span>
+            </div>
+            <div class="share-code">邀请码 <b>{{ shareData.code }}</b><span v-if="shareData.expires_at_local"> · {{ shareData.expires_at_local }} 前有效</span></div>
+          </div>
+          <p class="ins-sub">把邀请码或链接 {{ shareData.code }} 发给搭子（用户端「搭子」入口输入邀请码即可加入）。</p>
+          <div class="ins-block">
+            <div class="ins-block-title">成员（{{ (shareData.members || []).length }}）</div>
+            <div v-for="m in shareData.members" :key="m.id" class="share-member">
+              <b>{{ m.display_name }}</b>
+              <span>{{ m.role === 'owner' ? '发起人' : '成员' }}</span>
+              <em>
+                {{ m.budget_max != null ? `预算¥${m.budget_max}` : '预算不限' }}
+                {{ m.time_pref ? ' · ' + ({ 早: '早班', 午: '午间', 晚: '晚班' }[m.time_pref] || m.time_pref) : '' }}
+                {{ m.direct_only ? ' · 必须直飞' : '' }}
+                {{ m.airline ? ' · ' + m.airline : '' }}
+              </em>
+            </div>
+          </div>
+          <div class="ins-block">
+            <div class="ins-block-title">多人偏好共识（最严格约束聚合）</div>
+            <div class="ai-kv">
+              <span>预算 ¥{{ shareData.consensus.budget_max ?? '不限' }}</span>
+              <span>时段 {{ shareData.consensus.time_pref || '不限/冲突' }}</span>
+              <span>直飞 {{ shareData.consensus.direct_only ? '必须' : '不限' }}</span>
+              <span v-if="shareData.consensus.cabin">舱等 {{ ({ economy: '经济舱', business: '商务舱', first: '头等舱' }[shareData.consensus.cabin] || shareData.consensus.cabin) }}</span>
+              <span v-if="shareData.consensus.airline">航司 {{ shareData.consensus.airline }}</span>
+            </div>
+            <p v-if="(shareData.consensus.conflicts || []).length" class="ai-draft-meta warn">冲突：{{ shareData.consensus.conflicts.join('；') }}</p>
+            <p class="ins-summary">{{ shareData.consensus.advice }}</p>
+            <button v-if="shareData.can_apply" class="btn primary small" @click="applyShareConsensus">按共识更新我的委托</button>
+            <p v-if="!shareData.consensus.needs_update" class="form-hint">当前委托条件已符合共识，无需更新。</p>
+          </div>
+          <div v-if="shareData.viewer_role === 'member'" class="ins-block">
+            <div class="ins-block-title">我的偏好</div>
+            <div class="form-grid two">
+              <div class="field">
+                <label>预算（元）</label>
+                <input v-model="shareJoinPrefs.budget_max" type="number" min="1" />
+              </div>
+              <div class="field">
+                <label>时段</label>
+                <select v-model="shareJoinPrefs.time_pref">
+                  <option value="">不限</option><option value="早">早班</option><option value="午">午间</option><option value="晚">晚班</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>航司</label>
+                <input v-model.trim="shareJoinPrefs.airline" maxlength="32" />
+              </div>
+            </div>
+            <label class="check-row">
+              <input v-model="shareJoinPrefs.direct_only" type="checkbox" />
+              <span>必须直飞</span>
+            </label>
+            <div class="sheet-actions">
+              <button class="btn ghost" @click="leaveShare">退出共享</button>
+              <button class="btn primary grow" @click="saveShareMemberPrefs">保存我的偏好</button>
+            </div>
+          </div>
+          <div v-if="(shareData.cards || []).length" class="ins-block">
+            <div class="ins-block-title">决策卡投票（仅参考，不自动下单）</div>
+            <div v-for="c in shareData.cards" :key="c.id" class="share-card">
+              <div>
+                <b>{{ c.title }}</b>
+                <span>¥{{ c.price }} × {{ c.quantity }} · {{ c.status }}</span>
+              </div>
+              <div class="share-votes">
+                同意 {{ c.votes.agree }} · 再等等 {{ c.votes.wait }}
+                <template v-if="shareData.viewer_role !== 'admin'">
+                  <button class="btn ghost small" :class="{ active: c.votes.viewer_vote === 'agree' }" @click="voteShareCard(c.id, 'agree')">同意</button>
+                  <button class="btn ghost small" :class="{ active: c.votes.viewer_vote === 'wait' }" @click="voteShareCard(c.id, 'wait')">再等等</button>
+                </template>
+              </div>
+            </div>
+          </div>
+          <div v-if="shareData.viewer_role === 'owner'" class="sheet-actions">
+            <button class="btn ghost" @click="closeShareForOrder">关闭共享</button>
+            <button class="btn primary grow" @click="loadShareByCode(shareData.code)">刷新共享信息</button>
+          </div>
+          <p class="ins-tip">{{ shareData.disclaimer }}</p>
+        </template>
       </div>
     </div>
 
@@ -2534,4 +3546,102 @@ textarea:focus { border-color: var(--primary); background: #fff; }
   padding-top: 8px;
   padding-bottom: 2px;
 }
+
+/* ---------- AI+ 能力样式（P1/P2） ---------- */
+.ai-draft-box {
+  border: 1px solid #c7d8ff;
+  background: linear-gradient(135deg, #f2f6ff 0%, #ffffff 80%);
+  border-radius: 14px;
+  padding: 10px 11px;
+  margin-bottom: 12px;
+}
+.ai-draft-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; flex-wrap: wrap; }
+.ai-draft-head b { font-size: 13px; color: var(--primary-dark); }
+.ai-mode { font-size: 11px; color: var(--text-3); }
+.ai-draft-input {
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 8px 9px;
+  font-size: 13px;
+  line-height: 1.5;
+  background: #fff;
+  resize: vertical;
+  outline: none;
+  font-family: inherit;
+}
+.ai-draft-input:focus { border-color: var(--primary); }
+.ai-draft-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
+.ai-file-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 12px;
+  color: var(--primary-dark);
+  background: var(--primary-soft);
+  border-radius: 999px;
+  padding: 5px 10px;
+  cursor: pointer;
+  font-weight: 600;
+}
+.ai-file-btn input { display: none; }
+.ai-file-name { font-size: 11.5px; color: var(--text-3); }
+.ai-file-name button { color: var(--red); font-size: 11.5px; margin-left: 3px; }
+.ai-draft-result { margin-top: 8px; font-size: 12.5px; color: var(--text-2); line-height: 1.5; }
+.ai-draft-meta { font-size: 11.5px; color: var(--text-3); margin-top: 2px; }
+.ai-draft-meta.warn { color: var(--amber); }
+.ai-draft-disclaimer { font-size: 11px; color: var(--text-3); margin-top: 3px; }
+
+.ai-score-row { display: flex; align-items: center; gap: 12px; background: var(--bg); border-radius: 12px; padding: 10px 12px; margin-bottom: 8px; }
+.ai-score { display: flex; align-items: baseline; gap: 4px; }
+.ai-score b { font-size: 30px; line-height: 1; color: var(--primary); font-variant-numeric: tabular-nums; }
+.ai-score span { font-size: 11.5px; color: var(--text-3); }
+.ai-rec { font-size: 13px; font-weight: 700; color: var(--text); }
+.ai-kv { display: flex; flex-wrap: wrap; gap: 5px 6px; margin: 7px 0; }
+.ai-kv span { font-size: 11.5px; color: var(--text-2); background: var(--bg); border-radius: 999px; padding: 3px 9px; }
+.ai-factor { display: flex; flex-wrap: wrap; gap: 3px 8px; padding: 6px 0; border-bottom: 1px solid var(--line); font-size: 12px; }
+.ai-factor:last-child { border-bottom: none; }
+.ai-factor b { color: var(--text); }
+.ai-factor span { color: var(--text-2); }
+.ai-factor em { flex-basis: 100%; font-style: normal; color: var(--text-3); font-size: 11px; }
+.ai-forecast-days { display: flex; flex-wrap: wrap; gap: 6px; }
+.ai-forecast-days span { font-size: 11.5px; background: var(--bg); border-radius: 999px; padding: 3px 9px; color: var(--text-2); }
+.ai-source-chip { display: inline-block; font-size: 11.5px; font-weight: 600; color: var(--primary-dark); background: var(--primary-soft); border-radius: 999px; padding: 3px 10px; margin-bottom: 6px; }
+.trip-item { display: flex; gap: 9px; padding: 7px 0; border-bottom: 1px solid var(--line); font-size: 12.5px; }
+.trip-item:last-child { border-bottom: none; }
+.trip-time { flex: none; width: 96px; color: var(--primary-dark); font-size: 11.5px; font-weight: 600; line-height: 1.5; }
+.trip-item b { display: block; color: var(--text); font-size: 12.5px; }
+.trip-item p { color: var(--text-2); line-height: 1.5; margin-top: 1px; }
+.ai-tips { padding-left: 18px; color: var(--text-2); font-size: 12.5px; line-height: 1.65; }
+
+.pref-status { display: flex; justify-content: space-between; font-size: 12px; color: var(--text-3); margin: 4px 0 8px; }
+.pref-list { border: 1px solid var(--line); border-radius: 12px; padding: 2px 10px; margin-bottom: 10px; }
+.pref-row { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--line); font-size: 12.5px; }
+.pref-row:last-child { border-bottom: none; }
+.pref-key { flex: none; width: 68px; color: var(--text-3); font-size: 11.5px; }
+.pref-row b { flex: 1; color: var(--text); }
+.pref-src { font-size: 11px; color: var(--text-3); }
+.pref-src.manual { color: var(--primary-dark); }
+.bind-code-box { margin-top: 8px; background: var(--bg); border-radius: 12px; padding: 10px 12px; text-align: center; }
+.bind-code { font-size: 26px; font-weight: 800; letter-spacing: 5px; color: var(--primary); font-variant-numeric: tabular-nums; }
+.bind-code-box p { font-size: 12px; color: var(--text-2); margin-top: 4px; line-height: 1.5; }
+
+.share-head { display: flex; flex-direction: column; gap: 3px; background: var(--bg); border-radius: 12px; padding: 9px 11px; margin-bottom: 6px; font-size: 13px; }
+.share-role { font-size: 11px; font-weight: 600; color: var(--primary-dark); background: var(--primary-soft); border-radius: 999px; padding: 1px 7px; margin-left: 6px; }
+.share-code { font-size: 12px; color: var(--text-2); }
+.share-code b { letter-spacing: 1px; color: var(--primary); font-size: 14px; }
+.share-list-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--line); font-size: 12.5px; }
+.share-list-row:last-child { border-bottom: none; }
+.share-list-row div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.share-list-row span { font-size: 11.5px; color: var(--text-3); }
+.share-member { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; padding: 7px 0; border-bottom: 1px solid var(--line); font-size: 12.5px; }
+.share-member:last-child { border-bottom: none; }
+.share-member span { font-size: 11px; color: var(--primary-dark); background: var(--primary-soft); border-radius: 999px; padding: 1px 7px; }
+.share-member em { flex-basis: 100%; font-style: normal; font-size: 11.5px; color: var(--text-3); }
+.share-card { padding: 8px 0; border-bottom: 1px solid var(--line); font-size: 12.5px; }
+.share-card:last-child { border-bottom: none; }
+.share-card > div:first-child { display: flex; flex-direction: column; gap: 2px; }
+.share-card > div:first-child span { font-size: 11.5px; color: var(--text-3); }
+.share-votes { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 6px; font-size: 11.5px; color: var(--text-2); }
+.share-votes .btn.active { border-color: var(--primary); color: var(--primary); background: var(--primary-soft); }
 </style>

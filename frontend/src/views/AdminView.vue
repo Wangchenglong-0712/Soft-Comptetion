@@ -11,6 +11,8 @@ const health = ref(null)
 const rightTab = ref('receipts')
 const auditResult = ref(null)
 const auditBusy = ref(false)
+const aiInvocations = ref([])
+const aiStats = ref(null)
 const wsOk = ref(false)
 const feed = reactive([])
 let offMsg = null
@@ -48,10 +50,33 @@ async function refreshHealth() {
     /* 健康面板失败不阻塞主看板 */
   }
 }
+async function refreshAI() {
+  try {
+    const [inv, stats] = await Promise.all([api.aiInvocations(50), api.aiStats()])
+    aiInvocations.value = inv.invocations || []
+    aiStats.value = stats
+  } catch {
+    /* AI 审计面板失败不阻塞主看板 */
+  }
+}
 function rightTabTitle() {
   if (rightTab.value === 'receipts') return '操作记录'
   if (rightTab.value === 'polls') return '巡检记录'
+  if (rightTab.value === 'ai') return 'AI 调用审计'
   return '数据源健康'
+}
+function aiPurposeLabel(p) {
+  return {
+    ai_draft: 'AI 帮填草稿',
+    multimodal_intake: '多模态识别',
+    price_forecast: '价格预测/时机评分',
+    trip_plan_narrative: '行程规划',
+    trip_plan_vision: '行程图片识别',
+    bot_order_draft: '飞书对话建单',
+  }[p] || p
+}
+function aiModeLabel(m) {
+  return { cloud: '云端', local: '本地', fallback: '降级', rules: '规则' }[m] || m
 }
 function healthStateLabel(s) {
   if (s === 'closed') return '正常'
@@ -303,7 +328,7 @@ function bindWS() {
 }
 
 async function enter() {
-  await Promise.all([refreshOrders(), refreshReceipts(), refreshPolls(), refreshHealth()])
+  await Promise.all([refreshOrders(), refreshReceipts(), refreshPolls(), refreshHealth(), refreshAI()])
   bindWS()
   authed.value = true
   connectWS({ adminToken: getAdminToken() })
@@ -473,6 +498,7 @@ onUnmounted(() => {
           <div class="col-tabs">
             <button class="tab-btn" :class="{ active: rightTab === 'receipts' }" @click="rightTab = 'receipts'">操作</button>
             <button class="tab-btn" :class="{ active: rightTab === 'polls' }" @click="rightTab = 'polls'">真巡检</button>
+            <button class="tab-btn" :class="{ active: rightTab === 'ai' }" @click="rightTab = 'ai'; refreshAI()">AI 审计</button>
             <button class="tab-btn" :class="{ active: rightTab === 'health' }" @click="rightTab = 'health'; refreshHealth()">来源健康</button>
           </div>
         </div>
@@ -505,6 +531,36 @@ onUnmounted(() => {
               <div v-else class="muted">直达 {{ p.directs }} 班 · 最低 ¥{{ p.min_price ?? '—' }} · 命中 {{ p.hits }} 单</div>
             </div>
             <span class="ts">{{ p.checked_at_local }}</span>
+          </div>
+        </template>
+        <template v-else-if="rightTab === 'ai'">
+          <div class="health-meta">
+            记录每次 AI 参与（云端/本地端侧/降级/规则）的用途、模型、耗时、事实校验与采纳状态；不存密钥与完整原文。
+          </div>
+          <div v-if="aiStats" class="ai-stats-grid">
+            <div><span>总调用</span><b>{{ aiStats.total }}</b></div>
+            <div><span>云端</span><b>{{ (aiStats.by_mode && aiStats.by_mode.cloud) || 0 }}</b></div>
+            <div><span>本地端侧</span><b>{{ (aiStats.by_mode && aiStats.by_mode.local) || 0 }}</b></div>
+            <div><span>降级/规则</span><b>{{ ((aiStats.by_mode && aiStats.by_mode.fallback) || 0) + ((aiStats.by_mode && aiStats.by_mode.rules) || 0) }}</b></div>
+            <div><span>已采纳</span><b>{{ aiStats.adopted }}</b></div>
+            <div><span>护栏未过</span><b>{{ aiStats.checks_failed }}</b></div>
+          </div>
+          <div v-if="!aiInvocations.length" class="empty">还没有 AI 调用记录。到用户端试试「AI 帮填」或「AI 时机预测」。</div>
+          <div v-for="inv in aiInvocations" :key="inv.id" class="ai-inv-row">
+            <div class="ai-inv-top">
+              <b>{{ aiPurposeLabel(inv.purpose) }}</b>
+              <span class="ai-mode-tag" :class="inv.mode">{{ aiModeLabel(inv.mode) }} · {{ inv.provider }}{{ inv.model ? ' / ' + inv.model : '' }}</span>
+              <span class="ts">{{ inv.created_at_local }}</span>
+            </div>
+            <div class="ai-inv-line">输入：{{ inv.input_summary || '—' }}</div>
+            <div class="ai-inv-line">输出：{{ inv.output_summary || '—' }}</div>
+            <div class="ai-inv-meta">
+              <span>{{ inv.latency_ms }} ms</span>
+              <span v-if="inv.order_id">委托 #{{ inv.order_id }}</span>
+              <span v-if="inv.checks_passed === false" class="bad">护栏未通过</span>
+              <span v-else-if="inv.checks_passed === true" class="ok">护栏通过</span>
+              <span v-if="inv.adopted === true" class="ok">已被采纳</span>
+            </div>
           </div>
         </template>
         <template v-else>
@@ -754,6 +810,22 @@ onUnmounted(() => {
 .audit-result { font-size: 12px; color: var(--green); line-height: 1.45; }
 .audit-result.bad { color: var(--red); }
 .muted { font-size: 11.5px; color: var(--text-3); }
+
+.ai-stats-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; margin-bottom: 10px; }
+.ai-stats-grid div { background: var(--bg); border-radius: 10px; padding: 7px 9px; display: flex; flex-direction: column; gap: 2px; }
+.ai-stats-grid span { font-size: 11px; color: var(--text-3); }
+.ai-stats-grid b { font-size: 15px; color: var(--text); font-variant-numeric: tabular-nums; }
+.ai-inv-row { padding: 9px 2px; border-bottom: 1px solid var(--line); font-size: 12px; }
+.ai-inv-top { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 4px; }
+.ai-inv-top b { font-size: 12.5px; color: var(--text); }
+.ai-mode-tag { font-size: 10.5px; font-weight: 600; border-radius: 999px; padding: 1px 7px; background: #e7ebf0; color: var(--text-2); }
+.ai-mode-tag.cloud { background: var(--primary-soft); color: var(--primary-dark); }
+.ai-mode-tag.local { background: var(--green-soft); color: var(--green); }
+.ai-mode-tag.fallback, .ai-mode-tag.rules { background: var(--amber-soft); color: var(--amber); }
+.ai-inv-line { color: var(--text-2); line-height: 1.5; word-break: break-word; }
+.ai-inv-meta { display: flex; flex-wrap: wrap; gap: 5px 8px; margin-top: 4px; font-size: 11px; color: var(--text-3); }
+.ai-inv-meta .ok { color: var(--green); }
+.ai-inv-meta .bad { color: var(--red); }
 
 .foot-note { text-align: center; font-size: 12px; color: var(--text-3); margin-top: 18px; }
 
