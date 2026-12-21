@@ -41,10 +41,12 @@ def build_engine(database_url: str) -> Engine:
 
 
 def init_db(engine: Engine) -> None:
-    """建表。先导入 app.models 以确保全部模型注册进 Base.metadata。"""
+    """建表并应用版本化迁移。先导入 app.models 以确保全部模型注册进 Base.metadata。"""
     import app.models  # noqa: F401  # 注册模型
+    from app.migrations import run_migrations
 
     Base.metadata.create_all(engine)
+    run_migrations(engine)
 
 
 def make_session_factory(engine: Engine) -> sessionmaker:

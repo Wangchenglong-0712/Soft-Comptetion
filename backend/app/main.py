@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -21,10 +22,19 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
 
-from app.api import cards, demo, flight, me, orders, receipts, reminders, status, users, ws
+from app import __version__
+from app.api import cards, demo, flight, health, me, orders, receipts, reminders, status, users, ws
 from app.api.deps import require_admin
 from app.db import build_engine, init_db, make_session_factory
+from app.diagnostics import collect_config_warnings, sanitize_database_url
+from app.observability import (
+    RequestContextMiddleware,
+    configure_logging,
+    register_error_handlers,
+)
 from app.runtime import Runtime, build_runtime
+
+logger = logging.getLogger(__name__)
 
 # frontend/dist 由 vite build 生成；不存在则纯 API 模式（测试环境）
 FRONTEND_DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
@@ -37,6 +47,15 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
     async def lifespan(app: FastAPI):
         rt = runtime or _build_demo_runtime()
         app.state.runtime = rt
+        configure_logging(rt.settings)
+        logger.info(
+            "startup version=%s env=%s database=%s",
+            __version__,
+            rt.settings.env,
+            sanitize_database_url(rt.settings.database_url),
+        )
+        for warning in collect_config_warnings(rt.settings):
+            logger.warning("config_warning: %s", warning)
         # 引擎同步层 -> WS 异步广播的桥：绑定事件循环
         rt.ws_notifier.bind_loop(asyncio.get_running_loop())
         # 清扫器后台任务：卡片超时释放 / 有效期放弃 / 临近截止提醒
@@ -60,12 +79,17 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
 
     app = FastAPI(
         title="wait4you · 替你等",
-        version="0.3.0",
+        description="实时机票盯守与官方链接购买辅助（先问后买、AI 不代付、全链路可审计）",
+        version=__version__,
         lifespan=lifespan,
     )
     # 传输层优化：响应压缩（API JSON / 静态 JS CSS 均受益）
     app.add_middleware(GZipMiddleware, minimum_size=800)
+    # 可观测性/错误信封：请求 ID 追踪 + 访问日志（不记录凭据/查询串）
+    app.add_middleware(RequestContextMiddleware)
+    register_error_handlers(app)
 
+    app.include_router(health.router)
     app.include_router(users.router, prefix="/api")
     app.include_router(orders.router, prefix="/api")
     app.include_router(reminders.router, prefix="/api")
@@ -77,10 +101,6 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
     app.include_router(demo.router, prefix="/api", dependencies=[Depends(require_admin)])
     app.include_router(flight.router, prefix="/api", dependencies=[Depends(require_admin)])
     app.include_router(ws.router)
-
-    @app.get("/health")
-    def health() -> dict[str, str]:
-        return {"status": "ok", "service": "wait4you"}
 
     _mount_spa(app)
     return app
@@ -122,7 +142,7 @@ def _mount_spa(app: FastAPI) -> None:
     @app.get("/{full_path:path}", include_in_schema=False)
     def spa_fallback(full_path: str) -> FileResponse:
         # API 与静态资源各自已有处理器；这里只服务前端路由（/u 用户端、/admin 管理员端）
-        if full_path.startswith(("api/", "assets/", "health")):
+        if full_path.startswith(("api/", "assets/", "health", "ready")):
             raise HTTPException(status_code=404)
         return FileResponse(index_html)
 

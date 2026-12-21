@@ -6,10 +6,9 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-import app.models  # noqa: F401  # 确保全部模型注册进 Base.metadata
 from app.config import Settings
+from app.db import init_db
 from app.main import create_app
-from app.models.base import Base
 from app.runtime import build_runtime
 
 
@@ -29,7 +28,7 @@ def db_engine():
         connect_args={"check_same_thread": False},
         poolclass=StaticPool,
     )
-    Base.metadata.create_all(engine)
+    init_db(engine)
     yield engine
     engine.dispose()
 

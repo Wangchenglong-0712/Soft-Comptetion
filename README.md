@@ -107,6 +107,15 @@ C:\miniconda3\envs\dasai\python.exe -X utf8 backend\scripts\smoke_demo.py
 | **用户端闭环补全** | 每条委托可展开回执时间线；已成交单可下载 `.ics` 加日历；历史决策卡可回看；多笔待付款锁价单全部展示；系统通知权限引导 + 断线轮询兜底 |
 | **出行提醒助手（乘机必备）** | 已成交机票单自动生成「出行清单」：身份证/护照、充电宝（随身≤100Wh 不托运）、液体≤100ml、打火机禁带、常用药、钥匙等，并按**目的地天气**加伞/外套/防晒/薄外套，晚间航班加颈枕；支持勾选「已准备」、自定义增删（上限 20 项）；订票成功 / 出发前一天 / 出发当天（06:00 后）通过 WS + 可选 Webhook 推送并写回执，免打扰时段顺延，重启/重置不重复提醒 |
 
+## 工程化与质量保障（详见 `docs/工程化说明.md`）
+
+- **一键质量门禁**：`powershell -ExecutionPolicy Bypass -File scripts\quality.ps1` → 编译检查 + 隔离临时 SQLite 的迁移 upgrade/check + 341 项零网络 pytest + 前端生产构建；CI 同样增加 compileall 与迁移检查，全部只用既有 conda/npm 依赖。
+- **版本化数据库迁移**：`schema_migrations` 记录版本；`python -X utf8 -m app.migrate status|upgrade|check`；SQLite 显式事务性 DDL，失败整批回滚不记版本；新库/旧库统一由 `init_db` 自动建表并应用迁移。
+- **可观测性**：每个 HTTP 请求生成/透传 `X-Request-ID`（响应头回写），访问日志只记方法/路径/状态/耗时（不记录凭据与查询串）；错误统一 JSON 信封（保留 `detail`，追加 `error` 与 `request_id`）；`LOG_JSON=true` 输出结构化 JSON 日志。
+- **运维探针**：`GET /health` 保持存活探针原契约；新增 `GET /ready` 检查数据库 + 迁移版本，返回 `version / schema_version / real_flight_ready / warnings`（失败 503）。启动时输出配置告警（默认口令、真实巡检未启用、缺 Webhook 等）。
+- **配置边界校验**：`config.py` 对巡检周期/阈值/窗口/限流/日志级别/免打扰时段成对配置做启动即失败校验。
+- **工程文档**：`docs/工程化说明.md`（迁移新增方式、错误信封、日志字段、就绪探针、部署/备份建议、文件索引）。
+
 ## W3 高优先级创新 A 组（已实现，纯本地增量、零新依赖）
 
 | 能力 | 实现要点 | 入口 / 接口 |
@@ -153,7 +162,7 @@ C:\miniconda3\envs\dasai\python.exe -X utf8 backend\scripts\smoke_demo.py
 - **AI**：DeepSeek（一句话 → 结构化委托单，JSON mode + 规则兜底）· 高德天气（真实世界点缀，Mock 与真实票价卡均支持）
 - **前端**：Vue 3 · Vite（单工程两端 `/u` 用户端 + `/admin` 管理员端，构建产物由后端单端口托管；PWA manifest + 图标）
 - **安全**：匿名用户身份（`users` 表只存口令摘要）+ 资源归属校验 + 首帧 WS 鉴权 + 按 IP 限流 + 入参边界校验
-- **质量**：331 项 pytest（LLM/天气/Webhook 全部 MockTransport 零网络，内存 SQLite 零落盘；含 W3 审计链/来源健康熔断/等待洞察专项测试）；`smoke_demo.py` 真实服务冒烟（覆盖审计链、来源健康、等待体检、我的数据导出/删除）；GitHub Actions CI（后端测试 + 冒烟 + 前端构建）
+- **质量**：341 项 pytest（LLM/天气/Webhook 全部 MockTransport 零网络，内存 SQLite 零落盘；含 W3 审计链/来源健康熔断/等待洞察专项测试）；`smoke_demo.py` 真实服务冒烟（覆盖审计链、来源健康、等待体检、我的数据导出/删除）；GitHub Actions CI（后端测试 + 冒烟 + 前端构建）
 - **交互入口（Demo 样例）**：手机 H5/PWA + PC 管理端 + 飞书/Lark 群机器人推送；重点是交互适配器层（统一契约/渠道身份绑定/入站回调基座/扩展开发指南待 W1–W4 完善），开发者可扩展到任意交互界面
 - **扩展性**：票务/餐厅等品类引擎已验证（跨品类 mock 保留），本次聚焦机票深耕
 
@@ -164,7 +173,9 @@ backend/           FastAPI 后端（engines 五大引擎 / api 路由 / services
 frontend/          Vue3 双端界面（src/views/UserView · AdminView，src/components/PriceTrendChart 等，public/ PWA 资源；含等待体检弹层、我的数据、审计链标记、来源健康面板）
 docs/项目计划书.md  项目计划书（项目概述/技术方案/项目计划）
 docs/设计方案.md    系统设计（架构/状态机/演示脚本/评审对照）
-.github/workflows/ci.yml   CI：pytest + 冒烟 + 前端构建
+docs/工程化说明.md  工程化：质量门禁/迁移/可观测性/就绪探针/配置校验/运维建议
+scripts/quality.ps1  本地质量门禁（compileall + 迁移 + pytest + 前端构建）
+.github/workflows/ci.yml   CI：compileall + 迁移检查 + pytest + 冒烟 + 前端构建
 环境说明.txt        conda 环境（dasai）与全部命令
 启动演示.ps1        一键启动（智能重建前端 + 局域网服务 + 启动前提醒）
 ```

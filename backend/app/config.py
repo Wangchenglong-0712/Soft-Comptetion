@@ -1,61 +1,72 @@
-"""应用配置：从环境变量 / .env 加载；密钥绝不硬编码、绝不入库。"""
+"""应用配置：从环境变量 / .env 加载；密钥绝不硬编码、绝不入库。
+
+工程化约束：数值/范围在进程启动时由 pydantic 校验（快速失败）；非法阈值直接拒绝启动，
+避免运行期出现负周期、除零或只配置了一半的免打扰时段。
+"""
+
+from __future__ import annotations
 
 from functools import lru_cache
 
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    """全局配置项。"""
+    """全局配置项（带边界校验）。"""
 
-    app_name: str = "wait4you"
-    env: str = "dev"
+    app_name: str = Field(default="wait4you", min_length=1, max_length=64)
+    env: str = Field(default="dev", min_length=1, max_length=32)
     # 后台清扫器（卡片超时/有效期/提醒/等待洞察）；测试可关闭以保证内存库单连接下的确定性
     background_sweeper_enabled: bool = True
     # 相对 backend/ 运行目录；*.db 已在 .gitignore 中
-    database_url: str = "sqlite:///data/wait4you.db"
+    database_url: str = Field(default="sqlite:///data/wait4you.db", min_length=1)
+
+    # 日志：级别与输出格式（JsonFormatter 便于日志采集；默认人类可读）
+    log_level: str = "INFO"
+    log_json: bool = False
 
     # DeepSeek（委托单解析用，W2 接入；key 只从环境变量或 .env 读取）
     deepseek_api_key: str | None = None
     deepseek_base_url: str = "https://api.deepseek.com"
     deepseek_model: str = "deepseek-chat"
-    deepseek_timeout_seconds: float = 8.0
+    deepseek_timeout_seconds: float = Field(default=8.0, ge=0.1, le=120.0)
 
     # 高德开放平台（W5 真实公共 API 点缀预留）
     gaode_api_key: str | None = None
 
     # 真实盯票（飞猪 FlyAI CLI，dasai 环境内全局 npm 包）
     real_flight_enabled: bool = False
-    real_flight_interval_seconds: float = 1800.0
+    real_flight_interval_seconds: float = Field(default=1800.0, gt=0, le=86400.0)
     flyai_cli_path: str = "C:/miniconda3/envs/dasai/flyai.cmd"
 
     # 数据源健康度与熔断（W3 创新点 15）：连续失败 / 窗口失败率触发 open，退避按巡检周期 1×/2×/4×
     source_health_enabled: bool = True
-    source_health_failure_threshold: int = 3
-    source_health_failure_rate_threshold: float = 0.5
-    source_health_window_size: int = 10
-    source_health_window_min_samples: int = 4
-    source_health_max_backoff_factor: float = 4.0
+    source_health_failure_threshold: int = Field(default=3, ge=1, le=100)
+    source_health_failure_rate_threshold: float = Field(default=0.5, gt=0.0, le=1.0)
+    source_health_window_size: int = Field(default=10, ge=1, le=1000)
+    source_health_window_min_samples: int = Field(default=4, ge=1, le=1000)
+    source_health_max_backoff_factor: float = Field(default=4.0, ge=1.0, le=64.0)
     # 可选：数据源熔断异常的管理员专用 Webhook（仅管理员告警，不下发给用户端）
     source_health_alert_webhook_url: str | None = None
 
     # 等待洞察 / What-if（W3 创新点 12）
     wait_insight_enabled: bool = True
-    wait_insight_history_days: int = 14
-    wait_insight_no_hit_hours: float = 24.0
-    wait_insight_pre_departure_days: int = 2
+    wait_insight_history_days: int = Field(default=14, ge=1, le=90)
+    wait_insight_no_hit_hours: float = Field(default=24.0, ge=1.0, le=720.0)
+    wait_insight_pre_departure_days: int = Field(default=2, ge=0, le=14)
 
     # 免打扰时段（本地时间小时；如 23 → 7 表示 23:00–07:00 不推新卡，继续蹲守）
-    quiet_hours_start: int | None = None
-    quiet_hours_end: int | None = None
+    quiet_hours_start: int | None = Field(default=None, ge=0, le=23)
+    quiet_hours_end: int | None = Field(default=None, ge=0, le=23)
 
     # 管理员端口令（管理员端接口与 WebSocket 凭此鉴权；用户端凭匿名用户口令）
-    admin_token: str = "wait4you-admin"
+    admin_token: str = Field(default="wait4you-admin", min_length=1, max_length=200)
 
     # 限流（每 IP 每分钟）：LLM 解析/改单、匿名注册、用户主动查询真实价
-    llm_rate_limit_per_minute: int = 30
-    register_rate_limit_per_minute: int = 10
-    real_poll_rate_limit_per_minute: int = 3
+    llm_rate_limit_per_minute: int = Field(default=30, ge=1, le=10_000)
+    register_rate_limit_per_minute: int = Field(default=10, ge=1, le=10_000)
+    real_poll_rate_limit_per_minute: int = Field(default=3, ge=1, le=10_000)
 
     # 可选：真实推送 Webhook（群机器人/自建网关）。为空则只走 WebSocket + 页面内/系统通知
     notify_webhook_url: str | None = None
@@ -63,6 +74,24 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env", env_file_encoding="utf-8", extra="ignore"
     )
+
+    @field_validator("log_level")
+    @classmethod
+    def _normalize_log_level(cls, value: str) -> str:
+        normalized = value.strip().upper()
+        if normalized not in {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}:
+            raise ValueError("LOG_LEVEL 必须是 DEBUG/INFO/WARNING/ERROR/CRITICAL 之一")
+        return normalized
+
+    @model_validator(mode="after")
+    def _validate_cross_fields(self) -> "Settings":
+        if (self.quiet_hours_start is None) != (self.quiet_hours_end is None):
+            raise ValueError("QUIET_HOURS_START 与 QUIET_HOURS_END 必须同时配置或同时留空")
+        if self.source_health_window_min_samples > self.source_health_window_size:
+            raise ValueError(
+                "SOURCE_HEALTH_WINDOW_MIN_SAMPLES 不能大于 SOURCE_HEALTH_WINDOW_SIZE"
+            )
+        return self
 
 
 @lru_cache

@@ -31,6 +31,14 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install fastapi "uvicorn[standard]" websockets sqlalchemy pydantic pydantic-settings python-dotenv httpx pytest
 
+      - name: Compile check
+        run: python -X utf8 -m compileall -q app tests scripts
+
+      - name: DB migration upgrade + check (SQLite file in CI)
+        run: |
+          python -X utf8 -m app.migrate upgrade
+          python -X utf8 -m app.migrate check
+
       - name: Run pytest (zero network, in-memory SQLite)
         run: python -X utf8 -m pytest -q
 
