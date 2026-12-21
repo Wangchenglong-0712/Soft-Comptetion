@@ -7,9 +7,13 @@
 from __future__ import annotations
 
 from functools import lru_cache
+from pathlib import Path
 
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# 固定读取 backend/.env（与启动目录无关），避免从仓库根目录启动时漏载 DeepSeek / 高德 Key
+_ENV_FILE = Path(__file__).resolve().parents[1] / ".env"
 
 
 class Settings(BaseSettings):
@@ -110,7 +114,7 @@ class Settings(BaseSettings):
     notify_webhook_url: str | None = None
 
     model_config = SettingsConfigDict(
-        env_file=".env", env_file_encoding="utf-8", extra="ignore"
+        env_file=str(_ENV_FILE), env_file_encoding="utf-8", extra="ignore"
     )
 
     @field_validator("log_level")

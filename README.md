@@ -116,7 +116,7 @@ C:\miniconda3\envs\dasai\python.exe -X utf8 backend\scripts\smoke_demo.py
 
 ## 工程化与质量保障（详见 `docs/工程化说明.md`）
 
-- **一键质量门禁**：`powershell -ExecutionPolicy Bypass -File scripts\quality.ps1` → 编译检查 + 隔离临时 SQLite 的迁移 upgrade/check + 373 项零网络 pytest + 前端生产构建；CI 同样增加 compileall 与迁移检查，全部只用既有 conda/npm 依赖。
+- **一键质量门禁**：`powershell -ExecutionPolicy Bypass -File scripts\quality.ps1` → 编译检查 + 隔离临时 SQLite 的迁移 upgrade/check + 374 项零网络 pytest + 前端生产构建；CI 同样增加 compileall 与迁移检查，全部只用既有 conda/npm 依赖。
 - **版本化数据库迁移**：`schema_migrations` 记录版本；`python -X utf8 -m app.migrate status|upgrade|check`；SQLite 显式事务性 DDL，失败整批回滚不记版本；新库/旧库统一由 `init_db` 自动建表并应用迁移。
 - **可观测性**：每个 HTTP 请求生成/透传 `X-Request-ID`（响应头回写），访问日志只记方法/路径/状态/耗时（不记录凭据与查询串）；错误统一 JSON 信封（保留 `detail`，追加 `error` 与 `request_id`）；`LOG_JSON=true` 输出结构化 JSON 日志。
 - **运维探针**：`GET /health` 保持存活探针原契约；新增 `GET /ready` 检查数据库 + 迁移版本，返回 `version / schema_version / real_flight_ready / warnings`（失败 503）。启动时输出配置告警（默认口令、真实巡检未启用、缺 Webhook 等）。
@@ -181,7 +181,7 @@ C:\miniconda3\envs\dasai\python.exe -X utf8 backend\scripts\smoke_demo.py
 - **AI**：DeepSeek（AI 帮填草稿/行程自然语言增强，JSON mode，失败自动降级）· 本地端侧小模型（字符哈希 + 多项逻辑回归意图分类 + 槽位抽取，离线可用）· 可选 OpenAI 兼容视觉模型（截图/行程图片识别，未配置自动跳过）· 高德天气（真实世界点缀）· 本地统计学习（价格趋势/时机评分）· AI 调用审计与数字事实护栏
 - **前端**：Vue 3 · Vite（单工程两端 `/u` 用户端 + `/admin` 管理员端，构建产物由后端单端口托管；PWA manifest + 图标）
 - **安全**：匿名用户身份（`users` 表只存口令摘要）+ 资源归属校验 + 首帧 WS 鉴权 + 按 IP 限流 + 入参边界校验
-- **质量**：373 项 pytest（LLM/天气/Webhook 全部 MockTransport 零网络，内存 SQLite 零落盘；含 W3 审计链/来源健康熔断/等待洞察专项测试）；`smoke_demo.py` 真实服务冒烟（覆盖审计链、来源健康、等待体检、我的数据导出/删除）；GitHub Actions CI（后端测试 + 冒烟 + 前端构建）
+- **质量**：374 项 pytest（LLM/天气/Webhook 全部 MockTransport 零网络，内存 SQLite 零落盘；含 W3 审计链/来源健康熔断/等待洞察专项测试）；`smoke_demo.py` 真实服务冒烟（覆盖审计链、来源健康、等待体检、我的数据导出/删除）；GitHub Actions CI（后端测试 + 冒烟 + 前端构建）
 - **交互入口（Demo 样例）**：手机 H5/PWA + PC 管理端 + 飞书/Lark 群机器人推送；重点是交互适配器层（统一契约/渠道身份绑定/入站回调基座/扩展开发指南待 W1–W4 完善），开发者可扩展到任意交互界面
 - **扩展性**：票务/餐厅等品类引擎已验证（跨品类 mock 保留），本次聚焦机票深耕
 

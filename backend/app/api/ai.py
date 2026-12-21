@@ -38,6 +38,7 @@ def ai_status(rt: Runtime = Depends(get_runtime)) -> dict:
         "forecast_enabled": bool(rt.settings.ai_forecast_enabled),
         "trip_plan_enabled": bool(rt.settings.ai_trip_plan_enabled),
         "shared_delegation_enabled": bool(rt.settings.ai_shared_delegation_enabled),
+        "weather_available": bool(rt.settings.gaode_api_key),
         "feishu_bot_configured": bool(rt.feishu_client.configured),
         "feishu_inbound_enabled": True,
         "features": [

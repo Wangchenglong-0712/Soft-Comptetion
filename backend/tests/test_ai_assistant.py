@@ -68,6 +68,7 @@ def test_local_intent_model_and_draft_offline():
 def test_ai_draft_api_uses_local_model_when_no_cloud_key(user_client, client):
     status = user_client.get("/api/ai/status").json()
     assert status["cloud_llm_available"] is False
+    assert status["weather_available"] is False
     assert status["local_model"]["available"] is True
     assert status["local_model"]["version"] == "ww-local-intent-v1"
     assert "local_fallback_model" in status["features"]
@@ -203,6 +204,17 @@ def test_cloud_llm_then_local_fallback_and_vision_in_service(session_factory):
     assert result4["image_used"] is False
     assert "vision boom" in (result4["image_note"] or "")
     assert result4["source"] == "local_model"
+
+
+def test_env_file_path_is_fixed_to_backend_directory():
+    from pathlib import Path
+
+    from app.config import Settings
+
+    env_file = Path(str(Settings.model_config.get("env_file")))
+    assert env_file.is_absolute()
+    assert env_file.name == ".env"
+    assert env_file.parent.name == "backend"
 
 
 def test_cloud_client_sends_expected_request():

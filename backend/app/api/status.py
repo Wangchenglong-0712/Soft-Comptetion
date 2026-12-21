@@ -28,6 +28,7 @@ def service_status(rt: Runtime = Depends(get_runtime)) -> dict:
         "ai_local_model_available": rt.local_ai.available,
         "ai_local_model": rt.local_ai.info().get("version"),
         "ai_vision_available": bool(rt.settings.ai_vision_api_key),
+        "weather_available": bool(rt.settings.gaode_api_key),
         "ai_forecast_enabled": bool(rt.settings.ai_forecast_enabled),
         "ai_trip_plan_enabled": bool(rt.settings.ai_trip_plan_enabled),
         "ai_preference_enabled": bool(rt.settings.ai_preference_enabled),
