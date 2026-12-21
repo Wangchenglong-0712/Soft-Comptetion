@@ -45,6 +45,8 @@ def runtime(session_factory):
         session_factory,
         settings=Settings(
             database_url="sqlite://",
+            deepseek_api_key=None,
+            ai_vision_api_key=None,
             gaode_api_key=None,
             real_flight_enabled=False,
             background_sweeper_enabled=False,

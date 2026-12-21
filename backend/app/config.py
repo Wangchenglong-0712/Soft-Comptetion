@@ -49,11 +49,12 @@ class Settings(BaseSettings):
     ai_forecast_history_days: int = Field(default=30, ge=7, le=180)
     # 长期偏好记忆（从本人委托/改单行为学习，显式可编辑/清空）
     ai_preference_enabled: bool = True
-    # 多模态行程规划（可选 OpenAI 兼容视觉模型；未配置时仅用文本/订单事实）
+    # 多模态行程规划（默认接 DeepSeek deepseek-flash，复用 DEEPSEEK_API_KEY；
+    # 也可单独配置 OpenAI 兼容视觉模型）
     ai_trip_plan_enabled: bool = True
-    ai_vision_base_url: str = "https://api.openai.com/v1"
+    ai_vision_base_url: str = "https://api.deepseek.com"
     ai_vision_api_key: str | None = None
-    ai_vision_model: str = "gpt-4o-mini"
+    ai_vision_model: str = "deepseek-flash"
     ai_vision_timeout_seconds: float = Field(default=20.0, ge=0.1, le=120.0)
     ai_max_image_bytes: int = Field(default=2_000_000, ge=1024, le=10_000_000)
     # 共享委托/搭子偏好协调

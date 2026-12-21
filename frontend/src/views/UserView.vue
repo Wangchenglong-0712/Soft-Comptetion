@@ -1996,7 +1996,7 @@ onUnmounted(() => {
         <div class="ai-draft-box">
           <div class="ai-draft-head">
             <b>✨ AI 帮填</b>
-            <span class="ai-mode">{{ serviceStatus && serviceStatus.ai_cloud_available ? ('云端大模型' + (serviceStatus.weather_available ? ' + 高德天气' : '') + '已启用 · 失败自动降级本地端侧模型') : '云端未配置 · 使用本地端侧模型（离线可用）' }}{{ serviceStatus && serviceStatus.ai_cloud_available && serviceStatus.weather_available ? '' : (serviceStatus && serviceStatus.weather_available ? ' · 高德天气已启用' : '') }}</span>
+            <span class="ai-mode">{{ serviceStatus && serviceStatus.ai_cloud_available ? ('云端大模型' + (serviceStatus.ai_vision_available ? ' + 多模态 ' + (serviceStatus.ai_vision_model || 'deepseek-flash') : '') + (serviceStatus.weather_available ? ' + 高德天气' : '') + '已启用 · 失败自动降级本地端侧模型') : ('云端未配置 · 使用本地端侧模型（离线可用）' + (serviceStatus && serviceStatus.weather_available ? ' · 高德天气已启用' : '')) }}</span>
           </div>
           <textarea
             v-model="aiDraftText"

@@ -106,7 +106,16 @@ def build_runtime(
     ws_notifier = WSNotifier(ws_manager)
 
     # 没配 DeepSeek key 时直接走规则解析，不发起注定失败的外网调用（也避免等待超时）
-    llm = DeepSeekClient(settings) if (with_llm and settings.deepseek_api_key) else None
+    if with_llm:
+        llm = DeepSeekClient(settings) if settings.deepseek_api_key else None
+        vision_key_ready = bool(
+            settings.ai_vision_api_key
+            or ("deepseek" in settings.ai_vision_base_url.lower() and settings.deepseek_api_key)
+        )
+        vision = VisionClient(settings) if vision_key_ready else None
+    else:
+        llm = None
+        vision = None
     parser = OrderParser(llm)
     order_service = OrderService(session_factory)
     audit_chain = AuditChainService(session_factory)
@@ -232,7 +241,6 @@ def build_runtime(
     local_ai = LocalAIEngine(enabled=settings.local_ai_enabled)
     ai_audit = AIAuditService(session_factory, enabled=settings.ai_audit_enabled)
     preferences = PreferenceMemoryService(session_factory, enabled=settings.ai_preference_enabled)
-    vision = VisionClient(settings) if settings.ai_vision_api_key else None
     assistant = AIAssistantService(
         settings,
         parser=parser,

@@ -176,8 +176,8 @@ class TripPlanningService:
         return order, facts
 
     def _vision_extract(self, image_b64: str, media_type: str) -> dict:
-        if self._vision is None or not self._settings.ai_vision_api_key:
-            raise LLMError("未配置多模态模型（AI_VISION_API_KEY）")
+        if self._vision is None or not getattr(self._vision, "configured", True):
+            raise LLMError("未配置多模态模型（AI_VISION_API_KEY 或 DEEPSEEK_API_KEY + deepseek-flash）")
         prompt = (
             "你是「望航」的行程图片识别器。请从图片（酒店/机票/行程/聊天截图）中提取与出行相关的信息。"
             "只输出 JSON：{\"recognized_text\": \"...\", \"facts\": [{\"title\": \"...\", \"detail\": \"...\"}], "

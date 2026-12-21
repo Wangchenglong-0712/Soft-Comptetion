@@ -206,6 +206,115 @@ def test_cloud_llm_then_local_fallback_and_vision_in_service(session_factory):
     assert result4["source"] == "local_model"
 
 
+def test_vision_defaults_to_deepseek_flash_and_reuses_deepseek_key():
+    import httpx
+
+    from app.services.llm_client import VisionClient
+
+    captured = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(request)
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": '{"recognized_text":"MF1001"}'}}]},
+        )
+
+    settings = Settings(
+        deepseek_api_key="sk-deepseek-test",
+        deepseek_base_url="http://testserver",
+        ai_vision_base_url="http://testserver",
+        ai_vision_api_key=None,
+    )
+    # 仅当 base_url 指向 DeepSeek 时才复用 DEEPSEEK_API_KEY
+    settings_deepseek = Settings(
+        deepseek_api_key="sk-deepseek-test",
+        ai_vision_api_key=None,
+    )
+    assert settings_deepseek.ai_vision_model == "deepseek-flash"
+    assert settings_deepseek.ai_vision_base_url == "https://api.deepseek.com"
+
+    deepseek_settings = Settings(
+        deepseek_api_key="sk-deepseek-test",
+        ai_vision_base_url="https://api.deepseek.com",
+        ai_vision_api_key=None,
+        ai_vision_model="deepseek-flash",
+    )
+    http = httpx.Client(transport=httpx.MockTransport(handler), base_url="http://testserver")
+    client = VisionClient(deepseek_settings, http)
+    assert client.configured is True
+    assert client.model == "deepseek-flash"
+    data = client.extract_json("sys", "识别图片", "aGVsbG8=", "image/png")
+    assert data["recognized_text"] == "MF1001"
+    request = captured[0]
+    assert request.url.path == "/chat/completions"
+    assert request.headers["Authorization"] == "Bearer sk-deepseek-test"
+    import json as _json
+
+    body = _json.loads(request.content)
+    assert body["model"] == "deepseek-flash"
+    assert body["response_format"] == {"type": "json_object"}
+    assert body["messages"][1]["content"][1]["type"] == "image_url"
+
+    # 独立的非 DeepSeek 视觉 Key 不会被 DeepSeek Key 误用
+    other = VisionClient(settings, http)
+    assert other.configured is False
+
+
+def test_vision_client_parses_markdown_fenced_json():
+    import httpx
+
+    from app.services.llm_client import VisionClient
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": '```json\n{"recognized_text": "福州-成都", "route": "福州-成都"}\n```'
+                        }
+                    }
+                ]
+            },
+        )
+
+    settings = Settings(
+        deepseek_api_key="sk-deepseek-test",
+        ai_vision_base_url="https://api.deepseek.com",
+        ai_vision_api_key=None,
+    )
+    http = httpx.Client(transport=httpx.MockTransport(handler), base_url="http://testserver")
+    client = VisionClient(settings, http)
+    assert client.extract_json("sys", "识别", "aGVsbG8=")["route"] == "福州-成都"
+
+
+def test_runtime_wires_deepseek_flash_vision_with_cloud_llm(session_factory):
+    from sqlalchemy.orm import sessionmaker
+
+    from app.runtime import build_runtime
+
+    settings = Settings(
+        database_url="sqlite://",
+        deepseek_api_key="sk-deepseek-test",
+        ai_vision_api_key=None,
+        background_sweeper_enabled=False,
+    )
+    rt = build_runtime(session_factory, settings=settings, with_llm=True)
+    assert rt.vision is not None
+    assert rt.vision.model == "deepseek-flash"
+    assert rt.vision.configured is True
+    status = rt.assistant.status()
+    assert status["vision_available"] is True
+    assert status["vision_model"] == "deepseek-flash"
+    assert status["vision_provider"] == "deepseek"
+    # 测试/未启用云端时 with_llm=False 不装配视觉客户端，避免误触网络
+    rt_off = build_runtime(session_factory, settings=settings, with_llm=False)
+    assert rt_off.vision is None
+    assert rt_off.assistant.status()["vision_available"] is False
+
+
 def test_env_file_path_is_fixed_to_backend_directory():
     from pathlib import Path
 

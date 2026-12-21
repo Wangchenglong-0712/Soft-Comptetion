@@ -35,7 +35,8 @@ def _vision_prompt(today) -> str:
 - flight_no: 航班号（没有填 null）
 - time_pref: "早"|"午"|"晚"|null
 - notes: 其他值得注意的信息（如酒店、同行人、时间）
-规则：只提取图片明确出现的信息，绝不编造；日期不确定就填 null。"""
+规则：只提取图片明确出现的信息，绝不编造；未标年份的月日按今天之后的最近未来日期补全年份
+（例如今天是 2026-12-21 时，2月14日 → 2027-02-14）；无法确定日期填 null。"""
 
 
 def _draft_summary(spec: dict) -> str:
@@ -116,7 +117,7 @@ class AIAssistantService:
 
         # 1) 可选多模态识别（配置了视觉模型才调用；失败优雅降级）
         if image_b64:
-            if self._vision is not None and self._settings.ai_vision_api_key:
+            if self._vision is not None and getattr(self._vision, "configured", True):
                 v_started = time.monotonic()
                 try:
                     data = self._vision.extract_json(
@@ -166,7 +167,10 @@ class AIAssistantService:
                         detail={"error": str(exc)[:200]},
                     )
             else:
-                image_note = "未配置多模态模型（AI_VISION_API_KEY），本次仅使用文字与订单信息"
+                image_note = (
+                    "未配置多模态模型（AI_VISION_API_KEY 或 DEEPSEEK_API_KEY + deepseek-flash），"
+                    "本次仅使用文字与订单信息"
+                )
 
         if not raw_text and not image_used:
             return {
@@ -347,8 +351,13 @@ class AIAssistantService:
             "assistant_enabled": bool(self._settings.ai_assistant_enabled),
             "cloud_llm_available": self._llm is not None,
             "cloud_model": getattr(self._llm, "model", None) if self._llm else None,
-            "vision_available": bool(self._vision is not None and self._settings.ai_vision_api_key),
-            "vision_model": self._settings.ai_vision_model if self._settings.ai_vision_api_key else None,
+            "vision_available": self._vision is not None,
+            "vision_model": self._settings.ai_vision_model if self._vision is not None else None,
+            "vision_provider": (
+                "deepseek"
+                if self._vision is not None and "deepseek" in self._settings.ai_vision_base_url.lower()
+                else ("openai_compatible" if self._vision is not None else None)
+            ),
             "local_model": self._local.info(),
             "audit_enabled": bool(self._audit and self._audit.enabled),
             "preference_memory_enabled": bool(

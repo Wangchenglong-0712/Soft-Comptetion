@@ -41,7 +41,7 @@
 - **管理员端**（PC）：`http://<本机IP>:8000/admin` —— 需管理员口令（默认 `wingwatch-admin`，见 `backend/.env` 的 `ADMIN_TOKEN`，部署前请修改）：全部用户任务 / 实时动态 / 审计记录 / 真巡检 / **AI 调用审计** / 演示工具
 - 旧链接 `/m`、`/board` 自动跳转到新入口；启动脚本会在前端源码更新时自动重建，并优先选择默认路由网卡打印局域网地址
 
-无 key 也能跑：AI 帮填优先云端 DeepSeek/可选视觉模型，未配置或失败时自动降级到**本地端侧小模型**（字符哈希 + 多项逻辑回归意图分类 + 槽位抽取，权重文件随仓库提供，离线可用）再降级规则模板；价格预测/时机评分与本地行程规划本身零网络；天气增强缺失时自动跳过，演示不中断。
+无 key 也能跑：AI 帮填优先云端 DeepSeek（`deepseek-chat` 文本解析 + `deepseek-flash` 多模态识别，默认复用 `DEEPSEEK_API_KEY`），未配置或失败时自动降级到**本地端侧小模型**（字符哈希 + 多项逻辑回归意图分类 + 槽位抽取，权重文件随仓库提供，离线可用）再降级规则模板；价格预测/时机评分与本地行程规划本身零网络；天气增强缺失时自动跳过，演示不中断。
 
 **手机通知与真实推送（可选）**
 - 页面内实时提醒通过 WebSocket 推送；点击「开启通知」可授权浏览器系统通知（局域网 `http://` 下多数手机浏览器不开放系统通知，HTTPS 或 localhost 才可用），WS 断开时页面每 15 秒轮询兜底。
@@ -116,7 +116,7 @@ C:\miniconda3\envs\dasai\python.exe -X utf8 backend\scripts\smoke_demo.py
 
 ## 工程化与质量保障（详见 `docs/工程化说明.md`）
 
-- **一键质量门禁**：`powershell -ExecutionPolicy Bypass -File scripts\quality.ps1` → 编译检查 + 隔离临时 SQLite 的迁移 upgrade/check + 374 项零网络 pytest + 前端生产构建；CI 同样增加 compileall 与迁移检查，全部只用既有 conda/npm 依赖。
+- **一键质量门禁**：`powershell -ExecutionPolicy Bypass -File scripts\quality.ps1` → 编译检查 + 隔离临时 SQLite 的迁移 upgrade/check + 377 项零网络 pytest + 前端生产构建；CI 同样增加 compileall 与迁移检查，全部只用既有 conda/npm 依赖。
 - **版本化数据库迁移**：`schema_migrations` 记录版本；`python -X utf8 -m app.migrate status|upgrade|check`；SQLite 显式事务性 DDL，失败整批回滚不记版本；新库/旧库统一由 `init_db` 自动建表并应用迁移。
 - **可观测性**：每个 HTTP 请求生成/透传 `X-Request-ID`（响应头回写），访问日志只记方法/路径/状态/耗时（不记录凭据与查询串）；错误统一 JSON 信封（保留 `detail`，追加 `error` 与 `request_id`）；`LOG_JSON=true` 输出结构化 JSON 日志。
 - **运维探针**：`GET /health` 保持存活探针原契约；新增 `GET /ready` 检查数据库 + 迁移版本，返回 `version / schema_version / real_flight_ready / warnings`（失败 503）。启动时输出配置告警（默认口令、真实巡检未启用、缺 Webhook 等）。
@@ -140,7 +140,7 @@ C:\miniconda3\envs\dasai\python.exe -X utf8 backend\scripts\smoke_demo.py
 > | **P1-6 长期偏好记忆** | 从本人委托学习时段/直飞/舱等/航司/张数/预算中位数/常蹲航线（至少 2 条证据且占比≥60%），全部显式展示证据与置信度；支持手工覆盖、清空并暂停学习、重新学习；AI 帮填只在字段缺失时作为默认建议回填并标注来源 | `GET/PUT/DELETE /api/me/preferences`、`POST /api/me/preferences/refresh`；用户端「AI 记忆」 | `test_preference_memory.py` |
 > | **P1-7 跨端 / 跨应用入口** | PWA `share_target` + Service Worker 接收系统分享文本/图片并转 AI 草稿；飞书应用机器人入站回调（token 校验、url_verification、一次性 6 位绑定码、绑定后对话查委托/帮我蹲建草稿/确认/取消）；可选飞书应用凭证回复消息 | `manifest.webmanifest`、`sw.js`、`POST /api/bots/feishu/events`、`/api/me/channel-bindings/*`；用户端「跨端」 | `test_channel_bot.py` |
 > | **P2-1 本地端侧小模型降级** | 纯 Python 字符哈希 + 多项逻辑回归意图模型（权重 `app/ai_assets/local_intent_model.json`，由 `scripts/train_local_model.py` 训练导出），叠加槽位抽取与本地行程规划/解释；AI 帮填降级链：云端 LLM/视觉 → 本地模型 → 规则；`/api/ai/status` 与用户端展示当前模式 | `services/local_ai.py`、`POST /api/ai/draft`、`GET /api/ai/status` | `test_ai_assistant.py` |
-> | **P2-2 多模态 AI 行程规划** | 订单事实 + 天气 + 城市经纬度球面距离/航线说明 + 可选视觉模型图片识别 + 备注 → 时间线/建议/清单项；云端 LLM 输出做**数字事实校验**，出现事实外数字（如编造价格）即拒绝并回退本地规划；图片未识别时明确告知不编造 | `POST/GET /api/orders/{id}/trip-plan`；用户端「AI 行程规划」 | `test_trip_planning.py` |
+> | **P2-2 多模态 AI 行程规划** | 订单事实 + 天气 + 城市经纬度球面距离/航线说明 + DeepSeek `deepseek-flash` 多模态图片识别（默认复用 `DEEPSEEK_API_KEY`，也支持其他 OpenAI 兼容视觉模型）+ 备注 → 时间线/建议/清单项；云端 LLM 输出做**数字事实校验**，出现事实外数字（如编造价格）即拒绝并回退本地规划；图片未识别时明确告知不编造 | `POST/GET /api/orders/{id}/trip-plan`；用户端「AI 行程规划」 | `test_trip_planning.py` |
 > | **P2-3 家庭/搭子共享委托** | 邀请码共享（TTL 可配）、成员偏好（预算/时段/直飞/舱等/航司）、按最严格约束聚合共识并列冲突、发起人确认后走既有 `OrderService.update_order` 应用（写 `updated` 回执）、成员决策卡投票、退出/关闭；成员/发起人/非成员权限隔离 | `/api/orders/{id}/share*`、`/api/shares/*`；用户端「搭子」 | `test_shared_delegation.py` |
 > | **AI 可观测与数据主权** | `ai_invocations` 记录用途/提供方/模型/模式（云端/本地/降级/规则）/耗时/输入输出摘要/护栏与采纳；管理端「AI 审计」与用户端 `/api/ai/me/invocations`；导出审计包包含偏好/行程/绑定/AI 调用，删除数据一并彻底清理 | `GET /api/ai/invocations`、`GET /api/ai/stats`；管理端「AI 审计」 | `test_ai_assistant.py`、`test_ai_data_sovereignty.py` |
 >
@@ -178,10 +178,10 @@ C:\miniconda3\envs\dasai\python.exe -X utf8 backend\scripts\smoke_demo.py
 ## 技术栈
 
 - **后端**：Python 3.12 · FastAPI · SQLAlchemy · WebSocket（单进程同步事件总线 → 异步广播桥）
-- **AI**：DeepSeek（AI 帮填草稿/行程自然语言增强，JSON mode，失败自动降级）· 本地端侧小模型（字符哈希 + 多项逻辑回归意图分类 + 槽位抽取，离线可用）· 可选 OpenAI 兼容视觉模型（截图/行程图片识别，未配置自动跳过）· 高德天气（真实世界点缀）· 本地统计学习（价格趋势/时机评分）· AI 调用审计与数字事实护栏
+- **AI**：DeepSeek（`deepseek-chat` AI 帮填草稿/行程自然语言增强，JSON mode，失败自动降级；`deepseek-flash` 多模态识别，默认复用 `DEEPSEEK_API_KEY`）· 本地端侧小模型（字符哈希 + 多项逻辑回归意图分类 + 槽位抽取，离线可用）· 可选 OpenAI 兼容视觉模型 · 高德天气（真实世界点缀）· 本地统计学习（价格趋势/时机评分）· AI 调用审计与数字事实护栏
 - **前端**：Vue 3 · Vite（单工程两端 `/u` 用户端 + `/admin` 管理员端，构建产物由后端单端口托管；PWA manifest + 图标）
 - **安全**：匿名用户身份（`users` 表只存口令摘要）+ 资源归属校验 + 首帧 WS 鉴权 + 按 IP 限流 + 入参边界校验
-- **质量**：374 项 pytest（LLM/天气/Webhook 全部 MockTransport 零网络，内存 SQLite 零落盘；含 W3 审计链/来源健康熔断/等待洞察专项测试）；`smoke_demo.py` 真实服务冒烟（覆盖审计链、来源健康、等待体检、我的数据导出/删除）；GitHub Actions CI（后端测试 + 冒烟 + 前端构建）
+- **质量**：377 项 pytest（LLM/天气/Webhook 全部 MockTransport 零网络，内存 SQLite 零落盘；含 W3 审计链/来源健康熔断/等待洞察专项测试）；`smoke_demo.py` 真实服务冒烟（覆盖审计链、来源健康、等待体检、我的数据导出/删除）；GitHub Actions CI（后端测试 + 冒烟 + 前端构建）
 - **交互入口（Demo 样例）**：手机 H5/PWA + PC 管理端 + 飞书/Lark 群机器人推送；重点是交互适配器层（统一契约/渠道身份绑定/入站回调基座/扩展开发指南待 W1–W4 完善），开发者可扩展到任意交互界面
 - **扩展性**：票务/餐厅等品类引擎已验证（跨品类 mock 保留），本次聚焦机票深耕
 

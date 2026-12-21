@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 
 import httpx
 
@@ -76,12 +77,45 @@ class VisionClient:
         self._settings = settings
         self._api_key = settings.ai_vision_api_key
         self._base_url = settings.ai_vision_base_url.rstrip("/")
+        if not self._api_key and "deepseek" in self._base_url.lower():
+            # DeepSeek 的 deepseek-flash 同时支持多模态，默认复用 DEEPSEEK_API_KEY
+            self._api_key = settings.deepseek_api_key
         self._model = settings.ai_vision_model
         self._http = http or httpx.Client(timeout=settings.ai_vision_timeout_seconds)
 
     @property
     def model(self) -> str:
         return self._model
+
+    @property
+    def configured(self) -> bool:
+        return bool(self._api_key)
+
+    @staticmethod
+    def _parse_json_content(content) -> dict:
+        """容忍纯 JSON、Markdown ```json 代码块与前后说明文字。"""
+        if isinstance(content, list):
+            content = "".join(
+                item.get("text", "") for item in content if isinstance(item, dict)
+            )
+        text = str(content or "").strip()
+        if not text:
+            raise LLMError("多模态模型返回空内容")
+        # 去掉 ```json ... ``` 包裹
+        if text.startswith("```"):
+            text = re.sub(r"^```[a-zA-Z]*\s*", "", text)
+            text = re.sub(r"\s*```$", "", text).strip()
+        try:
+            return json.loads(text)
+        except ValueError:
+            # 兜底：截取首个 { 到最后一个 } 之间
+            start, end = text.find("{"), text.rfind("}")
+            if start >= 0 and end > start:
+                try:
+                    return json.loads(text[start : end + 1])
+                except ValueError as exc:
+                    raise LLMError(f"多模态模型输出不是合法 JSON: {exc}") from exc
+            raise LLMError("多模态模型输出不是合法 JSON") from None
 
     def extract_json(
         self, system_prompt: str, user_prompt: str, image_b64: str, media_type: str = "image/png"
@@ -101,6 +135,7 @@ class VisionClient:
                     ],
                 },
             ],
+            "response_format": {"type": "json_object"},
             "temperature": 0.1,
         }
         headers = {"Authorization": f"Bearer {self._api_key}"}
@@ -110,11 +145,7 @@ class VisionClient:
             )
             response.raise_for_status()
             content = response.json()["choices"][0]["message"]["content"]
-            if isinstance(content, list):
-                content = "".join(
-                    item.get("text", "") for item in content if isinstance(item, dict)
-                )
-            return json.loads(content)
+            return self._parse_json_content(content)
         except (httpx.HTTPError, KeyError, TypeError, ValueError, IndexError) as exc:
             raise LLMError(f"多模态模型调用失败: {exc}") from exc
 

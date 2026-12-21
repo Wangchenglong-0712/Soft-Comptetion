@@ -20,14 +20,15 @@ Python   : 3.12.16
   - sqlalchemy 2.1.10        ORM (SQLite 存储)
   - httpx 0.29.0             异步/同步 HTTP 客户端 (DeepSeek / 高德 / Webhook)
   - requests 2.34.2          同步 HTTP 客户端
-  - pytest 9.2.0             单元测试 (当前 374 项，零网络)
+  - pytest 9.2.0             单元测试 (当前 377 项，零网络)
   - python-dotenv 1.2.4       .env 密钥管理 (API Key 不入库)
   - beautifulsoup4 4.15.0    页面监控 (二期预留)
   - nodejs 22.24.0 (conda-forge)  前端构建工具链
 
 二、已安装依赖 (2026-12-21 AI+ P1/P2 更新)
 ----------------------------------------------------
-1. 后端: 无新增 pip 包 (DeepSeek / 可选视觉模型均用 httpx 直调 OpenAI 兼容 REST；本地端侧小模型
+1. 后端: 无新增 pip 包 (DeepSeek 文本/多模态 deepseek-flash 均用 httpx 直调 OpenAI 兼容 REST，
+   默认复用 DEEPSEEK_API_KEY；本地端侧小模型
    为纯 Python 字符哈希 + 多项逻辑回归，权重文件随仓库提供：backend/app/ai_assets/local_intent_model.json，
    可用 `python -X utf8 scripts/train_local_model.py` 重新训练导出，无需新依赖)
 2. 前端 (frontend/ 目录内, node_modules 仅在该目录, 不污染全局):
@@ -97,8 +98,10 @@ Python   : 3.12.16
   * AI_FORECAST_ENABLED / AI_FORECAST_HISTORY_DAYS：本地价格预测与时机评分（零网络）
   * AI_PREFERENCE_ENABLED：长期偏好记忆（显式可查看/编辑/清空/重新学习）
   * AI_TRIP_PLAN_ENABLED / AI_VISION_BASE_URL / AI_VISION_API_KEY / AI_VISION_MODEL /
-    AI_VISION_TIMEOUT_SECONDS / AI_MAX_IMAGE_BYTES：多模态行程规划（未配视觉模型时只使用
-    订单事实+文字，并明确提示图片未识别）
+    AI_VISION_TIMEOUT_SECONDS / AI_MAX_IMAGE_BYTES：多模态行程规划与截图 AI 帮填；
+    默认 AI_VISION_BASE_URL=https://api.deepseek.com、AI_VISION_MODEL=deepseek-flash，
+    未单独配置 AI_VISION_API_KEY 时自动复用 DEEPSEEK_API_KEY（deepseek-flash 支持图片）；
+    也可改成其他 OpenAI 兼容视觉模型；未配置视觉能力时明确提示图片未识别
   * AI_SHARED_DELEGATION_ENABLED / SHARE_CODE_TTL_HOURS：搭子共享委托（邀请码/共识/投票）
   * LOCAL_AI_ENABLED：本地端侧小模型（权重随仓库提供，可离线运行）
   * FEISHU_VERIFICATION_TOKEN / FEISHU_APP_ID / FEISHU_APP_SECRET / FEISHU_API_BASE_URL /
