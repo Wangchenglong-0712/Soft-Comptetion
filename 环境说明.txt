@@ -19,7 +19,7 @@ Python   : 3.12.16
   - sqlalchemy 2.1.10        ORM (SQLite 存储)
   - httpx 0.29.0             异步/同步 HTTP 客户端 (DeepSeek / 高德 / Webhook)
   - requests 2.34.2          同步 HTTP 客户端
-  - pytest 9.2.0             单元测试 (当前 291 项)
+  - pytest 9.2.0             单元测试 (当前 293 项)
   - python-dotenv 1.2.4       .env 密钥管理 (API Key 不入库)
   - beautifulsoup4 4.15.0    页面监控 (二期预留)
   - nodejs 22.24.0 (conda-forge)  前端构建工具链
@@ -58,7 +58,9 @@ Python   : 3.12.16
 - DEEPSEEK_API_KEY / GAODE_API_KEY : 可选，缺失时自动降级（规则解析 / 无天气）
 - REAL_FLIGHT_ENABLED / REAL_FLIGHT_INTERVAL_SECONDS / FLYAI_CLI_PATH : 真实盯票
 - ADMIN_TOKEN : 管理员端口令（默认 wait4you-admin，部署/公网演示前请修改）
-- NOTIFY_WEBHOOK_URL : 可选真实推送通道（群机器人/自建网关），页面关闭也能收到决策卡
+- NOTIFY_WEBHOOK_URL : 可选真实推送通道（页面关闭也能收到决策卡与出行提醒）；
+  填飞书/Lark 群机器人地址会自动识别并转换为 msg_type/content.text 格式，
+  企微/钉钉/自建网关使用默认 msgtype/text 格式；飞书应用机器人交互卡片/对话式委托为规划项
 - QUIET_HOURS_START / QUIET_HOURS_END : 免打扰时段（时段内候选事件暂存，结束后自动补发；
   演示若恰好在夜间，启动脚本会提示，建议先注释掉这两行）
 - LLM_RATE_LIMIT_PER_MINUTE / REGISTER_RATE_LIMIT_PER_MINUTE : 按 IP 限流（默认 30 / 10）

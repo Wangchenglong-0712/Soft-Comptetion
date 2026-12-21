@@ -40,7 +40,8 @@
 
 **手机通知与真实推送（可选）**
 - 页面内实时提醒通过 WebSocket 推送；点击「开启通知」可授权浏览器系统通知（局域网 `http://` 下多数手机浏览器不开放系统通知，HTTPS 或 localhost 才可用），WS 断开时页面每 15 秒轮询兜底。
-- 想在页面关闭时也收到真实推送：在 `backend/.env` 配置 `NOTIFY_WEBHOOK_URL`（企业微信/钉钉/飞书群机器人或自建网关），决策卡会同步 POST `{"msgtype":"text","text":{"content":"..."},"wait4you":{...}}`；任何失败只记日志，不影响站内通知。
+- 想在页面关闭时也收到真实推送：在 `backend/.env` 配置 `NOTIFY_WEBHOOK_URL`——填**飞书/Lark 群机器人**地址会自动转换消息格式（`{"msg_type":"text","content":{"text":"..."}}`）；也支持企业微信/钉钉群机器人或自建网关（`{"msgtype":"text","text":{"content":"..."},"wait4you":{...}}`），决策卡与出行提醒都会推送；任何失败只记日志，不影响站内通知。
+- **交互界面不局限于单独 App**：飞书群机器人推送已支持（决策卡/出行提醒直达 IM）；规划中的飞书应用机器人支持在飞书卡片里「确认下单 / 不要了 / 已准备」与对话式“帮我蹲……”，详见 `docs/项目计划书.md`。
 - 已提供 PWA manifest 与图标，手机浏览器可「添加到主屏幕」。
 
 ## 五分钟演示剧本（机票）
@@ -119,7 +120,8 @@ C:\miniconda3\envs\dasai\python.exe -X utf8 backend\scripts\smoke_demo.py
 - **AI**：DeepSeek（一句话 → 结构化委托单，JSON mode + 规则兜底）· 高德天气（真实世界点缀，Mock 与真实票价卡均支持）
 - **前端**：Vue 3 · Vite（单工程两端 `/u` 用户端 + `/admin` 管理员端，构建产物由后端单端口托管；PWA manifest + 图标）
 - **安全**：匿名用户身份（`users` 表只存口令摘要）+ 资源归属校验 + 首帧 WS 鉴权 + 按 IP 限流 + 入参边界校验
-- **质量**：291 项 pytest（LLM/天气/Webhook 全部 MockTransport 零网络，内存 SQLite 零落盘）；`smoke_demo.py` 真实服务冒烟；GitHub Actions CI（后端测试 + 冒烟 + 前端构建）
+- **质量**：293 项 pytest（LLM/天气/Webhook 全部 MockTransport 零网络，内存 SQLite 零落盘）；`smoke_demo.py` 真实服务冒烟；GitHub Actions CI（后端测试 + 冒烟 + 前端构建）
+- **交互入口**：手机 H5/PWA + PC 管理端 + 飞书机器人（群机器人 Webhook 推送自动适配已支持；应用机器人交互卡片/对话式委托为 W3–W4 计划）
 - **扩展性**：票务/餐厅等品类引擎已验证（跨品类 mock 保留），本次聚焦机票深耕
 
 ## 目录
