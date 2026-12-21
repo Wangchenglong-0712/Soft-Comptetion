@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { api, ensureUser, getUserCreds, resetUserIdentity } from '../api'
 import { connectWS, onWSMessage, onWSStatus } from '../ws'
 import StatusBadge from '../components/StatusBadge.vue'
@@ -20,29 +20,126 @@ let offVisibility = null
 // 只看/只操作自己的委托与决策卡；不需要管理员口令，也不需要登录
 const userId = ref('')
 
-// 新建委托弹层
-const sheetOpen = ref(false)
-const draftText = ref('')
-const parsedSpec = ref(null)
-const parsing = ref(false)
-const submitting = ref(false)
-const parseError = ref('')
-const createError = ref('')
+// 结构化条件选择：所有字段由用户亲自选择，不调用大模型解析自然语言
+const CITY_OPTIONS = [
+  '福州', '成都', '北京', '上海', '广州', '深圳', '杭州', '重庆', '西安', '厦门',
+  '昆明', '南京', '武汉', '长沙', '青岛', '三亚', '海口', '天津', '郑州', '济南',
+  '大连', '沈阳', '哈尔滨', '长春', '贵阳', '南宁', '兰州', '太原', '乌鲁木齐',
+  '呼和浩特', '银川', '西宁', '南昌', '合肥', '石家庄', '宁波', '温州', '珠海',
+  '无锡', '桂林', '丽江', '泉州', '揭阳', '绵阳', '泸州', '宜宾', '南充', '万州',
+]
+const AIRLINE_OPTIONS = [
+  '国航', '东航', '南航', '海航', '川航', '厦航', '深航', '山航', '吉祥', '春秋',
+  '奥凯', '天津航空', '首都航空', '西部航空', '成都航空', '长龙航空',
+]
+const TIME_OPTIONS = [
+  { value: '', label: '不限时段' },
+  { value: '早', label: '早班（05–12 点）' },
+  { value: '午', label: '午间（12–16 点）' },
+  { value: '晚', label: '晚班（16–24 点）' },
+]
+const CABIN_OPTIONS = [
+  { value: '', label: '不限舱等' },
+  { value: 'economy', label: '经济舱' },
+  { value: 'business', label: '商务舱' },
+  { value: 'first', label: '头等舱' },
+]
+const QUICK_BUDGETS = [600, 800, 1000, 1500]
+const CATEGORY_LABELS = { flight: '机票', ticket: '演出/展览', restaurant: '餐厅等位', other: '其他' }
 
-// 一句话改委托弹层
+const todayIso = ref('')
+
+function isoFromDate(d) {
+  const pad = (n) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+}
+
+function localToday() {
+  return isoFromDate(new Date())
+}
+
+function addDaysIso(iso, days) {
+  const d = new Date(`${iso}T12:00:00`)
+  d.setDate(d.getDate() + days)
+  return isoFromDate(d)
+}
+
+function diffDaysIso(startIso, endIso) {
+  return Math.round(
+    (new Date(`${endIso}T12:00:00`).getTime() - new Date(`${startIso}T12:00:00`).getTime()) /
+      86400000
+  )
+}
+
+function localDateFromUtcIso(iso) {
+  if (!iso) return ''
+  const clean = String(iso).replace(' ', 'T')
+  const d = new Date(`${clean.slice(0, 19)}Z`)
+  return Number.isNaN(d.getTime()) ? '' : isoFromDate(d)
+}
+
+function validUntilToIso(dateStr) {
+  if (!dateStr) return null
+  const d = new Date(`${dateStr}T23:59:59`)
+  if (Number.isNaN(d.getTime())) throw new Error('有效期格式不正确')
+  if (d.getTime() <= Date.now()) throw new Error('有效期必须晚于当前时间')
+  return d.toISOString()
+}
+
+function emptyCreateForm() {
+  const today = localToday()
+  const date = addDaysIso(today, 2)
+  return {
+    category: 'flight',
+    target: '',
+    tripType: 'oneway',
+    origin: '',
+    destination: '',
+    dateMode: 'single',
+    date,
+    dateStart: addDaysIso(today, 1),
+    dateEnd: addDaysIso(today, 7),
+    backDate: addDaysIso(date, 3),
+    budget: '',
+    quantity: 1,
+    timePref: '',
+    directOnly: false,
+    cabin: '',
+    airline: '',
+    flightNo: '',
+    validUntil: addDaysIso(today, 7),
+  }
+}
+
+function emptyEditForm() {
+  return {
+    dateMode: 'single',
+    date: '',
+    dateStart: '',
+    dateEnd: '',
+    backDate: '',
+    budget: '',
+    quantity: 1,
+    timePref: '',
+    directOnly: false,
+    cabin: '',
+    airline: '',
+    flightNo: '',
+    validUntil: '',
+  }
+}
+
+// 新建委托弹层（表单）
+const sheetOpen = ref(false)
+const submitting = ref(false)
+const createError = ref('')
+const createForm = reactive(emptyCreateForm())
+
+// 结构化改委托弹层
 const editOrder = ref(null)
-const editText = ref('')
+const editForm = reactive(emptyEditForm())
 const editBusy = ref(false)
 const editError = ref('')
-
-const EXAMPLES = [
-  '帮我盯后天福州到成都的特价机票，800 以内，一张，出现先问我',
-  '帮我盯下周福州到成都的机票，哪天便宜哪天走，直飞，经济舱，预算 800，一张',
-  '帮我盯福州到成都的往返机票，预算 1000，去程 2 月 14 日，回程 2 月 21 日，各一张',
-  '帮我盯 2 月 14 日 MU5108 福州到成都的晚班机票，预算 800，两张，2 月 10 日前有效',
-]
-
-const EDIT_EXAMPLES = ['预算改成 700', '改到后天出发', '改成两张', '只要直飞', '改到 3 月 1 日到 5 日之间']
 
 const ACTIVE = ['draft', 'watching', 'triggered', 'awaiting_payment']
 const CAN_CANCEL = ['draft', 'watching', 'triggered', 'awaiting_payment']
@@ -539,58 +636,183 @@ function orderMeta(o) {
   return parts.join(' · ')
 }
 
-function specWhen(spec) {
-  const c = spec.conditions || {}
-  if (c.round_trip === '1') return `去 ${formatDate(c.date)} · 回 ${formatDate(c.back_date)}`
-  if (c.date_start && c.date_end) return `${formatDate(c.date_start)}–${formatDate(c.date_end)} 任一天`
-  if (c.date) return formatDate(c.date)
-  return '不限'
+/* ---------- 结构化新建委托（用户自己选择条件，不经大模型） ---------- */
+
+const createSummary = computed(() => {
+  const f = createForm
+  const parts = []
+  if (f.category === 'flight') {
+    const origin = f.origin.trim() || '出发地'
+    const dest = f.destination.trim() || '目的地'
+    parts.push(`${origin} → ${dest}`)
+    if (f.tripType === 'roundtrip') {
+      parts.push('往返')
+      parts.push(`去 ${f.date ? formatDate(f.date) : '未选'}`)
+      parts.push(`回 ${f.backDate ? formatDate(f.backDate) : '未选'}`)
+    } else if (f.dateMode === 'window') {
+      parts.push(
+        `${f.dateStart ? formatDate(f.dateStart) : '未选'} 至 ${f.dateEnd ? formatDate(f.dateEnd) : '未选'} 任一天`
+      )
+    } else {
+      parts.push(f.date ? formatDate(f.date) : '未选日期')
+    }
+    if (f.timePref) parts.push(TIME_LABEL[f.timePref] || f.timePref)
+    if (f.directOnly) parts.push('只看直飞')
+    if (f.cabin) parts.push(CABIN_LABEL[f.cabin] || f.cabin)
+    if (f.airline) parts.push(f.airline)
+    if (String(f.flightNo || '').trim()) parts.push(String(f.flightNo).trim().toUpperCase())
+    parts.push(`${f.quantity || '—'} 张`)
+    parts.push(f.budget !== '' && f.budget != null ? `预算 ¥${f.budget}/张` : '不限预算')
+  } else {
+    parts.push(f.target.trim() || (f.category === 'restaurant' ? '餐厅' : '活动'))
+    parts.push(f.date ? formatDate(f.date) : '未选日期')
+    parts.push(`${f.quantity || '—'} ${f.category === 'restaurant' ? '位' : '张'}`)
+    parts.push(f.budget !== '' && f.budget != null ? `预算 ¥${f.budget}` : '不限预算')
+  }
+  return parts.join(' · ')
+})
+
+function parseBudget(raw) {
+  if (raw === '' || raw === null || raw === undefined) return null
+  const value = Number(raw)
+  if (!Number.isInteger(value) || value <= 0 || value > 10_000_000) {
+    throw new Error('预算请输入正整数（元），或留空表示不限预算')
+  }
+  return value
 }
 
-function specPrefs(spec) {
-  const joined = prefParts(spec.conditions || {}).join(' · ')
-  return joined || '不限'
+function parseQuantity(raw) {
+  const value = Number(raw)
+  if (!Number.isInteger(value) || value < 1 || value > 99) {
+    throw new Error('数量请输入 1–99 的整数')
+  }
+  return value
 }
 
-/* ---------- 新建委托 ---------- */
+function parseFlightNos(raw) {
+  const list = String(raw || '')
+    .split(/[,，\s]+/)
+    .map((item) => item.trim().toUpperCase())
+    .filter(Boolean)
+  for (const flightNo of list) {
+    if (!/^[A-Z0-9]{2}\d{3,5}$/.test(flightNo)) {
+      throw new Error(`航班号「${flightNo}」格式不对，示例：MU5108（多个用逗号分隔）`)
+    }
+  }
+  return list
+}
+
+function buildCreateSpec() {
+  const f = createForm
+  const today = localToday()
+  const quantity = parseQuantity(f.quantity)
+  const budget = parseBudget(f.budget)
+  const validUntil = validUntilToIso(f.validUntil)
+  if (f.category === 'flight') {
+    const origin = f.origin.trim()
+    const destination = f.destination.trim()
+    if (!origin || !destination) throw new Error('请选择或填写出发地和目的地')
+    if (origin === destination) throw new Error('出发地和目的地不能相同')
+    const route = `${origin}-${destination}`
+    const conditions = { route }
+    let target = route
+    if (f.tripType === 'roundtrip') {
+      if (!f.date) throw new Error('请选择去程日期')
+      if (!f.backDate) throw new Error('请选择回程日期')
+      if (f.date < today) throw new Error('去程日期不能早于今天')
+      if (f.backDate < f.date) throw new Error('回程日期不能早于去程日期')
+      conditions.round_trip = '1'
+      conditions.date = f.date
+      conditions.back_route = `${destination}-${origin}`
+      conditions.back_date = f.backDate
+      target = `${route} 往返`
+    } else if (f.dateMode === 'window') {
+      if (!f.dateStart || !f.dateEnd) throw new Error('请选择日期窗口的最早和最晚出发日')
+      if (f.dateStart < today) throw new Error('最早出发日期不能早于今天')
+      if (f.dateEnd < f.dateStart) throw new Error('最晚出发日期不能早于最早出发日')
+      if (diffDaysIso(f.dateStart, f.dateEnd) + 1 > 14) throw new Error('灵活日期窗口最长 14 天')
+      conditions.date_start = f.dateStart
+      conditions.date_end = f.dateEnd
+    } else {
+      if (!f.date) throw new Error('请选择出发日期')
+      if (f.date < today) throw new Error('出发日期不能早于今天')
+      conditions.date = f.date
+    }
+    const flightNos = parseFlightNos(f.flightNo)
+    if (flightNos.length) {
+      conditions.flight_no = flightNos.join(',')
+      if (f.tripType !== 'roundtrip') target = `${flightNos[0]} ${route}`
+    }
+    if (f.timePref) conditions.time_pref = f.timePref
+    if (f.directOnly) conditions.direct_only = 'true'
+    if (f.cabin) conditions.cabin = f.cabin
+    if (f.airline) conditions.airline = String(f.airline).trim()
+    return {
+      target,
+      category: 'flight',
+      conditions,
+      quantity,
+      budget_max: budget,
+      alternatives: [],
+      raw_text: '',
+      parse_mode: 'rules',
+      valid_until: validUntil,
+    }
+  }
+  const target = f.target.trim()
+  if (!target) throw new Error(f.category === 'restaurant' ? '请填写餐厅名称' : '请填写演出/展览名称')
+  if (!f.date) throw new Error('请选择日期')
+  if (f.date < today) throw new Error('日期不能早于今天')
+  return {
+    target,
+    category: f.category,
+    conditions: { date: f.date },
+    quantity,
+    budget_max: budget,
+    alternatives: [],
+    raw_text: '',
+    parse_mode: 'rules',
+    valid_until: validUntil,
+  }
+}
 
 function openSheet() {
-  parsedSpec.value = null
-  parseError.value = ''
+  todayIso.value = localToday()
+  Object.assign(createForm, emptyCreateForm())
   createError.value = ''
   sheetOpen.value = true
 }
 
 function closeSheet() {
+  if (submitting.value) return
   sheetOpen.value = false
 }
 
-async function parseDraft() {
-  if (!draftText.value.trim()) return
-  parsing.value = true
-  parseError.value = ''
-  parsedSpec.value = null
-  try {
-    parsedSpec.value = (await api.parseOrder(draftText.value)).spec
-  } catch (e) {
-    parseError.value = e.message
-  } finally {
-    parsing.value = false
-  }
+function swapRoute() {
+  const origin = createForm.origin
+  createForm.origin = createForm.destination
+  createForm.destination = origin
+}
+
+function setQuickBudget(value) {
+  createForm.budget = String(value)
 }
 
 async function submitOrder() {
-  if (!parsedSpec.value) return
+  createError.value = ''
+  let spec
+  try {
+    spec = buildCreateSpec()
+  } catch (e) {
+    createError.value = e.message
+    return
+  }
   requestNotifyOnGesture()
   submitting.value = true
-  createError.value = ''
   try {
-    const spec = { ...parsedSpec.value, user_id: userId.value }
-    const { order } = await api.createOrder(spec)
+    const { order } = await api.createOrder({ ...spec, user_id: userId.value })
     await api.activateOrder(order.id)
     sheetOpen.value = false
-    draftText.value = ''
-    parsedSpec.value = null
     showToast('好，开始帮你盯了')
     await refresh()
   } catch (e) {
@@ -655,15 +877,36 @@ async function abandonPay(order) {
   }
 }
 
-/* ---------- 一句话改委托 ---------- */
+/* ---------- 结构化改委托（表单回填 + 只提交改动 patch，不经大模型） ---------- */
 
 function openEdit(order) {
+  todayIso.value = localToday()
   editOrder.value = order
-  editText.value = ''
   editError.value = ''
+  Object.assign(editForm, emptyEditForm())
+  const c = order.conditions || {}
+  if (order.category === 'flight') {
+    const isRoundTrip = c.round_trip === '1'
+    editForm.dateMode = !isRoundTrip && c.date_start && c.date_end ? 'window' : 'single'
+    editForm.date = c.date || ''
+    editForm.dateStart = c.date_start || ''
+    editForm.dateEnd = c.date_end || ''
+    editForm.backDate = c.back_date || ''
+    editForm.timePref = c.time_pref || ''
+    editForm.directOnly = c.direct_only === 'true'
+    editForm.cabin = c.cabin || ''
+    editForm.airline = c.airline || ''
+    editForm.flightNo = c.flight_no || ''
+  } else {
+    editForm.date = c.date || ''
+  }
+  editForm.budget = order.budget_max ?? ''
+  editForm.quantity = order.quantity ?? 1
+  editForm.validUntil = localDateFromUtcIso(order.valid_until_utc)
 }
 
 function closeEdit() {
+  if (editBusy.value) return
   editOrder.value = null
 }
 
@@ -677,6 +920,7 @@ function formatChanges(changes) {
     if (v === null || v === undefined) return '不限'
     if (k === 'direct_only') return v === 'true' ? '只看直飞' : String(v)
     if (k === 'cabin') return CABIN_LABEL[v] || String(v)
+    if (k === 'time_pref') return TIME_LABEL[v] || String(v)
     if (k === 'budget_max') return `¥${v}`
     return String(v)
   }
@@ -685,12 +929,90 @@ function formatChanges(changes) {
     .join('；')
 }
 
+function buildEditPatch() {
+  const order = editOrder.value
+  const c = order.conditions || {}
+  const patch = {}
+  const today = localToday()
+  if (order.category === 'flight') {
+    if (c.round_trip === '1') {
+      if (!editForm.date) throw new Error('请选择去程日期')
+      if (!editForm.backDate) throw new Error('请选择回程日期')
+      if (editForm.date < today) throw new Error('去程日期不能早于今天')
+      if (editForm.backDate < editForm.date) throw new Error('回程日期不能早于去程日期')
+      if (editForm.date !== (c.date || '')) patch.date = editForm.date
+      if (editForm.backDate !== (c.back_date || '')) patch.back_date = editForm.backDate
+    } else {
+      const origWindow = Boolean(c.date_start && c.date_end)
+      if (editForm.dateMode === 'window') {
+        if (!editForm.dateStart || !editForm.dateEnd) throw new Error('请选择日期窗口的最早和最晚出发日')
+        if (editForm.dateStart < today) throw new Error('最早出发日期不能早于今天')
+        if (editForm.dateEnd < editForm.dateStart) throw new Error('最晚出发日期不能早于最早出发日')
+        if (diffDaysIso(editForm.dateStart, editForm.dateEnd) + 1 > 14) {
+          throw new Error('灵活日期窗口最长 14 天')
+        }
+        if (!origWindow) {
+          patch.date = null
+          patch.date_start = editForm.dateStart
+          patch.date_end = editForm.dateEnd
+        } else {
+          if (editForm.dateStart !== c.date_start) patch.date_start = editForm.dateStart
+          if (editForm.dateEnd !== c.date_end) patch.date_end = editForm.dateEnd
+        }
+      } else {
+        if (!editForm.date) throw new Error('请选择出发日期')
+        if (editForm.date < today) throw new Error('出发日期不能早于今天')
+        if (origWindow) {
+          patch.date = editForm.date
+          patch.date_start = null
+          patch.date_end = null
+        } else if (editForm.date !== (c.date || '')) {
+          patch.date = editForm.date
+        }
+      }
+    }
+    if (editForm.timePref !== (c.time_pref || '')) patch.time_pref = editForm.timePref || null
+    if (Boolean(editForm.directOnly) !== (c.direct_only === 'true')) {
+      patch.direct_only = editForm.directOnly ? 'true' : null
+    }
+    if (editForm.cabin !== (c.cabin || '')) patch.cabin = editForm.cabin || null
+    const newAirline = String(editForm.airline || '').trim()
+    if (newAirline !== (c.airline || '')) patch.airline = newAirline || null
+    const flightNos = parseFlightNos(editForm.flightNo).join(',')
+    if (flightNos !== String(c.flight_no || '').toUpperCase()) patch.flight_no = flightNos || null
+  } else {
+    if (!editForm.date) throw new Error('请选择日期')
+    if (editForm.date < today) throw new Error('日期不能早于今天')
+    if (editForm.date !== (c.date || '')) patch.date = editForm.date
+  }
+  const budget = parseBudget(editForm.budget)
+  if ((order.budget_max ?? null) !== budget) patch.budget_max = budget
+  const quantity = parseQuantity(editForm.quantity)
+  if (Number(order.quantity) !== quantity) patch.quantity = quantity
+  if (!editForm.validUntil) throw new Error('请选择有效期')
+  if (editForm.validUntil !== localDateFromUtcIso(order.valid_until_utc)) {
+    patch.valid_until = validUntilToIso(editForm.validUntil)
+  }
+  return patch
+}
+
 async function submitEdit() {
-  if (!editOrder.value || !editText.value.trim()) return
-  editBusy.value = true
+  if (!editOrder.value || editBusy.value) return
   editError.value = ''
+  let patch
   try {
-    const { changes } = await api.updateOrder(editOrder.value.id, editText.value)
+    patch = buildEditPatch()
+  } catch (e) {
+    editError.value = e.message
+    return
+  }
+  if (!Object.keys(patch).length) {
+    editError.value = '没有修改任何条件'
+    return
+  }
+  editBusy.value = true
+  try {
+    const { changes } = await api.updateOrder(editOrder.value.id, undefined, patch)
     showToast(`改好了：${formatChanges(changes)}`)
     editOrder.value = null
     await refresh()
@@ -792,7 +1114,7 @@ onUnmounted(() => {
         <span class="logo">等</span>
         <div class="m-brand-text">
           <h1>替你等 <span class="role-tag">用户端</span></h1>
-          <p>你说一句，剩下的交给我</p>
+          <p>你选条件，剩下的交给我</p>
         </div>
       </div>
       <div class="m-head-right">
@@ -850,7 +1172,7 @@ onUnmounted(() => {
       </div>
       <div v-if="!activeOrders.length" class="empty">
         <p class="empty-main">现在还没在盯什么</p>
-        <p class="empty-sub">点下面的按钮，说一句就行</p>
+        <p class="empty-sub">点下面的按钮，选好条件就行</p>
       </div>
       <div v-for="o in activeOrders" :key="o.id" class="o-item">
         <div class="o-card">
@@ -957,73 +1279,327 @@ onUnmounted(() => {
     <p class="foot-note">只走官方渠道 · 一人一单 · 每一步都有记录</p>
 
     <div class="m-bottom">
-      <button class="btn primary block" @click="openSheet">＋ 说一句，让它帮我盯</button>
+      <button class="btn primary block" @click="openSheet">＋ 选条件，让它帮我盯</button>
     </div>
 
-    <!-- 新建委托弹层 -->
+    <!-- 新建委托弹层：结构化条件选择（不调用大模型） -->
     <div v-if="sheetOpen" class="sheet-mask" @click.self="closeSheet">
-      <div class="sheet">
-        <div class="sheet-head">
-          <h2>你想让它盯什么？</h2>
-          <button class="x" @click="closeSheet">✕</button>
+      <div class="sheet form-sheet" role="dialog" aria-modal="true" aria-label="新建蹲守条件">
+        <div class="sheet-head form-head">
+          <h2>新建蹲守 · 自己选条件</h2>
+          <button class="x" aria-label="关闭新建弹层" @click="closeSheet">✕</button>
+        </div>
+        <p class="form-lead">所有条件都由你亲自选择，系统不猜测、不经大模型改写，严格按你选的内容盯守。</p>
+
+        <div class="form-block">
+          <div class="form-block-title">类型</div>
+          <div class="seg three">
+            <button type="button" :class="{ active: createForm.category === 'flight' }" @click="createForm.category = 'flight'">✈️ 机票</button>
+            <button type="button" :class="{ active: createForm.category === 'ticket' }" @click="createForm.category = 'ticket'">🎫 演出/展览</button>
+            <button type="button" :class="{ active: createForm.category === 'restaurant' }" @click="createForm.category = 'restaurant'">🍲 餐厅等位</button>
+          </div>
         </div>
 
-        <template v-if="!parsedSpec">
-          <textarea
-            v-model="draftText"
-            rows="3"
-            placeholder="比如：帮我盯后天福州到成都的机票，800 以内，两张"
-          ></textarea>
-          <div class="examples">
-            <button v-for="(e, i) in EXAMPLES" :key="i" class="ex" @click="draftText = e">{{ e }}</button>
+        <template v-if="createForm.category === 'flight'">
+          <div class="form-block">
+            <div class="form-block-title">行程</div>
+            <div class="seg">
+              <button type="button" :class="{ active: createForm.tripType === 'oneway' }" @click="createForm.tripType = 'oneway'">单程</button>
+              <button type="button" :class="{ active: createForm.tripType === 'roundtrip' }" @click="createForm.tripType = 'roundtrip'">往返</button>
+            </div>
+            <div class="route-grid">
+              <div class="field">
+                <label for="f-origin">出发地</label>
+                <input id="f-origin" v-model.trim="createForm.origin" list="city-options" type="text" maxlength="20" placeholder="选择或输入城市" />
+              </div>
+              <button type="button" class="swap-btn" title="交换出发地和目的地" aria-label="交换出发地和目的地" @click="swapRoute">⇄</button>
+              <div class="field">
+                <label for="f-dest">目的地</label>
+                <input id="f-dest" v-model.trim="createForm.destination" list="city-options" type="text" maxlength="20" placeholder="选择或输入城市" />
+              </div>
+            </div>
           </div>
-          <p v-if="parseError" class="err">{{ parseError }}</p>
-          <button
-            class="btn primary block"
-            :disabled="parsing || !draftText.trim()"
-            @click="parseDraft"
-          >
-            {{ parsing ? '正在理解…' : '看看我理解得对不对' }}
-          </button>
+
+          <div class="form-block">
+            <div class="form-block-title">日期</div>
+            <template v-if="createForm.tripType === 'roundtrip'">
+              <div class="form-grid two">
+                <div class="field">
+                  <label for="f-date">去程日期</label>
+                  <input id="f-date" v-model="createForm.date" type="date" :min="todayIso" />
+                </div>
+                <div class="field">
+                  <label for="f-back">回程日期</label>
+                  <input id="f-back" v-model="createForm.backDate" type="date" :min="createForm.date || todayIso" />
+                </div>
+              </div>
+            </template>
+            <template v-else>
+              <div class="seg">
+                <button type="button" :class="{ active: createForm.dateMode === 'single' }" @click="createForm.dateMode = 'single'">指定日期</button>
+                <button type="button" :class="{ active: createForm.dateMode === 'window' }" @click="createForm.dateMode = 'window'">灵活日期 · 哪天便宜哪天走</button>
+              </div>
+              <div v-if="createForm.dateMode === 'single'" class="field">
+                <label for="f-date">出发日期</label>
+                <input id="f-date" v-model="createForm.date" type="date" :min="todayIso" />
+              </div>
+              <div v-else class="form-grid two">
+                <div class="field">
+                  <label for="f-start">最早出发</label>
+                  <input id="f-start" v-model="createForm.dateStart" type="date" :min="todayIso" />
+                </div>
+                <div class="field">
+                  <label for="f-end">最晚出发</label>
+                  <input id="f-end" v-model="createForm.dateEnd" type="date" :min="createForm.dateStart || todayIso" />
+                </div>
+              </div>
+              <p v-if="createForm.dateMode === 'window'" class="form-hint">窗口最长 14 天，系统会逐日查询并挑最便宜的一天。</p>
+            </template>
+          </div>
+
+          <div class="form-block">
+            <div class="form-block-title">预算与数量</div>
+            <div class="form-grid two">
+              <div class="field">
+                <label for="f-budget">每张预算上限（元）</label>
+                <input id="f-budget" v-model="createForm.budget" type="number" inputmode="numeric" min="1" step="1" placeholder="留空 = 不限预算" />
+                <div class="quick-chips">
+                  <button
+                    v-for="b in QUICK_BUDGETS"
+                    :key="b"
+                    type="button"
+                    class="chip-mini"
+                    :class="{ active: String(createForm.budget) === String(b) }"
+                    @click="setQuickBudget(b)"
+                  >¥{{ b }}</button>
+                </div>
+              </div>
+              <div class="field">
+                <label for="f-qty">需要几张</label>
+                <input id="f-qty" v-model.number="createForm.quantity" type="number" inputmode="numeric" min="1" max="99" step="1" />
+              </div>
+            </div>
+          </div>
+
+          <div class="form-block">
+            <div class="form-block-title">偏好（可选，不选 = 不限）</div>
+            <div class="form-grid two">
+              <div class="field">
+                <label for="f-time">起飞时段</label>
+                <select id="f-time" v-model="createForm.timePref">
+                  <option v-for="o in TIME_OPTIONS" :key="o.value" :value="o.value">{{ o.label }}</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="f-cabin">舱等</label>
+                <select id="f-cabin" v-model="createForm.cabin">
+                  <option v-for="o in CABIN_OPTIONS" :key="o.value" :value="o.value">{{ o.label }}</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="f-airline">航司</label>
+                <select id="f-airline" v-model="createForm.airline">
+                  <option value="">不限航司</option>
+                  <option v-for="a in AIRLINE_OPTIONS" :key="a" :value="a">{{ a }}</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="f-flightno">指定航班号（可选）</label>
+                <input id="f-flightno" v-model.trim="createForm.flightNo" type="text" maxlength="80" placeholder="如 MU5108，多个用逗号" />
+              </div>
+            </div>
+            <label class="check-row">
+              <input v-model="createForm.directOnly" type="checkbox" />
+              <span>只看直飞（不接受中转）</span>
+            </label>
+          </div>
         </template>
 
         <template v-else>
-          <div class="preview">
-            <div class="pv-row"><span>盯什么</span><b>{{ parsedSpec.target || '—' }}</b></div>
-            <div class="pv-row"><span>哪天</span><b>{{ specWhen(parsedSpec) }}</b></div>
-            <div class="pv-row"><span>偏好</span><b>{{ specPrefs(parsedSpec) }}</b></div>
-            <div class="pv-row"><span>要几张</span><b>{{ parsedSpec.quantity != null ? parsedSpec.quantity + ' 张' : '—' }}</b></div>
-            <div class="pv-row"><span>每张最多</span><b>{{ parsedSpec.budget_max != null ? '¥' + parsedSpec.budget_max : '不限' }}</b></div>
-          </div>
-          <ul v-if="parsedSpec.follow_up_questions && parsedSpec.follow_up_questions.length" class="followups">
-            <li v-for="q in parsedSpec.follow_up_questions" :key="q">{{ q }}</li>
-          </ul>
-          <p v-if="createError" class="err">{{ createError }}</p>
-          <div class="sheet-actions">
-            <button class="btn ghost" @click="parsedSpec = null">重新说</button>
-            <button class="btn primary grow" :disabled="submitting" @click="submitOrder">
-              {{ submitting ? '正在开始…' : '就按这个，开始盯' }}
-            </button>
+          <div class="form-block">
+            <div class="form-block-title">{{ createForm.category === 'restaurant' ? '餐厅等位' : '演出 / 展览' }}</div>
+            <div class="field">
+              <label for="f-target">{{ createForm.category === 'restaurant' ? '餐厅名称' : '活动名称' }}</label>
+              <input
+                id="f-target"
+                v-model.trim="createForm.target"
+                type="text"
+                maxlength="80"
+                :placeholder="createForm.category === 'restaurant' ? '如：海底捞（万象城店）' : '如：梵高光影艺术展'"
+              />
+            </div>
+            <div class="form-grid two">
+              <div class="field">
+                <label for="f-other-date">日期</label>
+                <input id="f-other-date" v-model="createForm.date" type="date" :min="todayIso" />
+              </div>
+              <div class="field">
+                <label for="f-other-qty">数量</label>
+                <input id="f-other-qty" v-model.number="createForm.quantity" type="number" inputmode="numeric" min="1" max="99" step="1" />
+              </div>
+            </div>
+            <div class="field">
+              <label for="f-other-budget">预算（元，可选）</label>
+              <input id="f-other-budget" v-model="createForm.budget" type="number" inputmode="numeric" min="1" step="1" placeholder="留空 = 不限预算" />
+            </div>
           </div>
         </template>
+
+        <div class="form-block compact">
+          <div class="field">
+            <label for="f-valid">有效至（到期自动结束）</label>
+            <input id="f-valid" v-model="createForm.validUntil" type="date" :min="todayIso" />
+          </div>
+        </div>
+
+        <div class="form-summary">
+          <span>将按以下条件盯守</span>
+          <b>{{ createSummary }}</b>
+        </div>
+        <p v-if="createError" class="err">{{ createError }}</p>
+        <div class="sheet-actions">
+          <button class="btn ghost" :disabled="submitting" @click="closeSheet">取消</button>
+          <button class="btn primary grow" :disabled="submitting" @click="submitOrder">
+            {{ submitting ? '正在开始…' : '就按这些条件，开始盯' }}
+          </button>
+        </div>
+        <datalist id="city-options">
+          <option v-for="c in CITY_OPTIONS" :key="c" :value="c" />
+        </datalist>
       </div>
     </div>
 
-    <!-- 一句话改委托弹层 -->
+    <!-- 结构化改委托弹层（表单回填，只提交改动项） -->
     <div v-if="editOrder" class="sheet-mask" @click.self="closeEdit">
-      <div class="sheet">
-        <div class="sheet-head">
-          <h2>想怎么改「{{ editOrder.target }}」？</h2>
-          <button class="x" @click="closeEdit">✕</button>
+      <div class="sheet form-sheet" role="dialog" aria-modal="true" aria-label="修改蹲守条件">
+        <div class="sheet-head form-head">
+          <h2>修改「{{ editOrder.target }}」的条件</h2>
+          <button class="x" aria-label="关闭修改弹层" @click="closeEdit">✕</button>
         </div>
-        <textarea v-model="editText" rows="2" placeholder="比如：预算改成 700、改到后天出发、只要直飞"></textarea>
-        <div class="examples">
-          <button v-for="e in EDIT_EXAMPLES" :key="e" class="ex" @click="editText = e">{{ e }}</button>
+        <p class="form-lead">直接调整下面条件，系统只提交你改动的项，不经大模型改写。</p>
+        <p v-if="editOrder.category === 'flight'" class="form-hint route-hint">
+          航线：{{ (editOrder.conditions || {}).route }}（如需更换航线或目标，请取消后重新新建）
+        </p>
+
+        <template v-if="editOrder.category === 'flight'">
+          <div class="form-block">
+            <div class="form-block-title">日期</div>
+            <template v-if="(editOrder.conditions || {}).round_trip === '1'">
+              <div class="form-grid two">
+                <div class="field">
+                  <label for="e-date">去程日期</label>
+                  <input id="e-date" v-model="editForm.date" type="date" :min="todayIso" />
+                </div>
+                <div class="field">
+                  <label for="e-back">回程日期</label>
+                  <input id="e-back" v-model="editForm.backDate" type="date" :min="editForm.date || todayIso" />
+                </div>
+              </div>
+            </template>
+            <template v-else>
+              <div class="seg">
+                <button type="button" :class="{ active: editForm.dateMode === 'single' }" @click="editForm.dateMode = 'single'">指定日期</button>
+                <button type="button" :class="{ active: editForm.dateMode === 'window' }" @click="editForm.dateMode = 'window'">灵活日期</button>
+              </div>
+              <div v-if="editForm.dateMode === 'single'" class="field">
+                <label for="e-date">出发日期</label>
+                <input id="e-date" v-model="editForm.date" type="date" :min="todayIso" />
+              </div>
+              <div v-else class="form-grid two">
+                <div class="field">
+                  <label for="e-start">最早出发</label>
+                  <input id="e-start" v-model="editForm.dateStart" type="date" :min="todayIso" />
+                </div>
+                <div class="field">
+                  <label for="e-end">最晚出发</label>
+                  <input id="e-end" v-model="editForm.dateEnd" type="date" :min="editForm.dateStart || todayIso" />
+                </div>
+              </div>
+            </template>
+          </div>
+
+          <div class="form-block">
+            <div class="form-block-title">预算与数量</div>
+            <div class="form-grid two">
+              <div class="field">
+                <label for="e-budget">每张预算上限（元）</label>
+                <input id="e-budget" v-model="editForm.budget" type="number" inputmode="numeric" min="1" step="1" placeholder="留空 = 不限预算" />
+              </div>
+              <div class="field">
+                <label for="e-qty">需要几张</label>
+                <input id="e-qty" v-model.number="editForm.quantity" type="number" inputmode="numeric" min="1" max="99" step="1" />
+              </div>
+            </div>
+          </div>
+
+          <div class="form-block">
+            <div class="form-block-title">偏好（不选 = 不限）</div>
+            <div class="form-grid two">
+              <div class="field">
+                <label for="e-time">起飞时段</label>
+                <select id="e-time" v-model="editForm.timePref">
+                  <option v-for="o in TIME_OPTIONS" :key="o.value" :value="o.value">{{ o.label }}</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="e-cabin">舱等</label>
+                <select id="e-cabin" v-model="editForm.cabin">
+                  <option v-for="o in CABIN_OPTIONS" :key="o.value" :value="o.value">{{ o.label }}</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="e-airline">航司</label>
+                <select id="e-airline" v-model="editForm.airline">
+                  <option value="">不限航司</option>
+                  <option v-for="a in AIRLINE_OPTIONS" :key="a" :value="a">{{ a }}</option>
+                  <option v-if="editForm.airline && !AIRLINE_OPTIONS.includes(editForm.airline)" :value="editForm.airline">{{ editForm.airline }}</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="e-flightno">指定航班号（可选）</label>
+                <input id="e-flightno" v-model.trim="editForm.flightNo" type="text" maxlength="80" placeholder="留空 = 不限航班" />
+              </div>
+            </div>
+            <label class="check-row">
+              <input v-model="editForm.directOnly" type="checkbox" />
+              <span>只看直飞（不接受中转）</span>
+            </label>
+          </div>
+        </template>
+
+        <template v-else>
+          <div class="form-block">
+            <div class="form-block-title">日期、数量与预算</div>
+            <div class="form-grid two">
+              <div class="field">
+                <label for="e-other-date">日期</label>
+                <input id="e-other-date" v-model="editForm.date" type="date" :min="todayIso" />
+              </div>
+              <div class="field">
+                <label for="e-other-qty">数量</label>
+                <input id="e-other-qty" v-model.number="editForm.quantity" type="number" inputmode="numeric" min="1" max="99" step="1" />
+              </div>
+            </div>
+            <div class="field">
+              <label for="e-other-budget">预算（元，可选）</label>
+              <input id="e-other-budget" v-model="editForm.budget" type="number" inputmode="numeric" min="1" step="1" placeholder="留空 = 不限预算" />
+            </div>
+          </div>
+        </template>
+
+        <div class="form-block compact">
+          <div class="field">
+            <label for="e-valid">有效至（到期自动结束）</label>
+            <input id="e-valid" v-model="editForm.validUntil" type="date" :min="todayIso" />
+          </div>
         </div>
         <p v-if="editError" class="err">{{ editError }}</p>
-        <button class="btn primary block" :disabled="editBusy || !editText.trim()" @click="submitEdit">
-          {{ editBusy ? '正在改…' : '就按这个改' }}
-        </button>
+        <div class="sheet-actions">
+          <button class="btn ghost" :disabled="editBusy" @click="closeEdit">取消</button>
+          <button class="btn primary grow" :disabled="editBusy" @click="submitEdit">
+            {{ editBusy ? '正在保存…' : '保存修改' }}
+          </button>
+        </div>
       </div>
     </div>
 
@@ -1108,15 +1684,16 @@ onUnmounted(() => {
           <button class="x" aria-label="关闭使用手册" @click="closeManual">✕</button>
         </div>
         <p class="manual-lead">
-          「替你等」帮你盯着机票价格和余票：你只说一句，剩下的交给它；<b>降价才来找你，你不确认，它绝不下单、更不代付。</b>
+          「替你等」帮你盯着机票价格和余票：<b>所有条件由你自己选择</b>，不靠大模型猜测你的意思；<b>降价才来找你，你不确认，它绝不下单、更不代付。</b>
         </p>
 
         <div class="manual-list">
           <div class="manual-step">
             <span class="manual-no">1</span>
             <div>
-              <b>说一句，开始盯</b>
-              <p>点底部「＋ 说一句，让它帮我盯」，用大白话写清航线、日期、预算、张数，以及偏好（如晚班、直飞、经济舱、某航司）。核对预览后点「就按这个，开始盯」。同一目标同时只保留一张进行中的委托，只走官方渠道。</p>
+              <b>自己选条件，开始盯</b>
+              <p>点底部「＋ 选条件，让它帮我盯」，逐项选择：类型（机票/演出展览/餐厅等位）、行程（单程/往返）、出发地与目的地、日期（指定日期 / 灵活日期窗口 / 往返去回程）、预算与张数，以及偏好（起飞时段、只看直飞、舱等、航司、指定航班号）和有效期。</p>
+              <p>所有条件由你亲自点选，<b>系统不猜测、不经大模型改写</b>；底部会实时显示条件摘要，确认无误后点「就按这些条件，开始盯」。同一目标同时只保留一张进行中的委托，只走官方渠道。</p>
             </div>
           </div>
           <div class="manual-step">
@@ -1131,7 +1708,8 @@ onUnmounted(() => {
             <span class="manual-no">3</span>
             <div>
               <b>改条件、看走势、取消</b>
-              <p>委托卡片下方：「改一下」支持一句话改预算、日期、张数、时段、直飞/中转、航司、舱等、航班号或有效期；「看价格走势」可看近 7 天同航线最低价变化；「取消」会终止本次蹲守。</p>
+              <p>委托卡片下方点「改一下」，会用表单回填当前条件：直接调整预算、日期/日期窗口、张数、起飞时段、只看直飞、航司、舱等、航班号或有效期，保存时只提交你真正改动的项，<b>不经大模型改写</b>。如需更换航线或目标，请取消后按新条件重新新建。</p>
+              <p>「看价格走势」可看近 7 天同航线最低价变化；「取消」会终止本次蹲守。</p>
             </div>
           </div>
           <div class="manual-step">
@@ -1777,4 +2355,101 @@ textarea:focus { border-color: var(--primary); background: #fff; }
 .ins-est { font-size: 11.5px; color: var(--text-3); }
 .ins-na { font-size: 11.5px; color: var(--text-3); }
 .ins-tip { font-size: 12px; color: var(--text-3); line-height: 1.55; margin-top: 10px; }
+
+/* 结构化条件选择表单 */
+.form-sheet { max-height: 90vh; }
+.form-head { position: sticky; top: 0; z-index: 2; background: var(--card); padding-bottom: 8px; }
+.form-lead {
+  font-size: 12.5px;
+  color: var(--text-2);
+  line-height: 1.55;
+  background: var(--primary-soft);
+  border-radius: 10px;
+  padding: 8px 10px;
+  margin-bottom: 6px;
+}
+.form-block { margin-top: 10px; }
+.form-block.compact { margin-top: 8px; }
+.form-block-title { font-size: 12.5px; font-weight: 700; color: var(--text-2); margin-bottom: 6px; }
+.form-grid { display: grid; gap: 8px 10px; }
+.form-grid.two { grid-template-columns: 1fr 1fr; }
+.field { display: flex; flex-direction: column; gap: 4px; min-width: 0; margin-bottom: 2px; }
+.field label { font-size: 12px; color: var(--text-3); font-weight: 600; }
+.field input,
+.field select {
+  width: 100%;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 8px 10px;
+  font-size: 14px;
+  color: var(--text);
+  outline: none;
+  min-height: 38px;
+}
+.field input:focus,
+.field select:focus { border-color: var(--primary); background: #fff; }
+.field input::placeholder { color: #a3abb8; }
+.route-grid { display: grid; grid-template-columns: 1fr auto 1fr; gap: 8px; align-items: end; }
+.swap-btn {
+  width: 34px;
+  height: 38px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--card);
+  color: var(--primary);
+  font-size: 16px;
+}
+.swap-btn:hover { border-color: var(--primary); background: var(--primary-soft); }
+.seg { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.seg button {
+  flex: 1 1 auto;
+  min-height: 34px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--text-2);
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+.seg button.active {
+  background: var(--primary-soft);
+  border-color: var(--primary);
+  color: var(--primary-dark);
+  font-weight: 700;
+}
+.seg.three button { font-size: 12px; padding: 6px 4px; }
+.quick-chips { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 5px; }
+.chip-mini {
+  border: 1px solid var(--line);
+  background: var(--card);
+  color: var(--text-3);
+  border-radius: 999px;
+  padding: 2px 8px;
+  font-size: 11px;
+}
+.chip-mini.active { border-color: var(--primary); color: var(--primary); background: var(--primary-soft); }
+.check-row { display: flex; align-items: center; gap: 7px; margin-top: 9px; font-size: 13px; color: var(--text-2); }
+.check-row input { width: 16px; height: 16px; accent-color: var(--primary); }
+.form-hint { font-size: 11.5px; color: var(--text-3); line-height: 1.5; margin-top: 5px; }
+.route-hint { margin: -2px 0 4px; }
+.form-summary {
+  margin-top: 10px;
+  background: var(--bg);
+  border-radius: 10px;
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.form-summary span { font-size: 11.5px; color: var(--text-3); }
+.form-summary b { font-size: 12.5px; color: var(--text); line-height: 1.55; word-break: break-word; }
+.form-sheet .sheet-actions {
+  position: sticky;
+  bottom: 0;
+  background: var(--card);
+  padding-top: 8px;
+  padding-bottom: 2px;
+}
 </style>

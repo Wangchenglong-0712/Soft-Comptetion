@@ -607,6 +607,14 @@ def test_adopt_insight_uses_existing_update_route_and_audit_chain(runtime):
         assert resp2.json()["order"]["budget_max"] == 840
         assert resp2.json()["changes"] == {"budget_max": [800, 840]}
 
+        # 用户端结构化改单（patch-only，无自然语言）走同一 update_order，不经大模型
+        resp3 = client.post(f"/api/orders/{order_id}/update", json={"patch": {"budget_max": 900}})
+        assert resp3.status_code == 200, resp3.text
+        assert resp3.json()["order"]["budget_max"] == 900
+        receipts3 = client.get(f"/api/orders/{order_id}/receipts").json()["receipts"]
+        latest_update = [r for r in receipts3 if r["action"] == "updated"][-1]
+        assert latest_update["detail"]["parse_mode"] == "structured"
+
         # 校验 patch 入参边界
         assert (
             client.post(

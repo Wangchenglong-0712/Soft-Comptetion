@@ -226,9 +226,16 @@ def update_order(
         patch = rt.parser._normalize_patch(body.patch)
         if not patch:
             raise HTTPException(status_code=422, detail="patch 没有可应用的修改")
-        text = body.text or "采纳等待洞察建议"
-        reply = "已按等待洞察建议更新委托"
-        parse_mode = "insight"
+        if body.text:
+            # 等待洞察建议：带建议文案 + 结构化 patch（用户已在前端确认）
+            text = body.text
+            reply = "已按等待洞察建议更新委托"
+            parse_mode = "insight"
+        else:
+            # 用户端结构化改单：直接提交前端表单改动项，不经大模型
+            text = "结构化改单"
+            reply = "已按所选条件更新委托"
+            parse_mode = "structured"
     else:
         ctx = {
             "target": order.target,
