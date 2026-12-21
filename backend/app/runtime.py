@@ -36,6 +36,7 @@ from app.services.reminder_assistant import ReminderAssistant
 from app.services.source_health import SourceHealthTracker
 from app.services.sweeper import Sweeper
 from app.services.user_service import UserService
+from app.services.wait_insight import WaitInsightService
 from app.services.weather import AmapWeatherClient
 from app.services.webhook import WebhookNotifier
 from app.services.ws_notifier import ConnectionManager, WSNotifier
@@ -61,6 +62,7 @@ class Runtime:
     card_generator: Any  # CardGenerator（避免循环导入用 Any 注解）
     executor: Executor
     reminder_assistant: ReminderAssistant
+    wait_insight: WaitInsightService
     sweeper: Sweeper
     real_flight_poller: "RealFlightPoller | None"
     mock_ticket: MockTicketService
@@ -157,11 +159,25 @@ def build_runtime(
         session_factory, notifier, weather_client=weather_client, quiet_hours=quiet_hours
     )
 
+    # 等待洞察 / What-if：24h 无命中或起飞前仍未蹲到时主动推体检卡（只读估算，不自动改单）
+    wait_insight = WaitInsightService(
+        session_factory,
+        ws_notifier,
+        enabled=settings.wait_insight_enabled,
+        history_days=settings.wait_insight_history_days,
+        no_hit_hours=settings.wait_insight_no_hit_hours,
+        pre_departure_days=settings.wait_insight_pre_departure_days,
+    )
+
     # 清扫器：卡片超时释放 / 有效期自动放弃 / 临近截止提醒；
-    # 每轮后补发免打扰暂存事件 + 扫描并推送出行提醒
+    # 每轮后补发免打扰暂存事件 + 扫描并推送出行提醒 + 等待洞察自动触发
     def _after_sweep() -> None:
         monitor_engine.flush_deferred()
         reminder_assistant.tick()
+        try:
+            wait_insight.tick()
+        except Exception:  # noqa: BLE001  # 等待洞察失败不影响清扫结果
+            logger.exception("等待洞察自动触发异常（忽略）")
 
     sweeper = Sweeper(session_factory, ws_notifier, after_sweep=_after_sweep)
 
@@ -196,6 +212,7 @@ def build_runtime(
         card_generator=card_generator,
         executor=executor,
         reminder_assistant=reminder_assistant,
+        wait_insight=wait_insight,
         sweeper=sweeper,
         real_flight_poller=real_flight_poller,
         mock_ticket=mock_ticket,

@@ -15,9 +15,11 @@ from app.enums import OrderCategory
 from app.models import (
     DecisionCard,
     DelegationOrder,
+    FlightOfferSnapshot,
     FlightPollLog,
     FlightPriceSnapshot,
     FlightReminder,
+    InsightReport,
     MonitorEvent,
     Receipt,
     ReceiptAuditChain,
@@ -104,6 +106,7 @@ def _reset_demo_locked(rt: Runtime) -> None:
     rt.mock_flight.reset()
     with rt.session_factory.begin() as session:
         for model in (
+            InsightReport,
             DecisionCard,
             ReceiptAuditChain,
             ReceiptAuditState,
@@ -114,6 +117,7 @@ def _reset_demo_locked(rt: Runtime) -> None:
             TripReminderDispatch,
             DelegationOrder,
             FlightPriceSnapshot,
+            FlightOfferSnapshot,
             FlightPollLog,
         ):
             session.query(model).delete()
@@ -193,15 +197,88 @@ def _seed_specs() -> list[tuple[str, dict]]:
     ]
 
 
+def _seed_insight_history(rt: Runtime, specs: list[tuple[str, dict]]) -> int:
+    """为演示种子写入近 14 天的本地历史报价（等待洞察 / What-if 可现场演示）。"""
+    now = now_utc()
+    route = "福州-成都"
+    rows: list[FlightOfferSnapshot] = []
+
+    def add(
+        date_str: str,
+        flight_no: str,
+        price: int,
+        days_ago: int,
+        *,
+        hour: str = "19:00",
+        airway: str = "深航",
+        journey: str = "直达",
+        cabin: str = "经济舱",
+        seats: int = 9,
+    ) -> None:
+        rows.append(
+            FlightOfferSnapshot(
+                route=route,
+                date=date_str,
+                flight_no=flight_no,
+                airline=airway,
+                journey_type=journey,
+                depart_time=hour,
+                cabin_class=cabin,
+                seats=seats,
+                price=price,
+                source="seed",
+                observed_at=now - timedelta(days=days_ago, hours=1),
+            )
+        )
+
+    # 订单 1：2027-02-14 MU5108 晚班（预算 800）
+    add("2027-02-14", "MU5108", 860, 1, hour="20:10", airway="东航")
+    add("2027-02-14", "MU5108", 900, 4, hour="20:10", airway="东航")
+    add("2027-02-14", "CA1801", 760, 2, hour="21:00", airway="国航")
+    add("2027-02-14", "3U7001", 790, 3, hour="18:30", airway="川航", journey="中转")
+    # 订单 2：后天 MU5209（预算 800）
+    soon_date = (shanghai_now().date() + timedelta(days=2)).isoformat()
+    add(soon_date, "MU5209", 830, 1, hour="19:40", airway="东航")
+    add(soon_date, "ZH9001", 850, 2, hour="20:20", airway="深航")
+    add(soon_date, "3U7001", 860, 3, hour="18:10", airway="川航", journey="中转")
+    # 订单 3：下周灵活窗口 + 只直飞经济舱（预算 800）
+    window = next(
+        (fields["conditions"] for _, fields in specs if "date_start" in fields.get("conditions", {})),
+        None,
+    )
+    if window:
+        start = window["date_start"]
+        end = window["date_end"]
+        # 窗口内：直飞经济舱超预算 / 直飞商务舱超预算 / 中转更便宜 / 无票
+        add(start, "MU5301", 850, 1, hour="20:00", airway="东航")
+        add(end, "CA1902", 870, 2, hour="19:30", airway="国航")
+        add(start, "3U7100", 620, 1, hour="18:00", airway="川航", journey="中转")
+        add(end, "ZH9100", 900, 2, hour="09:00", airway="深航", cabin="商务舱")
+        add(start, "MF8800", 760, 3, hour="21:30", airway="厦航", seats=0)
+        # 窗口外邻近日期：直飞经济舱明显更便宜（日期 ±1 放宽可命中）
+        from datetime import date as _date
+
+        before = (_date.fromisoformat(start) - timedelta(days=1)).isoformat()
+        after = (_date.fromisoformat(end) + timedelta(days=1)).isoformat()
+        add(before, "MU5299", 720, 1, hour="20:30", airway="东航")
+        add(after, "CA1999", 730, 2, hour="20:00", airway="国航")
+
+    with rt.session_factory.begin() as session:
+        session.add_all(rows)
+    return len(rows)
+
+
 @router.post("/seed")
 def seed_demo(rt: Runtime = Depends(get_runtime)) -> dict:
-    """重置 + 预置 3 条蹲守中的示例委托单（看板开场画面）。"""
+    """重置 + 预置 3 条蹲守中的示例委托单 + 等待洞察历史报价（看板开场画面）。"""
     created = []
     with _demo_guard(rt):
         _reset_demo_locked(rt)
-        for user_id, fields in _seed_specs():
+        specs = _seed_specs()
+        for user_id, fields in specs:
             spec = ParsedOrderSpec(**fields, parse_mode="rules")
             order = rt.order_service.create_from_spec(spec, user_id=user_id)
             rt.order_service.activate(order.id)
             created.append(order.id)
-    return {"status": "seeded", "orders": created}
+        history_count = _seed_insight_history(rt, specs)
+    return {"status": "seeded", "orders": created, "history_offers": history_count}

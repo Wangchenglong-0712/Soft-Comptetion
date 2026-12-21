@@ -31,6 +31,7 @@ from sqlalchemy.orm import sessionmaker
 from app.enums import EventChannel, EventSource, EventType, OrderCategory, OrderStatus
 from app.models import (
     DelegationOrder,
+    FlightOfferSnapshot,
     FlightPollLog,
     FlightPriceSnapshot,
     MonitorEvent,
@@ -518,14 +519,36 @@ class RealFlightPoller:
         marks: list[tuple[int, int, str | None]],
         now: datetime,
     ) -> None:
-        """一次事务落库：行情快照 + 巡检日志 + 委托单防重标记。"""
+        """一次事务落库：行情快照 + 报价明细快照 + 巡检日志 + 委托单防重标记。"""
         snapshots: list[FlightPriceSnapshot] = []
+        offers: list[FlightOfferSnapshot] = []
         logs: list[FlightPollLog] = []
         for (route, d), flights in results.items():
             failed = flights is None
             directs = 0
             min_price: int | None = None
             if flights:
+                # 全部报价明细（含中转/超预算/非直飞）留作等待洞察的历史候选集
+                for flight in flights:
+                    offer_price = _to_int(flight.get("price"))
+                    offer_no = str(flight.get("flight_no") or "")
+                    if offer_price is None or offer_price <= 0 or not offer_no:
+                        continue
+                    offers.append(
+                        FlightOfferSnapshot(
+                            route=route,
+                            date=str(flight.get("date") or d),
+                            flight_no=offer_no,
+                            airline=str(flight.get("airline") or ""),
+                            journey_type=str(flight.get("journey_type") or ""),
+                            depart_time=str(flight.get("depart_time") or ""),
+                            cabin_class=str(flight.get("cabin_class") or ""),
+                            seats=_to_int(flight.get("seats")),
+                            price=offer_price,
+                            source="real",
+                            observed_at=now,
+                        )
+                    )
                 directs_list = [
                     f for f in flights
                     if f["journey_type"] == "直达" and f["flight_no"] and f["seats"] > 0
@@ -558,6 +581,8 @@ class RealFlightPoller:
         with self._session_factory.begin() as session:
             if snapshots:
                 session.add_all(snapshots)
+            if offers:
+                session.add_all(offers)
             if logs:
                 session.add_all(logs)
             for order_id, price, leg in marks:

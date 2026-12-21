@@ -26,6 +26,7 @@ from app.models import (
     DecisionCard,
     DelegationOrder,
     FlightReminder,
+    InsightReport,
     Receipt,
     ReceiptAuditChain,
     ReceiptAuditState,
@@ -361,8 +362,17 @@ class AuditChainService:
                         .order_by(TripReminderDispatch.id.asc())
                     ).all()
                 )
+                insight_reports = list(
+                    session.scalars(
+                        select(InsightReport)
+                        .where(InsightReport.order_id.in_(order_ids))
+                        .order_by(InsightReport.id.asc())
+                    ).all()
+                )
             else:
-                receipts, chains, cards, reminders, dispatches = [], [], [], [], []
+                receipts, chains, cards, reminders, dispatches, insight_reports = (
+                    [], [], [], [], [], []
+                )
 
             verifications = []
             for order_id in order_ids:
@@ -472,6 +482,16 @@ class AuditChainService:
                     }
                     for dispatch in dispatches
                 ],
+                "insight_reports": [
+                    {
+                        "id": report.id,
+                        "order_id": report.order_id,
+                        "trigger": report.trigger,
+                        "payload": report.payload or {},
+                        "created_at": _dt(report.created_at),
+                    }
+                    for report in insight_reports
+                ],
             }
             verification = {
                 "valid": all(item["valid"] for item in verifications),
@@ -549,25 +569,19 @@ class AuditChainService:
                     )
                     or 0
                 )
-                # W3 等待洞察报告（若表已启用）
-                try:
-                    from app.models import InsightReport
-
-                    counts["insight_reports"] = int(
-                        session.scalar(
-                            select(func.count())
-                            .select_from(InsightReport)
-                            .where(InsightReport.order_id.in_(order_ids))
-                        )
-                        or 0
-                    )
-                    session.execute(
-                        delete(InsightReport)
+                counts["insight_reports"] = int(
+                    session.scalar(
+                        select(func.count())
+                        .select_from(InsightReport)
                         .where(InsightReport.order_id.in_(order_ids))
-                        .execution_options(synchronize_session=False)
                     )
-                except Exception:  # noqa: BLE001  # 兼容尚未迁移洞察表的旧库
-                    counts["insight_reports"] = 0
+                    or 0
+                )
+                session.execute(
+                    delete(InsightReport)
+                    .where(InsightReport.order_id.in_(order_ids))
+                    .execution_options(synchronize_session=False)
+                )
                 session.execute(
                     delete(FlightReminder)
                     .where(FlightReminder.order_id.in_(order_ids))

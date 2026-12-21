@@ -141,6 +141,18 @@ class WSNotifier:
             user_id=order.user_id,
         )
 
+    def push_insight(self, order: DelegationOrder, report: dict) -> None:
+        """等待体检卡 / What-if 洞察消息（管理员 + 订单所属用户）。"""
+        self._push(
+            {
+                "type": "insight",
+                "order_id": order.id,
+                "target": order.target,
+                "report": report,
+            },
+            user_id=order.user_id,
+        )
+
     def push_source_alert(self, alert: dict) -> None:
         """数据源健康度告警（熔断/恢复）：仅管理员端可见。"""
         self._push({"type": "source_health", "alert": alert}, admin_only=True)

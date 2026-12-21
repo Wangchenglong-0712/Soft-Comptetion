@@ -75,6 +75,16 @@ const dataSheetOpen = ref(false)
 const dataBusy = ref('')
 const deleteArmed = ref(false)
 
+// 等待体检 / What-if（机票单：未命中归因 + 条件松弛模拟；确认后才调用改单接口）
+const insightOrder = ref(null)
+const insightByOrder = ref({})
+const insightLoading = ref(false)
+const insightError = ref('')
+const insightAdopting = ref('')
+const activeInsight = computed(() =>
+  insightOrder.value ? insightByOrder.value[insightOrder.value.id] || null : null
+)
+
 // 出行提醒助手（已成交机票单：乘机必备清单 + 定时提醒）
 const remindersByOrder = ref({})
 const reminderOrder = ref(null)
@@ -266,6 +276,54 @@ async function loadReceipts(orderId) {
     showToast(e.message || '回执加载失败')
   } finally {
     if (loadingReceipts.value === orderId) loadingReceipts.value = null
+  }
+}
+
+async function openInsight(order) {
+  insightOrder.value = order
+  insightLoading.value = true
+  insightError.value = ''
+  try {
+    const report = await api.orderInsights(order.id)
+    insightByOrder.value = { ...insightByOrder.value, [order.id]: report }
+  } catch (e) {
+    insightError.value = e.message || '等待体检加载失败'
+  } finally {
+    insightLoading.value = false
+  }
+}
+
+function closeInsight() {
+  if (insightAdopting.value) return
+  insightOrder.value = null
+}
+
+function blockedRules(report) {
+  if (!report || !report.attribution || !report.attribution.rules) return []
+  return Object.values(report.attribution.rules).filter((r) => r.blocked_count > 0)
+}
+
+async function adoptInsight(s) {
+  const order = insightOrder.value
+  const report = activeInsight.value
+  if (!order || !s.applicable || insightAdopting.value) return
+  const ok = window.confirm(
+    `确定采纳「${s.title}」吗？\n${s.description}\n\n` +
+      `${report ? report.disclaimer : ''}\n\n确认后才会修改委托条件，AI 不会自动改单。`
+  )
+  if (!ok) return
+  insightAdopting.value = s.id
+  try {
+    const { order: updated, changes } = await api.updateOrder(order.id, s.apply_text, s.patch)
+    showToast(`已采纳建议：${formatChanges(changes)}`)
+    insightOrder.value = updated
+    const next = await api.orderInsights(order.id)
+    insightByOrder.value = { ...insightByOrder.value, [order.id]: next }
+    await refresh()
+  } catch (e) {
+    showToast(e.message || '采纳失败')
+  } finally {
+    insightAdopting.value = ''
   }
 }
 
@@ -670,6 +728,20 @@ onMounted(async () => {
       if (r.order_id) await loadReminders(r.order_id, { force: true, silent: true })
       await refresh()
     }
+    if (msg.type === 'insight') {
+      const report = msg.report || {}
+      const orderId = msg.order_id || report.order_id
+      if (orderId) {
+        insightByOrder.value = { ...insightByOrder.value, [orderId]: report }
+        if (insightOrder.value && insightOrder.value.id === orderId) {
+          insightOrder.value = { ...insightOrder.value, id: orderId }
+        }
+      }
+      const summary = String(report.summary || '有新的放宽建议')
+      notify('替你等 · 等待体检', `${msg.target || ''}：${summary}`.slice(0, 120))
+      showToast(`「${msg.target || '你的委托'}」等待体检：有新的放宽建议，点「等待体检」查看`)
+      await refresh()
+    }
     if (msg.type === 'event' || msg.type === 'card_update' || msg.type === 'order_update') {
       await refresh()
     }
@@ -774,6 +846,7 @@ onUnmounted(() => {
           <button class="link-btn" @click="toggleReceipts(o)">
             {{ expandedOrder === o.id ? '收起记录' : `看记录${receiptsByOrder[o.id] ? `（${receiptsByOrder[o.id].length}）` : ''}` }}
           </button>
+          <button v-if="o.category === 'flight'" class="link-btn" @click="openInsight(o)">等待体检</button>
           <button v-if="o.category === 'flight'" class="link-btn" @click="toggleTrend(o)">
             {{ expandedTrend === o.id ? '收起走势' : '看价格走势' }}
           </button>
@@ -1006,6 +1079,68 @@ onUnmounted(() => {
           </div>
         </template>
         <p v-else class="r-empty">暂时拿不到提醒清单，请稍后再试</p>
+      </div>
+    </div>
+
+    <!-- 等待体检 / What-if 弹层 -->
+    <div v-if="insightOrder" class="sheet-mask" @click.self="closeInsight">
+      <div class="sheet insight-sheet">
+        <div class="sheet-head">
+          <h2>🩺 等待体检 · What-if</h2>
+          <button class="x" @click="closeInsight">✕</button>
+        </div>
+        <p class="ins-sub">{{ insightOrder.target }}</p>
+        <div v-if="insightLoading && !activeInsight" class="r-empty">正在基于历史数据做体检…</div>
+        <p v-else-if="insightError" class="err">{{ insightError }}</p>
+        <template v-else-if="activeInsight">
+          <div class="ins-disclaimer">⚠ {{ activeInsight.disclaimer }}</div>
+          <div class="ins-summary">{{ activeInsight.summary }}</div>
+
+          <div class="ins-block">
+            <div class="ins-block-title">为什么还没蹲到（基于近 {{ activeInsight.history.days }} 天 {{ activeInsight.history.candidate_count }} 条历史候选）</div>
+            <div v-if="!blockedRules(activeInsight).length" class="r-empty">当前条件下历史样本均可命中，或暂无足够历史数据</div>
+            <div v-for="r in blockedRules(activeInsight)" :key="r.key" class="ins-rule">
+              <span class="ins-rule-label">{{ r.label }}</span>
+              <span class="ins-rule-count">拦下 {{ r.blocked_count }} 次</span>
+              <span v-if="r.latest" class="ins-rule-latest">
+                最近 ¥{{ r.latest.price }} · {{ formatDate(r.latest.date) }}<template v-if="r.latest.flight_no"> · {{ r.latest.flight_no }}</template>
+              </span>
+            </div>
+          </div>
+
+          <div class="ins-block">
+            <div class="ins-block-title">放宽什么更容易蹲到（历史命中估算）</div>
+            <div v-if="!(activeInsight.what_if || []).length" class="r-empty">暂无可模拟的放宽项</div>
+            <div
+              v-for="s in activeInsight.what_if || []"
+              :key="s.id"
+              class="ins-sim"
+              :class="{ combo: s.is_combo, disabled: !s.applicable }"
+            >
+              <div class="ins-sim-top">
+                <b>{{ s.title }}</b>
+                <span class="ins-hits" :class="{ plus: s.delta_hits > 0 }">
+                  历史可命中 {{ s.hits }} 次<template v-if="s.delta_hits > 0">（+{{ s.delta_hits }}）</template>
+                </span>
+              </div>
+              <div class="ins-sim-desc">{{ s.description }}</div>
+              <div v-if="s.latest_hit" class="ins-sim-latest">
+                最近一次：¥{{ s.latest_hit.price }} · {{ formatDate(s.latest_hit.date) }}<template v-if="s.latest_hit.flight_no"> · {{ s.latest_hit.flight_no }}</template>
+              </div>
+              <div class="ins-sim-foot">
+                <span class="ins-est">历史估算 · 不构成保证</span>
+                <button
+                  v-if="s.applicable"
+                  class="btn primary small"
+                  :disabled="!!insightAdopting"
+                  @click="adoptInsight(s)"
+                >{{ insightAdopting === s.id ? '正在改单…' : '确认采纳' }}</button>
+                <span v-else class="ins-na">当前条件已满足</span>
+              </div>
+            </div>
+          </div>
+          <p class="ins-tip">AI 只给出建议，不会自动改单；点「确认采纳」并在系统弹窗确认后，才会通过改单接口更新委托条件。</p>
+        </template>
       </div>
     </div>
 
@@ -1442,4 +1577,51 @@ textarea:focus { border-color: var(--primary); background: #fff; }
 .btn.danger:hover:not(:disabled) { background: #b91c1c; }
 .btn.danger-outline { background: #fff; color: var(--red); border: 1px solid #f3b5b5; }
 .btn.danger-outline:hover:not(:disabled) { background: var(--red-soft); }
+
+.insight-sheet { max-height: 90vh; }
+.ins-sub { font-size: 13px; color: var(--text-2); margin: -4px 0 10px; }
+.ins-disclaimer {
+  font-size: 12px;
+  color: var(--amber);
+  background: var(--amber-soft);
+  border-radius: 9px;
+  padding: 7px 10px;
+  line-height: 1.5;
+}
+.ins-summary { font-size: 13.5px; color: var(--text); line-height: 1.6; margin: 10px 0 4px; }
+.ins-block { margin-top: 12px; }
+.ins-block-title { font-size: 12.5px; font-weight: 700; color: var(--text-2); margin-bottom: 7px; }
+.ins-rule {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  background: var(--bg);
+  border-radius: 9px;
+  padding: 7px 10px;
+  margin-bottom: 6px;
+  font-size: 12.5px;
+}
+.ins-rule-label { font-weight: 700; color: var(--red); }
+.ins-rule-count { color: var(--text-2); }
+.ins-rule-latest { color: var(--text-3); margin-left: auto; font-size: 12px; }
+.ins-sim {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 10px 11px;
+  margin-bottom: 8px;
+  background: #fff;
+}
+.ins-sim.combo { background: #f8faff; border-color: #cfdcff; }
+.ins-sim.disabled { opacity: 0.55; }
+.ins-sim-top { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+.ins-sim-top b { font-size: 13.5px; line-height: 1.4; }
+.ins-hits { font-size: 12px; color: var(--text-2); white-space: nowrap; font-weight: 600; }
+.ins-hits.plus { color: var(--green); }
+.ins-sim-desc { font-size: 12.5px; color: var(--text-2); line-height: 1.5; margin-top: 3px; }
+.ins-sim-latest { font-size: 12px; color: var(--text-3); margin-top: 4px; }
+.ins-sim-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; }
+.ins-est { font-size: 11.5px; color: var(--text-3); }
+.ins-na { font-size: 11.5px; color: var(--text-3); }
+.ins-tip { font-size: 12px; color: var(--text-3); line-height: 1.55; margin-top: 10px; }
 </style>

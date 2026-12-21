@@ -276,6 +276,14 @@ function bindWS() {
       })
       refreshReceipts()
     }
+    if (msg.type === 'insight') {
+      pushFeed({
+        event_id: `insight-${msg.report?.report_id || msg.order_id}-${msg.report?.trigger}`,
+        kind: 'warn',
+        title: `等待体检：${msg.target || ''}`,
+        meta: msg.report?.summary || '有新的放宽建议',
+      })
+    }
     if (msg.type === 'source_health') {
       const alert = msg.alert || {}
       const isRecovered = alert.event === 'recovered'

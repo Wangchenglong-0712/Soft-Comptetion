@@ -187,8 +187,14 @@ export const api = {
   getOrder: (id) => request(`/orders/${id}`, userOpt()),
   activateOrder: (id) => request(`/orders/${id}/activate`, userOpt({ method: 'POST' })),
   cancelOrder: (id) => request(`/orders/${id}/cancel`, userOpt({ method: 'POST' })),
-  updateOrder: (id, text) =>
-    request(`/orders/${id}/update`, userOpt({ method: 'POST', body: { text } })),
+  updateOrder: (id, text, patch) => {
+    const body = {}
+    if (text) body.text = text
+    if (patch && Object.keys(patch).length) body.patch = patch
+    return request(`/orders/${id}/update`, userOpt({ method: 'POST', body }))
+  },
+  orderInsights: (id, days) =>
+    request(`/orders/${id}/insights${days ? `?days=${days}` : ''}`, userOpt()),
   confirmPayment: (id) => request(`/orders/${id}/payment/confirm`, userOpt({ method: 'POST' })),
   abandonPayment: (id) => request(`/orders/${id}/payment/abandon`, userOpt({ method: 'POST' })),
   orderReceipts: (id) => request(`/orders/${id}/receipts`, userOpt()),

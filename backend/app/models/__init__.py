@@ -5,7 +5,9 @@ from .base import Base
 from .decision_card import DecisionCard
 from .delegation_order import DelegationOrder
 from .flight_poll_log import FlightPollLog
+from .flight_offer_snapshot import FlightOfferSnapshot
 from .flight_reminder import FlightReminder
+from .insight_report import InsightReport
 from .monitor_event import MonitorEvent
 from .price_snapshot import FlightPriceSnapshot
 from .receipt import Receipt
@@ -23,6 +25,8 @@ __all__ = [
     "DecisionCard",
     "Receipt",
     "FlightPriceSnapshot",
+    "FlightOfferSnapshot",
+    "InsightReport",
     "FlightPollLog",
     "User",
     "FlightReminder",

@@ -557,11 +557,17 @@ class OrderParser:
                 else:
                     resolved = self._resolve_date(text, today)
                     if resolved:
-                        patch["date"] = resolved
+                        # “回程改到 2 月 21 日”只改回程日期；其余按出发日期处理
+                        if "回程" in text and "去程" not in text:
+                            patch["back_date"] = resolved
+                        else:
+                            patch["date"] = resolved
 
         pref = _time_pref(text)
         if pref:
             patch["time_pref"] = pref
+        if "不限时段" in text or "什么时间都行" in text or "全天都行" in text:
+            patch["time_pref"] = None
         if "不要直飞" in text or (
             "中转" in text and any(k in text for k in ("也行", "可以", "接受"))
         ):
@@ -571,12 +577,18 @@ class OrderParser:
         cabin = _extract_cabin(text)
         if cabin:
             patch["cabin"] = cabin
+        if "不限舱等" in text or "什么舱等都行" in text:
+            patch["cabin"] = None
         airline = _extract_airline(text)
         if airline:
             patch["airline"] = airline
+        if "不限航司" in text or "什么航司都行" in text:
+            patch["airline"] = None
         flight_nos = list(dict.fromkeys(self._RE_FLIGHT_NO.findall(text)))
         if flight_nos:
             patch["flight_no"] = ",".join(flight_nos)
+        if "不限航班" in text:
+            patch["flight_no"] = None
 
         reply = "" if patch else "没听出要改什么，换个说法试试（比如：预算改成 700、改到后天出发）"
         return ParsedUpdate(patch=patch, reply=reply, parse_mode="rules")

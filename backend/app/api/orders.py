@@ -8,7 +8,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import select
 
 from app.api.deps import (
@@ -30,6 +30,7 @@ from app.services.calendar import build_order_ics
 from app.services.clock import now_utc
 from app.services.order_service import DuplicateActiveOrderError, OrderEditError
 from app.services.price_trend import build_price_trend
+from app.services.wait_insight import WaitInsightError
 
 router = APIRouter(prefix="/orders", tags=["orders"])
 
@@ -40,8 +41,49 @@ class ParseRequest(BaseModel):
     text: str = Field(min_length=1, max_length=_MAX_TEXT_LENGTH)
 
 
+_ALLOWED_UPDATE_PATCH_KEYS = {
+    "budget_max", "quantity", "valid_until", "date", "date_start", "date_end",
+    "time_pref", "direct_only", "cabin", "airline", "flight_no", "route",
+    "back_date", "back_route", "round_trip",
+}
+
+
 class UpdateRequest(BaseModel):
-    text: str = Field(min_length=1, max_length=300)
+    """改单入参：一句话 text（经解析器）或等待洞察建议的结构化 patch（二选一/可同传）。"""
+
+    text: str | None = Field(default=None, max_length=300)
+    patch: dict | None = None
+
+    @field_validator("text")
+    @classmethod
+    def _text_not_blank(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        if not value:
+            raise ValueError("text 不能为空")
+        return value
+
+    @field_validator("patch")
+    @classmethod
+    def _patch_bounds(cls, value: dict | None) -> dict | None:
+        if value is None:
+            return None
+        if not value or len(value) > 15:
+            raise ValueError("patch 不能为空且字段数不超过 15")
+        unknown = set(value) - _ALLOWED_UPDATE_PATCH_KEYS
+        if unknown:
+            raise ValueError(f"patch 含不支持的字段: {', '.join(sorted(unknown))}")
+        for key, item in value.items():
+            if isinstance(item, str) and len(item) > 200:
+                raise ValueError(f"patch 字段过长: {key}")
+        return value
+
+    @model_validator(mode="after")
+    def _need_text_or_patch(self) -> "UpdateRequest":
+        if not self.text and self.patch is None:
+            raise ValueError("需要提供 text 或 patch")
+        return self
 
 
 class CreateOrderRequest(ParsedOrderSpec):
@@ -174,29 +216,44 @@ def update_order(
     auth: AuthContext = Depends(get_auth),
     rt: Runtime = Depends(get_runtime),
 ) -> dict:
-    """一句话改委托：“预算改成 700 / 改到后天出发 / 只要直飞”（原地更新，不取消重建）。"""
+    """一句话改委托：“预算改成 700 / 改到后天出发 / 只要直飞”（原地更新，不取消重建）。
+
+    也支持等待洞察建议的结构化 patch（用户在前端确认后调用；仍走 OrderService.update_order）。
+    """
     order = load_owned_order(rt, order_id, auth)
     enforce_rate_limit(request, rt, "llm", limit=rt.settings.llm_rate_limit_per_minute)
-    ctx = {
-        "target": order.target,
-        "category": order.category.value,
-        "conditions": order.conditions or {},
-        "quantity": order.quantity,
-        "budget_max": order.budget_max,
-    }
-    parsed = rt.parser.parse_update(body.text, ctx)
-    if not parsed.patch:
-        raise HTTPException(status_code=422, detail=parsed.reply or "没听出要改什么，换个说法试试")
+    if body.patch is not None:
+        patch = rt.parser._normalize_patch(body.patch)
+        if not patch:
+            raise HTTPException(status_code=422, detail="patch 没有可应用的修改")
+        text = body.text or "采纳等待洞察建议"
+        reply = "已按等待洞察建议更新委托"
+        parse_mode = "insight"
+    else:
+        ctx = {
+            "target": order.target,
+            "category": order.category.value,
+            "conditions": order.conditions or {},
+            "quantity": order.quantity,
+            "budget_max": order.budget_max,
+        }
+        parsed = rt.parser.parse_update(body.text or "", ctx)
+        if not parsed.patch:
+            raise HTTPException(status_code=422, detail=parsed.reply or "没听出要改什么，换个说法试试")
+        patch = parsed.patch
+        text = body.text or ""
+        reply = parsed.reply
+        parse_mode = parsed.parse_mode
     try:
         order, changes = rt.order_service.update_order(
-            order_id, parsed.patch, text=body.text, parse_mode=parsed.parse_mode
+            order_id, patch, text=text, parse_mode=parse_mode
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except OrderEditError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     rt.ws_notifier.push_order_update(order)
-    return {"order": order_out(order), "changes": changes, "reply": parsed.reply}
+    return {"order": order_out(order), "changes": changes, "reply": reply}
 
 
 @router.post("/{order_id}/payment/confirm")
@@ -256,6 +313,23 @@ def verify_order_receipts(
     load_owned_order(rt, order_id, auth)
     try:
         return rt.audit_chain.verify_order(order_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.get("/{order_id}/insights")
+def order_insights(
+    order_id: int,
+    days: int | None = None,
+    auth: AuthContext = Depends(get_auth),
+    rt: Runtime = Depends(get_runtime),
+) -> dict:
+    """等待体检 / What-if：本地历史估算（只读建议，不自动改单）。"""
+    load_owned_order(rt, order_id, auth)
+    try:
+        return rt.wait_insight.build_report(order_id, trigger="manual", days=days, persist=True)
+    except WaitInsightError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
