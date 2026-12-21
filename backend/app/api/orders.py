@@ -23,7 +23,7 @@ from app.api.deps import (
 from app.api.serialize import order_out, receipt_out
 from app.engines.executor import ExecutionError
 from app.engines.order_parser import ParsedOrderSpec
-from app.enums import OrderStatus, ReceiptAction
+from app.enums import OrderCategory, OrderStatus, ReceiptAction
 from app.models import DelegationOrder, Receipt
 from app.runtime import Runtime
 from app.services.calendar import build_order_ics
@@ -263,14 +263,59 @@ def update_order(
     return {"order": order_out(order), "changes": changes, "reply": reply}
 
 
+class PaymentConfirmRequest(BaseModel):
+    """真实机票：用户到飞猪官方页面付款后可回填真实订单号（可选，写入回执与日历）。"""
+
+    order_no: str | None = Field(default=None, max_length=64)
+
+    @field_validator("order_no")
+    @classmethod
+    def _clean_order_no(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
+
+
+@router.post("/{order_id}/refresh")
+def refresh_order_price(
+    order_id: int,
+    request: Request,
+    auth: AuthContext = Depends(get_auth),
+    rt: Runtime = Depends(get_runtime),
+) -> dict:
+    """用户主动触发一次真实巡检（真实模式日常使用：新建后可立即查价，不必等后台周期）。
+
+    按 IP 限流；真实巡检全局互斥（与后台定时/管理员手动巡检串行）；熔断 open 时返回 skipped。
+    """
+    order = load_owned_order(rt, order_id, auth)
+    if order.category is not OrderCategory.FLIGHT:
+        raise HTTPException(status_code=409, detail="仅机票委托支持查询真实价格")
+    if rt.real_flight_poller is None:
+        raise HTTPException(
+            status_code=409,
+            detail="真实巡检未启用：请在 backend/.env 设置 REAL_FLIGHT_ENABLED=true 并重启服务",
+        )
+    enforce_rate_limit(
+        request, rt, "real_poll", limit=rt.settings.real_poll_rate_limit_per_minute
+    )
+    stats = rt.real_flight_poller.poll_once()
+    return {"stats": stats, "source_health": rt.source_health.status()}
+
+
 @router.post("/{order_id}/payment/confirm")
 def payment_confirm(
-    order_id: int, auth: AuthContext = Depends(get_auth), rt: Runtime = Depends(get_runtime)
+    order_id: int,
+    body: PaymentConfirmRequest | None = None,
+    auth: AuthContext = Depends(get_auth),
+    rt: Runtime = Depends(get_runtime),
 ) -> dict:
-    """用户点「我已付款」：待付款 → 已订好（部分锁价则继续蹲剩余）。"""
+    """用户点「我已付款」：待付款 → 已订好（部分锁价则继续蹲剩余）；可回填飞猪订单号。"""
     load_owned_order(rt, order_id, auth)
     try:
-        order, done = rt.executor.confirm_payment(order_id)
+        order, done = rt.executor.confirm_payment(
+            order_id, external_order_no=body.order_no if body is not None else None
+        )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ExecutionError as exc:
@@ -368,13 +413,12 @@ def order_calendar(
             raise HTTPException(status_code=404, detail=f"委托单不存在: #{order_id}")
         if order.status is not OrderStatus.EXECUTED:
             raise HTTPException(status_code=409, detail="仅已成交委托单提供日历导出")
-        executed = session.scalars(
-            select(Receipt).where(
-                Receipt.order_id == order_id,
-                Receipt.action == ReceiptAction.EXECUTED,
-            )
+        # 真实链接单在官方付款后可能只留 PAYMENT_CONFIRMED（含用户回填的飞猪订单号）；
+        # 一并传给日历生成器，让真实订单号也能进入 .ics。
+        receipts = session.scalars(
+            select(Receipt).where(Receipt.order_id == order_id).order_by(Receipt.id.asc())
         ).all()
-        ics_text = build_order_ics(order, executed)
+        ics_text = build_order_ics(order, receipts)
 
     return Response(
         content=ics_text,

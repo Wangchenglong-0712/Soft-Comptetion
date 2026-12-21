@@ -17,6 +17,7 @@ from app.enums import CardStatus, OrderCategory, OrderStatus, ReceiptAction
 from app.models import DecisionCard, DelegationOrder, MonitorEvent
 from app.mock.base import BookingResult, MockServiceBase, MockSoldOutError
 from app.services.clock import now_utc
+from app.services.live_mode import is_live_only
 from app.services.receipt_service import record_receipt
 
 logger = logging.getLogger(__name__)
@@ -71,6 +72,7 @@ class Executor:
             # 真实源（飞猪 FlyAI）：官方链接下单模式——AI 只锁定意向价，
             # 用户去官方页面付款，确认后订单进入「待付款」（AI 绝不代付）
             booking_url = str(payload.get("booking_url") or "")
+            live_only = is_live_only(order)
             if booking_url:
                 total = card.price * card.quantity
                 order.payment_url = booking_url
@@ -100,6 +102,22 @@ class Executor:
                     "quantity": card.quantity,
                     "total_price": total,
                 }
+            elif live_only:
+                # 真实模式绝不降级到 Mock 模拟下单：缺少官方链接时回蹲守并留失败回执
+                transition(order, OrderStatus.WATCHING)
+                card.status = CardStatus.EXPIRED
+                record_receipt(
+                    session,
+                    order.id,
+                    ReceiptAction.EXECUTION_FAILED,
+                    {
+                        "card_id": card.id,
+                        "reason": "真实航班缺少飞猪官方预订链接，已回蹲守（不会用演示订单代替）",
+                    },
+                )
+                failure = ExecutionError(
+                    "真实航班缺少飞猪官方预订链接，已回蹲守（不会用演示订单代替）"
+                )
             elif service is None:
                 transition(order, OrderStatus.WATCHING)
                 card.status = CardStatus.EXPIRED
@@ -179,14 +197,20 @@ class Executor:
 
     # ---------- 付款闭环（真实链接单：待付款 → 已付款 / 没付继续盯） ----------
 
-    def confirm_payment(self, order_id: int) -> tuple[DelegationOrder, bool]:
-        """用户点“我已付款”：待付款 → 已订好（或部分锁价 → 继续蹲剩余）。"""
+    def confirm_payment(
+        self, order_id: int, *, external_order_no: str | None = None
+    ) -> tuple[DelegationOrder, bool]:
+        """用户点“我已付款”：待付款 → 已订好（或部分锁价 → 继续蹲剩余）。
+
+        external_order_no：用户在飞猪官方页面完成付款后回填的真实订单号（可选，写入回执/日历）。
+        """
         with self._session_factory.begin() as session:
             order = self._require_order(session, order_id)
             if order.status is not OrderStatus.AWAITING_PAYMENT:
                 raise ExecutionError(f"委托单当前不是待付款状态: {order.status.value}")
             locked_qty = int(order.payment_quantity or 0)
             total = order.payment_total
+            carrier_order_no = (external_order_no or "").strip() or None
             order.payment_url = None
             order.payment_total = None
             order.payment_quantity = None
@@ -194,7 +218,12 @@ class Executor:
                 session,
                 order.id,
                 ReceiptAction.PAYMENT_CONFIRMED,
-                {"quantity": locked_qty, "total_price": total},
+                {
+                    "quantity": locked_qty,
+                    "total_price": total,
+                    "order_no": carrier_order_no,
+                    "channel": "fliggy_official",
+                },
             )
             remaining = order.quantity - locked_qty
             if remaining > 0:

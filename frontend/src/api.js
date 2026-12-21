@@ -193,9 +193,17 @@ export const api = {
     if (patch && Object.keys(patch).length) body.patch = patch
     return request(`/orders/${id}/update`, userOpt({ method: 'POST', body }))
   },
+  refreshOrderPrice: (id) => request(`/orders/${id}/refresh`, userOpt({ method: 'POST' })),
   orderInsights: (id, days) =>
     request(`/orders/${id}/insights${days ? `?days=${days}` : ''}`, userOpt()),
-  confirmPayment: (id) => request(`/orders/${id}/payment/confirm`, userOpt({ method: 'POST' })),
+  confirmPayment: (id, orderNo) =>
+    request(
+      `/orders/${id}/payment/confirm`,
+      userOpt({
+        method: 'POST',
+        ...(orderNo ? { body: { order_no: orderNo } } : {}),
+      })
+    ),
   abandonPayment: (id) => request(`/orders/${id}/payment/abandon`, userOpt({ method: 'POST' })),
   orderReceipts: (id) => request(`/orders/${id}/receipts`, userOpt()),
   verifyOrderReceipts: (id) => request(`/orders/${id}/receipts/verify`, userOpt()),
@@ -222,6 +230,7 @@ export const api = {
       `/receipts?limit=${limit}${userId ? `&user_id=${q(userId)}` : ''}`,
       userId ? userOpt() : {},
     ),
+  serviceStatus: () => request('/status'),
   listPolls: (limit = 20) => request(`/flight/polls?limit=${limit}`),
   flightHealth: () => request('/flight/health'),
   verifyAllReceipts: () => request('/receipts/verify'),

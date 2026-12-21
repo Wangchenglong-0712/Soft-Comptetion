@@ -45,8 +45,6 @@ const CABIN_OPTIONS = [
   { value: 'first', label: '头等舱' },
 ]
 const QUICK_BUDGETS = [600, 800, 1000, 1500]
-const CATEGORY_LABELS = { flight: '机票', ticket: '演出/展览', restaurant: '餐厅等位', other: '其他' }
-
 const todayIso = ref('')
 
 function isoFromDate(d) {
@@ -90,8 +88,6 @@ function emptyCreateForm() {
   const today = localToday()
   const date = addDaysIso(today, 2)
   return {
-    category: 'flight',
-    target: '',
     tripType: 'oneway',
     origin: '',
     destination: '',
@@ -134,6 +130,24 @@ const sheetOpen = ref(false)
 const submitting = ref(false)
 const createError = ref('')
 const createForm = reactive(emptyCreateForm())
+const serviceStatus = ref(null)
+const refreshingOrder = ref(null)
+const payOrderNos = reactive({})
+
+async function loadServiceStatus() {
+  try {
+    serviceStatus.value = await api.serviceStatus()
+  } catch {
+    serviceStatus.value = null
+  }
+}
+
+const liveReady = computed(
+  () =>
+    Boolean(serviceStatus.value) &&
+    serviceStatus.value.real_flight_enabled &&
+    serviceStatus.value.real_flight_poller_ready
+)
 
 // 结构化改委托弹层
 const editOrder = ref(null)
@@ -521,7 +535,7 @@ function receiptSummary(r) {
     case 'price_locked':
       return `已锁价 ¥${d.price} × ${d.quantity}，请到飞猪官方页面付款（AI 不代付）`
     case 'payment_confirmed':
-      return `已确认付款 · ${d.quantity} 张 · 共 ¥${d.total_price}`
+      return `已确认付款 · ${d.quantity} 张 · 共 ¥${d.total_price}${d.order_no ? ` · 飞猪订单 ${d.order_no}` : ''}`
     case 'payment_abandoned':
       return '这次没付款，继续帮你盯'
     case 'executed':
@@ -641,34 +655,27 @@ function orderMeta(o) {
 const createSummary = computed(() => {
   const f = createForm
   const parts = []
-  if (f.category === 'flight') {
-    const origin = f.origin.trim() || '出发地'
-    const dest = f.destination.trim() || '目的地'
-    parts.push(`${origin} → ${dest}`)
-    if (f.tripType === 'roundtrip') {
-      parts.push('往返')
-      parts.push(`去 ${f.date ? formatDate(f.date) : '未选'}`)
-      parts.push(`回 ${f.backDate ? formatDate(f.backDate) : '未选'}`)
-    } else if (f.dateMode === 'window') {
-      parts.push(
-        `${f.dateStart ? formatDate(f.dateStart) : '未选'} 至 ${f.dateEnd ? formatDate(f.dateEnd) : '未选'} 任一天`
-      )
-    } else {
-      parts.push(f.date ? formatDate(f.date) : '未选日期')
-    }
-    if (f.timePref) parts.push(TIME_LABEL[f.timePref] || f.timePref)
-    if (f.directOnly) parts.push('只看直飞')
-    if (f.cabin) parts.push(CABIN_LABEL[f.cabin] || f.cabin)
-    if (f.airline) parts.push(f.airline)
-    if (String(f.flightNo || '').trim()) parts.push(String(f.flightNo).trim().toUpperCase())
-    parts.push(`${f.quantity || '—'} 张`)
-    parts.push(f.budget !== '' && f.budget != null ? `预算 ¥${f.budget}/张` : '不限预算')
+  const origin = f.origin.trim() || '出发地'
+  const dest = f.destination.trim() || '目的地'
+  parts.push(`${origin} → ${dest}`)
+  if (f.tripType === 'roundtrip') {
+    parts.push('往返')
+    parts.push(`去 ${f.date ? formatDate(f.date) : '未选'}`)
+    parts.push(`回 ${f.backDate ? formatDate(f.backDate) : '未选'}`)
+  } else if (f.dateMode === 'window') {
+    parts.push(
+      `${f.dateStart ? formatDate(f.dateStart) : '未选'} 至 ${f.dateEnd ? formatDate(f.dateEnd) : '未选'} 任一天`
+    )
   } else {
-    parts.push(f.target.trim() || (f.category === 'restaurant' ? '餐厅' : '活动'))
     parts.push(f.date ? formatDate(f.date) : '未选日期')
-    parts.push(`${f.quantity || '—'} ${f.category === 'restaurant' ? '位' : '张'}`)
-    parts.push(f.budget !== '' && f.budget != null ? `预算 ¥${f.budget}` : '不限预算')
   }
+  if (f.timePref) parts.push(TIME_LABEL[f.timePref] || f.timePref)
+  if (f.directOnly) parts.push('只看直飞')
+  if (f.cabin) parts.push(CABIN_LABEL[f.cabin] || f.cabin)
+  if (f.airline) parts.push(f.airline)
+  if (String(f.flightNo || '').trim()) parts.push(String(f.flightNo).trim().toUpperCase())
+  parts.push(`${f.quantity || '—'} 张`)
+  parts.push(f.budget !== '' && f.budget != null ? `预算 ¥${f.budget}/张` : '不限预算')
   return parts.join(' · ')
 })
 
@@ -708,65 +715,49 @@ function buildCreateSpec() {
   const quantity = parseQuantity(f.quantity)
   const budget = parseBudget(f.budget)
   const validUntil = validUntilToIso(f.validUntil)
-  if (f.category === 'flight') {
-    const origin = f.origin.trim()
-    const destination = f.destination.trim()
-    if (!origin || !destination) throw new Error('请选择或填写出发地和目的地')
-    if (origin === destination) throw new Error('出发地和目的地不能相同')
-    const route = `${origin}-${destination}`
-    const conditions = { route }
-    let target = route
-    if (f.tripType === 'roundtrip') {
-      if (!f.date) throw new Error('请选择去程日期')
-      if (!f.backDate) throw new Error('请选择回程日期')
-      if (f.date < today) throw new Error('去程日期不能早于今天')
-      if (f.backDate < f.date) throw new Error('回程日期不能早于去程日期')
-      conditions.round_trip = '1'
-      conditions.date = f.date
-      conditions.back_route = `${destination}-${origin}`
-      conditions.back_date = f.backDate
-      target = `${route} 往返`
-    } else if (f.dateMode === 'window') {
-      if (!f.dateStart || !f.dateEnd) throw new Error('请选择日期窗口的最早和最晚出发日')
-      if (f.dateStart < today) throw new Error('最早出发日期不能早于今天')
-      if (f.dateEnd < f.dateStart) throw new Error('最晚出发日期不能早于最早出发日')
-      if (diffDaysIso(f.dateStart, f.dateEnd) + 1 > 14) throw new Error('灵活日期窗口最长 14 天')
-      conditions.date_start = f.dateStart
-      conditions.date_end = f.dateEnd
-    } else {
-      if (!f.date) throw new Error('请选择出发日期')
-      if (f.date < today) throw new Error('出发日期不能早于今天')
-      conditions.date = f.date
-    }
-    const flightNos = parseFlightNos(f.flightNo)
-    if (flightNos.length) {
-      conditions.flight_no = flightNos.join(',')
-      if (f.tripType !== 'roundtrip') target = `${flightNos[0]} ${route}`
-    }
-    if (f.timePref) conditions.time_pref = f.timePref
-    if (f.directOnly) conditions.direct_only = 'true'
-    if (f.cabin) conditions.cabin = f.cabin
-    if (f.airline) conditions.airline = String(f.airline).trim()
-    return {
-      target,
-      category: 'flight',
-      conditions,
-      quantity,
-      budget_max: budget,
-      alternatives: [],
-      raw_text: '',
-      parse_mode: 'rules',
-      valid_until: validUntil,
-    }
+  const origin = f.origin.trim()
+  const destination = f.destination.trim()
+  if (!origin || !destination) throw new Error('请选择或填写出发地和目的地')
+  if (origin === destination) throw new Error('出发地和目的地不能相同')
+  const route = `${origin}-${destination}`
+  // live_only：真实模式标记——只接受真实飞猪数据源事件，绝不落到 Mock 演示订单
+  const conditions = { route, live_only: 'true' }
+  let target = route
+  if (f.tripType === 'roundtrip') {
+    if (!f.date) throw new Error('请选择去程日期')
+    if (!f.backDate) throw new Error('请选择回程日期')
+    if (f.date < today) throw new Error('去程日期不能早于今天')
+    if (f.backDate < f.date) throw new Error('回程日期不能早于去程日期')
+    conditions.round_trip = '1'
+    conditions.date = f.date
+    conditions.back_route = `${destination}-${origin}`
+    conditions.back_date = f.backDate
+    target = `${route} 往返`
+  } else if (f.dateMode === 'window') {
+    if (!f.dateStart || !f.dateEnd) throw new Error('请选择日期窗口的最早和最晚出发日')
+    if (f.dateStart < today) throw new Error('最早出发日期不能早于今天')
+    if (f.dateEnd < f.dateStart) throw new Error('最晚出发日期不能早于最早出发日')
+    if (diffDaysIso(f.dateStart, f.dateEnd) + 1 > 14) throw new Error('灵活日期窗口最长 14 天')
+    conditions.date_start = f.dateStart
+    conditions.date_end = f.dateEnd
+  } else {
+    if (!f.date) throw new Error('请选择出发日期')
+    if (f.date < today) throw new Error('出发日期不能早于今天')
+    conditions.date = f.date
   }
-  const target = f.target.trim()
-  if (!target) throw new Error(f.category === 'restaurant' ? '请填写餐厅名称' : '请填写演出/展览名称')
-  if (!f.date) throw new Error('请选择日期')
-  if (f.date < today) throw new Error('日期不能早于今天')
+  const flightNos = parseFlightNos(f.flightNo)
+  if (flightNos.length) {
+    conditions.flight_no = flightNos.join(',')
+    if (f.tripType !== 'roundtrip') target = `${flightNos[0]} ${route}`
+  }
+  if (f.timePref) conditions.time_pref = f.timePref
+  if (f.directOnly) conditions.direct_only = 'true'
+  if (f.cabin) conditions.cabin = f.cabin
+  if (f.airline) conditions.airline = String(f.airline).trim()
   return {
     target,
-    category: f.category,
-    conditions: { date: f.date },
+    category: 'flight',
+    conditions,
     quantity,
     budget_max: budget,
     alternatives: [],
@@ -781,6 +772,7 @@ function openSheet() {
   Object.assign(createForm, emptyCreateForm())
   createError.value = ''
   sheetOpen.value = true
+  loadServiceStatus()
 }
 
 function closeSheet() {
@@ -856,13 +848,38 @@ async function onReject(card) {
 
 async function confirmPay(order) {
   try {
-    const { order: updated, done } = await api.confirmPayment(order.id)
-    if (done) showToast('已确认付款，订好了')
+    const orderNo = String(payOrderNos[order.id] || '').trim()
+    const { order: updated, done } = await api.confirmPayment(order.id, orderNo)
+    delete payOrderNos[order.id]
+    if (done) showToast(orderNo ? `已确认付款，订好了（订单 ${orderNo}）` : '已确认付款，订好了')
     else showToast(`已确认付款，继续帮你盯剩下的 ${updated.quantity} 张`)
     await refresh()
   } catch (e) {
     showToast(e.message)
     await refresh()
+  }
+}
+
+async function refreshRealPrice(order) {
+  if (refreshingOrder.value) return
+  refreshingOrder.value = order.id
+  try {
+    const res = await api.refreshOrderPrice(order.id)
+    const stats = res.stats || {}
+    if (stats.skipped) {
+      showToast('真实价格源暂时熔断，稍后会自动重试')
+    } else if (stats.events > 0) {
+      showToast(`真实查价完成：命中 ${stats.events} 个符合条件价格，已生成提醒`)
+    } else if ((stats.failed || 0) >= (stats.queries || 1) && stats.failed > 0) {
+      showToast('真实价格源暂时不可用，已记录健康状态，稍后自动重试')
+    } else {
+      showToast(`真实查价完成：查询 ${stats.queries || 0} 条日期，暂无符合条件的新低价`)
+    }
+    await refresh()
+  } catch (e) {
+    showToast(e.message || '真实查价失败')
+  } finally {
+    if (refreshingOrder.value === order.id) refreshingOrder.value = null
   }
 }
 
@@ -1036,6 +1053,7 @@ async function cancelOrder(id) {
 
 onMounted(async () => {
   document.addEventListener('keydown', onManualKeydown)
+  loadServiceStatus()
   notifyPerm.value = detectNotifyPerm()
   try {
     const creds = await ensureUser()
@@ -1114,7 +1132,7 @@ onUnmounted(() => {
         <span class="logo">等</span>
         <div class="m-brand-text">
           <h1>替你等 <span class="role-tag">用户端</span></h1>
-          <p>你选条件，剩下的交给我</p>
+          <p>真实机票盯守 · 你选条件，剩下的交给我</p>
         </div>
       </div>
       <div class="m-head-right">
@@ -1157,7 +1175,14 @@ onUnmounted(() => {
           <span class="pay-amt">¥{{ po.payment.total }}<span class="pay-unit">（{{ po.payment.quantity }} 张）</span></span>
         </div>
         <p class="pay-tip">{{ po.target }} · 请到飞猪官方页面完成付款（AI 不会替你付钱）</p>
-        <a class="btn green block" :href="po.payment.url" target="_blank" rel="noopener">去飞猪付款 →</a>
+        <a class="btn green block" :href="po.payment.url" target="_blank" rel="noopener">去飞猪官方付款 →</a>
+        <input
+          v-model.trim="payOrderNos[po.id]"
+          class="pay-order-input"
+          type="text"
+          maxlength="64"
+          placeholder="付款后回填飞猪订单号（可选，写入回执/日历）"
+        />
         <div class="pay-actions">
           <button class="btn ghost small" @click="abandonPay(po)">没付，继续盯</button>
           <button class="btn primary small" @click="confirmPay(po)">我已经付好了</button>
@@ -1186,6 +1211,12 @@ onUnmounted(() => {
           <button class="link-btn" @click="toggleReceipts(o)">
             {{ expandedOrder === o.id ? '收起记录' : `看记录${receiptsByOrder[o.id] ? `（${receiptsByOrder[o.id].length}）` : ''}` }}
           </button>
+          <button
+            v-if="o.category === 'flight' && o.status === 'watching' && (o.conditions || {}).live_only === 'true'"
+            class="link-btn"
+            :disabled="refreshingOrder === o.id"
+            @click="refreshRealPrice(o)"
+          >{{ refreshingOrder === o.id ? '真实查价中…' : '立即查真实价' }}</button>
           <button v-if="o.category === 'flight'" class="link-btn" @click="openInsight(o)">等待体检</button>
           <button v-if="o.category === 'flight'" class="link-btn" @click="toggleTrend(o)">
             {{ expandedTrend === o.id ? '收起走势' : '看价格走势' }}
@@ -1279,7 +1310,7 @@ onUnmounted(() => {
     <p class="foot-note">只走官方渠道 · 一人一单 · 每一步都有记录</p>
 
     <div class="m-bottom">
-      <button class="btn primary block" @click="openSheet">＋ 选条件，让它帮我盯</button>
+      <button class="btn primary block" @click="openSheet">＋ 选条件，盯真实机票</button>
     </div>
 
     <!-- 新建委托弹层：结构化条件选择（不调用大模型） -->
@@ -1289,19 +1320,20 @@ onUnmounted(() => {
           <h2>新建蹲守 · 自己选条件</h2>
           <button class="x" aria-label="关闭新建弹层" @click="closeSheet">✕</button>
         </div>
-        <p class="form-lead">所有条件都由你亲自选择，系统不猜测、不经大模型改写，严格按你选的内容盯守。</p>
-
-        <div class="form-block">
-          <div class="form-block-title">类型</div>
-          <div class="seg three">
-            <button type="button" :class="{ active: createForm.category === 'flight' }" @click="createForm.category = 'flight'">✈️ 机票</button>
-            <button type="button" :class="{ active: createForm.category === 'ticket' }" @click="createForm.category = 'ticket'">🎫 演出/展览</button>
-            <button type="button" :class="{ active: createForm.category === 'restaurant' }" @click="createForm.category = 'restaurant'">🍲 餐厅等位</button>
-          </div>
+        <p class="form-lead">只盯<b>真实飞猪机票价格</b>：所有条件由你亲自选择，系统不猜测、不经大模型改写，也绝不会用模拟订单代替真实结果。</p>
+        <div class="live-status" :class="{ off: serviceStatus && !liveReady }">
+          <template v-if="!serviceStatus">正在确认真实价格源状态…</template>
+          <template v-else-if="liveReady">
+            ✓ 真实飞猪价格源已启用 · 每 {{ Math.round((serviceStatus.interval_seconds || 1800) / 60) }} 分钟自动巡检
+            <template v-if="serviceStatus.source_state === 'open'">（数据源熔断中，稍后自动重试）</template>
+            <template v-else-if="serviceStatus.source_state === 'half_open'">（数据源试探恢复中）</template>
+          </template>
+          <template v-else>
+            ⚠ 真实价格源未启用：请联系管理员在 backend/.env 开启 REAL_FLIGHT_ENABLED=true 并安装 FlyAI CLI 后重启；未启用时不会产生真实提醒，也不会生成演示订单。
+          </template>
         </div>
 
-        <template v-if="createForm.category === 'flight'">
-          <div class="form-block">
+        <div class="form-block">
             <div class="form-block-title">行程</div>
             <div class="seg">
               <button type="button" :class="{ active: createForm.tripType === 'oneway' }" @click="createForm.tripType = 'oneway'">单程</button>
@@ -1413,37 +1445,6 @@ onUnmounted(() => {
               <span>只看直飞（不接受中转）</span>
             </label>
           </div>
-        </template>
-
-        <template v-else>
-          <div class="form-block">
-            <div class="form-block-title">{{ createForm.category === 'restaurant' ? '餐厅等位' : '演出 / 展览' }}</div>
-            <div class="field">
-              <label for="f-target">{{ createForm.category === 'restaurant' ? '餐厅名称' : '活动名称' }}</label>
-              <input
-                id="f-target"
-                v-model.trim="createForm.target"
-                type="text"
-                maxlength="80"
-                :placeholder="createForm.category === 'restaurant' ? '如：海底捞（万象城店）' : '如：梵高光影艺术展'"
-              />
-            </div>
-            <div class="form-grid two">
-              <div class="field">
-                <label for="f-other-date">日期</label>
-                <input id="f-other-date" v-model="createForm.date" type="date" :min="todayIso" />
-              </div>
-              <div class="field">
-                <label for="f-other-qty">数量</label>
-                <input id="f-other-qty" v-model.number="createForm.quantity" type="number" inputmode="numeric" min="1" max="99" step="1" />
-              </div>
-            </div>
-            <div class="field">
-              <label for="f-other-budget">预算（元，可选）</label>
-              <input id="f-other-budget" v-model="createForm.budget" type="number" inputmode="numeric" min="1" step="1" placeholder="留空 = 不限预算" />
-            </div>
-          </div>
-        </template>
 
         <div class="form-block compact">
           <div class="field">
@@ -1684,16 +1685,16 @@ onUnmounted(() => {
           <button class="x" aria-label="关闭使用手册" @click="closeManual">✕</button>
         </div>
         <p class="manual-lead">
-          「替你等」帮你盯着机票价格和余票：<b>所有条件由你自己选择</b>，不靠大模型猜测你的意思；<b>降价才来找你，你不确认，它绝不下单、更不代付。</b>
+          「替你等」帮你盯着<b>真实飞猪机票价格和余票</b>：<b>所有条件由你自己选择</b>，不靠大模型猜测你的意思，也绝不使用模拟/演示订单；<b>降价才来找你，你不确认，它绝不下单、更不代付。</b>
         </p>
 
         <div class="manual-list">
           <div class="manual-step">
             <span class="manual-no">1</span>
             <div>
-              <b>自己选条件，开始盯</b>
-              <p>点底部「＋ 选条件，让它帮我盯」，逐项选择：类型（机票/演出展览/餐厅等位）、行程（单程/往返）、出发地与目的地、日期（指定日期 / 灵活日期窗口 / 往返去回程）、预算与张数，以及偏好（起飞时段、只看直飞、舱等、航司、指定航班号）和有效期。</p>
-              <p>所有条件由你亲自点选，<b>系统不猜测、不经大模型改写</b>；底部会实时显示条件摘要，确认无误后点「就按这些条件，开始盯」。同一目标同时只保留一张进行中的委托，只走官方渠道。</p>
+              <b>自己选条件，开始盯真实机票</b>
+              <p>点底部「＋ 选条件，盯真实机票」，逐项选择：行程（单程/往返）、出发地与目的地、日期（指定日期 / 灵活日期窗口 / 往返去回程）、预算与张数，以及偏好（起飞时段、只看直飞、舱等、航司、指定航班号）和有效期。</p>
+              <p>所有条件由你亲自点选，<b>系统不猜测、不经大模型改写</b>；底部会实时显示条件摘要，确认无误后点「就按这些条件，开始盯」。该委托只绑定真实飞猪数据源：若真实价格源未启用，表单顶部会明确提示；后台会按周期自动巡检，也可在委托下点「立即查真实价」马上查一次。同一目标同时只保留一张进行中的委托，只走官方渠道。</p>
             </div>
           </div>
           <div class="manual-step">
@@ -1701,7 +1702,7 @@ onUnmounted(() => {
             <div>
               <b>蹲到票了，怎么确认</b>
               <p>命中后手机上会弹出「决策卡」，带价格、理由、同航线比价与确认倒计时。点「就要它，帮我订」才会进入下一步；点「不要了」或超时未确认，会继续帮你蹲守。</p>
-              <p>真实票价确认后，系统只帮你<b>锁定意向价</b>并给出飞猪官方预订链接，请到官方页面自行付款（AI 不代付）。付完点「我已经付好了」；没付就点「没付，继续盯」。</p>
+              <p>真实票价确认后，系统只帮你<b>锁定意向价</b>并给出飞猪官方预订链接，请到官方页面自行付款（AI 不代付）。付完点「我已经付好了」，可顺手回填飞猪真实订单号，它会写入回执与导出的日历；没付就点「没付，继续盯」。</p>
             </div>
           </div>
           <div class="manual-step">
@@ -1738,7 +1739,7 @@ onUnmounted(() => {
             <span class="manual-no">7</span>
             <div>
               <b>通知与连接</b>
-              <p>点页面顶部「开启通知」可授权浏览器系统通知（HTTPS 或 localhost 下更完整）；未授权时，页面打开期间仍会弹站内提醒。顶部显示「在线」表示实时连接正常；断线时会自动重连，并每 15 秒轮询兜底。</p>
+              <p>点页面顶部「开启通知」可授权浏览器系统通知（HTTPS 或 localhost 下更完整）；未授权时，页面打开期间仍会弹站内提醒。顶部显示「在线」表示实时连接正常；断线时会自动重连，并每 15 秒轮询兜底。管理员在 backend/.env 配置飞书/企微群机器人 Webhook 后，即使页面关闭，决策卡与出行提醒也会推送到手机。</p>
             </div>
           </div>
           <div class="manual-step">
@@ -1752,7 +1753,7 @@ onUnmounted(() => {
             <span class="manual-no">?</span>
             <div>
               <b>常见问题</b>
-              <p>· <b>为什么没收到决策卡？</b> 超出预算、时段不符、非官方渠道（黄牛）会被规则静默过滤或拦截；免打扰时段会先暂存，结束后补发；真实数据源异常时会自动熔断降级，不影响站内演示与提醒。</p>
+              <p>· <b>为什么没收到决策卡？</b> 超出预算、时段不符等条件不满足时不会打扰你；免打扰时段会先暂存，结束后补发；真实数据源异常时会自动熔断，稍后重试且不会用演示数据冒充。可点「立即查真实价」查看当前结果。</p>
               <p>· <b>为什么没有立刻锁到最低价？</b> 系统只按你设定的条件持续蹲守，命中预算内价格才会提醒；价格和余票随时变化，建议结合「等待体检」决定是否放宽条件。</p>
             </div>
           </div>
@@ -2110,6 +2111,17 @@ onUnmounted(() => {
 .pay-amt { font-size: 24px; font-weight: 700; }
 .pay-unit { font-size: 12.5px; font-weight: 400; color: var(--text-3); }
 .pay-tip { font-size: 13px; color: var(--text-2); margin-bottom: 12px; }
+.pay-order-input {
+  width: 100%;
+  margin-top: 9px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 9px 10px;
+  font-size: 13px;
+  outline: none;
+}
+.pay-order-input:focus { border-color: var(--primary); background: #fff; }
 .pay-actions { display: flex; justify-content: space-between; gap: 10px; margin-top: 10px; }
 .pay-actions .btn { flex: 1; }
 
@@ -2368,6 +2380,16 @@ textarea:focus { border-color: var(--primary); background: #fff; }
   padding: 8px 10px;
   margin-bottom: 6px;
 }
+.live-status {
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--green);
+  background: var(--green-soft);
+  border-radius: 10px;
+  padding: 7px 10px;
+  margin-bottom: 4px;
+}
+.live-status.off { color: var(--red); background: var(--red-soft); }
 .form-block { margin-top: 10px; }
 .form-block.compact { margin-top: 8px; }
 .form-block-title { font-size: 12.5px; font-weight: 700; color: var(--text-2); margin-bottom: 6px; }

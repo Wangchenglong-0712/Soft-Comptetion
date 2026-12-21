@@ -19,7 +19,7 @@ Python   : 3.12.16
   - sqlalchemy 2.1.10        ORM (SQLite 存储)
   - httpx 0.29.0             异步/同步 HTTP 客户端 (DeepSeek / 高德 / Webhook)
   - requests 2.34.2          同步 HTTP 客户端
-  - pytest 9.2.0             单元测试 (当前 328 项，零网络)
+  - pytest 9.2.0             单元测试 (当前 331 项，零网络)
   - python-dotenv 1.2.4       .env 密钥管理 (API Key 不入库)
   - beautifulsoup4 4.15.0    页面监控 (二期预留)
   - nodejs 22.24.0 (conda-forge)  前端构建工具链
@@ -69,6 +69,11 @@ Python   : 3.12.16
 - WAIT_INSIGHT_* : W3 等待洞察 v1 开关、历史窗口天数、24h 无命中阈值与起飞前提醒天数
 - 审计链（receipt_audit_chain / receipt_audit_state）与等待洞察历史报价（flight_offer_snapshots /
   insight_reports）均为新增表，启动时自动建表，不修改旧表结构，无需数据库迁移命令
+- 真实模式（日常使用）：用户端 /u 只创建真实机票委托（条件内 live_only=true），只接受真实
+  飞猪巡检事件、只走飞猪官方预订链接，管理端 Mock 演示注入不会影响真实委托，缺官方链接时
+  绝不降级为模拟订单；未启用真实巡检时表单会显式告警。手机离开页面接收提醒需配置
+  NOTIFY_WEBHOOK_URL（飞书/企微/钉钉群机器人）；REAL_POLL_RATE_LIMIT_PER_MINUTE 控制
+  「立即查真实价」按钮的每 IP 限流（默认 3 次/分钟）
 
 五、环境使用约束
 ----------------------------------------------------

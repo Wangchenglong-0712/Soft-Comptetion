@@ -22,6 +22,7 @@ from app.enums import EventSource, OrderCategory, OrderStatus, ReceiptAction
 from app.models import DelegationOrder, DecisionCard, MonitorEvent
 from app.services.clock import shanghai_now
 from app.services.event_bus import EventBus
+from app.services.live_mode import is_live_only, is_real_flight_event
 from app.services.notifier import LoggingNotifier, Notifier
 from app.services.receipt_service import record_receipt
 from app.services.text import normalized_match
@@ -161,6 +162,9 @@ class MonitorEngine:
                 return cards
             event_row: MonitorEvent | None = None  # 事件行懒加载：整批最多查一次
             for order in candidates:
+                # 真实模式（用户端结构化委托）：只吃真实数据源事件，Mock 注入一律不参与
+                if is_live_only(order) and not is_real_flight_event(event):
+                    continue
                 if not self._matches(order, event):
                     continue
 

@@ -53,7 +53,7 @@ def build_order_ics(order: DelegationOrder, executed_receipts: list[Receipt]) ->
     ]
     start, end = _event_times(order)
     description = "官方订单: " + (" / ".join(order_nos) if order_nos else "见回执")
-    description += " · 由「替你等」自动蹲守成交"
+    description += " · 由「替你等」监测提醒并在官方渠道完成下单"
 
     lines = [
         "BEGIN:VCALENDAR",
