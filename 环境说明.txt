@@ -1,6 +1,6 @@
 「望航」(WingWatch) 项目环境说明
 ====================================================
-更新日期: 2026-12-21
+更新日期: 2026-12-21（AI+ P1/P2 全部落地，无新增 pip/npm 依赖）
 操作系统: Windows (用户终端为 PowerShell 环境)
 品牌说明: 产品名称为「望航」WingWatch；历史 SQLite 文件名 data\wait4you.db 与旧 localStorage 键保留向后兼容
 
@@ -20,17 +20,20 @@ Python   : 3.12.16
   - sqlalchemy 2.1.10        ORM (SQLite 存储)
   - httpx 0.29.0             异步/同步 HTTP 客户端 (DeepSeek / 高德 / Webhook)
   - requests 2.34.2          同步 HTTP 客户端
-  - pytest 9.2.0             单元测试 (当前 353 项，零网络)
+  - pytest 9.2.0             单元测试 (当前 373 项，零网络)
   - python-dotenv 1.2.4       .env 密钥管理 (API Key 不入库)
   - beautifulsoup4 4.15.0    页面监控 (二期预留)
   - nodejs 22.24.0 (conda-forge)  前端构建工具链
 
-二、已安装依赖 (2026-12-27 W5 更新)
+二、已安装依赖 (2026-12-21 AI+ P1/P2 更新)
 ----------------------------------------------------
-1. 后端: 无新增 pip 包 (DeepSeek 用 httpx 直调 REST，无需 SDK)
+1. 后端: 无新增 pip 包 (DeepSeek / 可选视觉模型均用 httpx 直调 OpenAI 兼容 REST；本地端侧小模型
+   为纯 Python 字符哈希 + 多项逻辑回归，权重文件随仓库提供：backend/app/ai_assets/local_intent_model.json，
+   可用 `python -X utf8 scripts/train_local_model.py` 重新训练导出，无需新依赖)
 2. 前端 (frontend/ 目录内, node_modules 仅在该目录, 不污染全局):
    npm install  (使用 conda dasai 环境自带 Node 22.24.0)
    依赖: vue 3.5 / vue-router 4.5 / vite 6 / @vitejs/plugin-vue 5
+   (PWA 分享目标使用浏览器原生 Service Worker，无新增 npm 依赖)
 3. 真实机票数据源 (npm 全局包装入 dasai 环境, 卸载: npm rm -g @fly-ai/flyai-cli):
    npm i -g @fly-ai/flyai-cli    # 飞猪官方开源 FlyAI, 免 Key 体验模式
    CLI 路径: C:\miniconda3\envs\dasai\flyai.cmd (可在 .env 的 FLYAI_CLI_PATH 修改)
@@ -88,6 +91,21 @@ Python   : 3.12.16
   绝不降级为模拟订单；未启用真实巡检时表单会显式告警。手机离开页面接收提醒需配置
   NOTIFY_WEBHOOK_URL（飞书/企微/钉钉群机器人）；REAL_POLL_RATE_LIMIT_PER_MINUTE 控制
   「立即查真实价」按钮的每 IP 限流（默认 3 次/分钟）
+- AI+ 能力（P1/P2，默认开启，均可关闭；详见 backend/.env.example）：
+  * AI_ASSISTANT_ENABLED / AI_AUDIT_ENABLED：AI 帮填草稿与 AI 调用审计；
+    未配 DEEPSEEK_API_KEY 时自动用本地端侧小模型，再降级规则模板
+  * AI_FORECAST_ENABLED / AI_FORECAST_HISTORY_DAYS：本地价格预测与时机评分（零网络）
+  * AI_PREFERENCE_ENABLED：长期偏好记忆（显式可查看/编辑/清空/重新学习）
+  * AI_TRIP_PLAN_ENABLED / AI_VISION_BASE_URL / AI_VISION_API_KEY / AI_VISION_MODEL /
+    AI_VISION_TIMEOUT_SECONDS / AI_MAX_IMAGE_BYTES：多模态行程规划（未配视觉模型时只使用
+    订单事实+文字，并明确提示图片未识别）
+  * AI_SHARED_DELEGATION_ENABLED / SHARE_CODE_TTL_HOURS：搭子共享委托（邀请码/共识/投票）
+  * LOCAL_AI_ENABLED：本地端侧小模型（权重随仓库提供，可离线运行）
+  * FEISHU_VERIFICATION_TOKEN / FEISHU_APP_ID / FEISHU_APP_SECRET / FEISHU_API_BASE_URL /
+    FEISHU_TIMEOUT_SECONDS：飞书应用机器人入站回调（跨应用对话式委托；未配应用凭证时
+    回复文本仅在接口返回，便于本地联调/测试）
+  * 新表：ai_invocations / user_preferences / trip_plans / order_shares / order_members /
+    order_member_votes / channel_bindings / channel_bind_codes，启动时自动建表（无新迁移）
 
 五、环境使用约束
 ----------------------------------------------------
