@@ -816,18 +816,75 @@ async function submitOrder() {
 
 /* ---------- 决策卡确认 / 拒绝 ---------- */
 
+function isHttpUrl(url) {
+  return /^https?:\/\//i.test(String(url || ''))
+}
+
+// 点击确认时同步预开新窗口（保留用户手势，避免 await 后弹窗被浏览器拦截）
+function prepareJumpWindow() {
+  let win = null
+  try {
+    win = window.open('', '_blank')
+  } catch {
+    win = null
+  }
+  if (win) {
+    try {
+      win.document.title = '正在跳转飞猪官方…'
+      win.document.body.innerHTML =
+        '<p style="font-family:system-ui,sans-serif;padding:24px;color:#334155;line-height:1.6">' +
+        '已确认购买，正在跳转到飞猪官方页面…<br>请在官方页面自行完成付款（AI 不代付）。</p>'
+    } catch {
+      /* 部分浏览器 about:blank 写入受限，忽略，仍会跳转 */
+    }
+  }
+  return win
+}
+
+function closeJumpWindow(win) {
+  try {
+    if (win && !win.closed) win.close()
+  } catch {
+    /* ignore */
+  }
+}
+
+function jumpToPlatform(url, win) {
+  if (win && !win.closed) {
+    try {
+      win.opener = null
+      win.location.replace(url)
+      return
+    } catch {
+      /* 落入当前页跳转 */
+    }
+  }
+  // 弹窗被拦截 / 移动端 PWA 不支持新窗口：当前页直接跳转官方平台
+  window.location.assign(url)
+}
+
 async function onConfirm(card) {
+  const jumpWin = prepareJumpWindow()
   try {
     const { booking } = await api.confirmCard(card.id)
     if (booking.mode === 'booking_link') {
-      showToast('已帮你锁价，去飞猪官方页面付款吧')
-      notify('替你等 · 已帮你锁价', '请到飞猪官方页面完成付款')
+      if (!isHttpUrl(booking.url)) {
+        closeJumpWindow(jumpWin)
+        showToast('未拿到有效的官方购买链接，请稍后在待付款卡片重试')
+        await refresh()
+        return
+      }
+      showToast('已确认购买，正在跳转到飞猪官方页面…')
+      notify('替你等 · 已确认购买', '正在跳转飞猪官方页面，请自行完成付款（AI 不代付）')
+      jumpToPlatform(booking.url, jumpWin)
     } else {
+      closeJumpWindow(jumpWin)
       showToast(`订好了，订单号 ${booking.order_no}`)
       notify('替你等 · 订好了', booking.order_no)
     }
     await refresh()
   } catch (e) {
+    closeJumpWindow(jumpWin)
     showToast(e.message)
     await refresh()
   }
@@ -1701,8 +1758,8 @@ onUnmounted(() => {
             <span class="manual-no">2</span>
             <div>
               <b>蹲到票了，怎么确认</b>
-              <p>命中后手机上会弹出「决策卡」，带价格、理由、同航线比价与确认倒计时。点「就要它，帮我订」才会进入下一步；点「不要了」或超时未确认，会继续帮你蹲守。</p>
-              <p>真实票价确认后，系统只帮你<b>锁定意向价</b>并给出飞猪官方预订链接，请到官方页面自行付款（AI 不代付）。付完点「我已经付好了」，可顺手回填飞猪真实订单号，它会写入回执与导出的日历；没付就点「没付，继续盯」。</p>
+              <p>命中后手机上会弹出「决策卡」，带价格、理由、同航线比价与确认倒计时。点「同意购买，去飞猪下单 →」后，系统锁定意向价并<b>直接跳转到飞猪官方购买页面</b>（优先打开新标签页；若被浏览器拦截则在当前页直接打开）；点「不要了」或超时未确认，会继续帮你蹲守。</p>
+              <p>到飞猪官方页面后请自行完成付款（AI 不代付）。付完回到本页点「我已经付好了」，可顺手回填飞猪真实订单号，它会写入回执与导出的日历；没付就点「没付，继续盯」。</p>
             </div>
           </div>
           <div class="manual-step">

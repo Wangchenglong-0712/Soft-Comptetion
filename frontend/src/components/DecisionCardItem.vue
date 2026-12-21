@@ -90,7 +90,7 @@ function diffText(c) {
 
     <div v-if="actionable" class="d-actions">
       <button class="btn ghost" @click="emit('reject', card)">不要了</button>
-      <button class="btn green grow" @click="emit('confirm', card)">就要它，帮我订</button>
+      <button class="btn green grow" @click="emit('confirm', card)">同意购买，去飞猪下单 →</button>
     </div>
     <div v-else class="d-over">这张已经失效了</div>
   </div>
