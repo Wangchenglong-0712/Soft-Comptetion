@@ -70,6 +70,9 @@ const expandedTrend = ref(null)
 const trendsByOrder = ref({})
 const loadingTrend = ref(null)
 
+// 用户使用手册弹窗
+const manualOpen = ref(false)
+
 // 「我的数据」：导出 JSON 审计包 / 彻底删除（二次确认）
 const dataSheetOpen = ref(false)
 const dataBusy = ref('')
@@ -325,6 +328,18 @@ async function adoptInsight(s) {
   } finally {
     insightAdopting.value = ''
   }
+}
+
+function openManual() {
+  manualOpen.value = true
+}
+
+function closeManual() {
+  manualOpen.value = false
+}
+
+function onManualKeydown(event) {
+  if (event.key === 'Escape' && manualOpen.value) closeManual()
 }
 
 function openDataSheet() {
@@ -698,6 +713,7 @@ async function cancelOrder(id) {
 }
 
 onMounted(async () => {
+  document.addEventListener('keydown', onManualKeydown)
   notifyPerm.value = detectNotifyPerm()
   try {
     const creds = await ensureUser()
@@ -761,6 +777,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  document.removeEventListener('keydown', onManualKeydown)
   offMsg?.()
   offStatus?.()
   if (pollTimer) clearInterval(pollTimer)
@@ -779,6 +796,7 @@ onUnmounted(() => {
         </div>
       </div>
       <div class="m-head-right">
+        <button class="data-link" @click="openManual">使用手册</button>
         <button class="data-link" @click="openDataSheet">我的数据</button>
         <span class="conn"><i class="dot" :class="{ on: wsOk }" />{{ wsOk ? '在线' : '连接中' }}</span>
       </div>
@@ -1079,6 +1097,92 @@ onUnmounted(() => {
           </div>
         </template>
         <p v-else class="r-empty">暂时拿不到提醒清单，请稍后再试</p>
+      </div>
+    </div>
+
+    <!-- 用户使用手册弹窗 -->
+    <div v-if="manualOpen" class="sheet-mask" @click.self="closeManual">
+      <div class="sheet manual-sheet" role="dialog" aria-modal="true" aria-label="用户使用手册">
+        <div class="sheet-head manual-head">
+          <h2>📖 用户使用手册</h2>
+          <button class="x" aria-label="关闭使用手册" @click="closeManual">✕</button>
+        </div>
+        <p class="manual-lead">
+          「替你等」帮你盯着机票价格和余票：你只说一句，剩下的交给它；<b>降价才来找你，你不确认，它绝不下单、更不代付。</b>
+        </p>
+
+        <div class="manual-list">
+          <div class="manual-step">
+            <span class="manual-no">1</span>
+            <div>
+              <b>说一句，开始盯</b>
+              <p>点底部「＋ 说一句，让它帮我盯」，用大白话写清航线、日期、预算、张数，以及偏好（如晚班、直飞、经济舱、某航司）。核对预览后点「就按这个，开始盯」。同一目标同时只保留一张进行中的委托，只走官方渠道。</p>
+            </div>
+          </div>
+          <div class="manual-step">
+            <span class="manual-no">2</span>
+            <div>
+              <b>蹲到票了，怎么确认</b>
+              <p>命中后手机上会弹出「决策卡」，带价格、理由、同航线比价与确认倒计时。点「就要它，帮我订」才会进入下一步；点「不要了」或超时未确认，会继续帮你蹲守。</p>
+              <p>真实票价确认后，系统只帮你<b>锁定意向价</b>并给出飞猪官方预订链接，请到官方页面自行付款（AI 不代付）。付完点「我已经付好了」；没付就点「没付，继续盯」。</p>
+            </div>
+          </div>
+          <div class="manual-step">
+            <span class="manual-no">3</span>
+            <div>
+              <b>改条件、看走势、取消</b>
+              <p>委托卡片下方：「改一下」支持一句话改预算、日期、张数、时段、直飞/中转、航司、舱等、航班号或有效期；「看价格走势」可看近 7 天同航线最低价变化；「取消」会终止本次蹲守。</p>
+            </div>
+          </div>
+          <div class="manual-step">
+            <span class="manual-no">4</span>
+            <div>
+              <b>一直没蹲到？试试「等待体检」</b>
+              <p>机票委托点「等待体检」，系统会基于本地历史报价告诉你主要卡在哪条条件（预算、日期、直飞、时段、航司、余票等），并模拟放宽后的历史命中次数：预算上浮、日期前后 ±1 天或扩窗、接受中转、放宽时段/航司等，也有组合方案。</p>
+              <p><b>结果只是基于历史估算，不构成价格保证</b>，也不会自动改单；点「确认采纳」并在弹窗二次确认后，才会按建议修改委托。等待 24 小时无命中或临近起飞时，也会主动推送等待体检提醒。</p>
+            </div>
+          </div>
+          <div class="manual-step">
+            <span class="manual-no">5</span>
+            <div>
+              <b>每一步都有记录，可验证</b>
+              <p>委托卡片点「看记录」可展开回执时间线，并显示「审计链完整 ✓」：每条回执都写入链式哈希，按顺序校验，发现异常会指出具体回执。改单、确认、拦截、提醒等全链路都留痕。</p>
+            </div>
+          </div>
+          <div class="manual-step">
+            <span class="manual-no">6</span>
+            <div>
+              <b>出行提醒助手</b>
+              <p>已成交的机票单会自动生成乘机必备清单（证件、充电宝、液体、常用药等），并结合目的地天气补充雨具/衣物建议。可勾选「已准备」、添加或删除自定义项；订票成功、出发前一天与当天会推送提醒，已成交单还可「加日历」导出 .ics。</p>
+            </div>
+          </div>
+          <div class="manual-step">
+            <span class="manual-no">7</span>
+            <div>
+              <b>通知与连接</b>
+              <p>点页面顶部「开启通知」可授权浏览器系统通知（HTTPS 或 localhost 下更完整）；未授权时，页面打开期间仍会弹站内提醒。顶部显示「在线」表示实时连接正常；断线时会自动重连，并每 15 秒轮询兜底。</p>
+            </div>
+          </div>
+          <div class="manual-step">
+            <span class="manual-no">8</span>
+            <div>
+              <b>我的数据与隐私</b>
+              <p>你使用的是一个只保存在本机的匿名身份，委托、回执、提醒只属于你自己，其他人看不到。点顶部「我的数据」可导出 JSON 审计包（含回执审计链与 sha256 摘要）；也可在二次确认后彻底删除全部数据，系统只保留一条不含原始身份标识的匿名清理审计。</p>
+            </div>
+          </div>
+          <div class="manual-step">
+            <span class="manual-no">?</span>
+            <div>
+              <b>常见问题</b>
+              <p>· <b>为什么没收到决策卡？</b> 超出预算、时段不符、非官方渠道（黄牛）会被规则静默过滤或拦截；免打扰时段会先暂存，结束后补发；真实数据源异常时会自动熔断降级，不影响站内演示与提醒。</p>
+              <p>· <b>为什么没有立刻锁到最低价？</b> 系统只按你设定的条件持续蹲守，命中预算内价格才会提醒；价格和余票随时变化，建议结合「等待体检」决定是否放宽条件。</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="manual-foot">
+          <button class="btn primary block" @click="closeManual">我知道了</button>
+        </div>
       </div>
     </div>
 
@@ -1541,14 +1645,15 @@ textarea:focus { border-color: var(--primary); background: #fff; }
 .sheet-actions .btn { padding: 12px 16px; }
 .grow { flex: 1; }
 
-.m-head-right { display: flex; align-items: center; gap: 10px; }
+.m-head-right { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px; }
 .data-link {
-  font-size: 12.5px;
+  font-size: 12px;
   color: var(--text-2);
   background: var(--card);
   border: 1px solid var(--line);
   border-radius: 999px;
-  padding: 4px 10px;
+  padding: 4px 8px;
+  white-space: nowrap;
 }
 .data-link:hover { color: var(--primary); border-color: var(--primary); }
 .audit-chip {
@@ -1577,6 +1682,54 @@ textarea:focus { border-color: var(--primary); background: #fff; }
 .btn.danger:hover:not(:disabled) { background: #b91c1c; }
 .btn.danger-outline { background: #fff; color: var(--red); border: 1px solid #f3b5b5; }
 .btn.danger-outline:hover:not(:disabled) { background: var(--red-soft); }
+
+.manual-sheet { max-height: 90vh; }
+.manual-head { position: sticky; top: 0; z-index: 2; background: var(--card); padding-bottom: 8px; }
+.manual-lead {
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--text-2);
+  background: var(--primary-soft);
+  border-radius: 12px;
+  padding: 10px 12px;
+  margin-bottom: 4px;
+}
+.manual-lead b { color: var(--primary-dark); }
+.manual-list { margin-top: 2px; }
+.manual-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 11px 0;
+  border-bottom: 1px dashed var(--line);
+}
+.manual-step:last-child { border-bottom: none; }
+.manual-no {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--primary);
+  color: #fff;
+  font-size: 11.5px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-top: 1px;
+}
+.manual-step b { font-size: 13.5px; color: var(--text); }
+.manual-step p { font-size: 12.5px; color: var(--text-2); line-height: 1.65; margin-top: 3px; }
+.manual-step p b { font-size: 12.5px; color: var(--text); }
+.manual-foot {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  background: var(--card);
+  padding-top: 10px;
+  margin-top: -2px;
+}
+.manual-foot .btn { height: 44px; }
 
 .insight-sheet { max-height: 90vh; }
 .ins-sub { font-size: 13px; color: var(--text-2); margin: -4px 0 10px; }
