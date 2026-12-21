@@ -48,6 +48,7 @@ def runtime(session_factory):
             database_url="sqlite://",
             gaode_api_key=None,
             real_flight_enabled=False,
+            background_sweeper_enabled=False,
         ),
     )
 

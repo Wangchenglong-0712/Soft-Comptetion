@@ -40,7 +40,10 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
         # 引擎同步层 -> WS 异步广播的桥：绑定事件循环
         rt.ws_notifier.bind_loop(asyncio.get_running_loop())
         # 清扫器后台任务：卡片超时释放 / 有效期放弃 / 临近截止提醒
-        sweep_task = asyncio.create_task(rt.sweeper.run_forever(interval_seconds=30.0))
+        # （测试可关闭，避免内存 SQLite 单连接与后台线程并发导致的不确定性）
+        sweep_task = None
+        if rt.settings.background_sweeper_enabled:
+            sweep_task = asyncio.create_task(rt.sweeper.run_forever(interval_seconds=30.0))
         # 真实盯票后台任务（开关启用时）：飞猪现价轮询
         poll_task = None
         if rt.real_flight_poller is not None:
@@ -50,7 +53,8 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
                 )
             )
         yield
-        sweep_task.cancel()
+        if sweep_task is not None:
+            sweep_task.cancel()
         if poll_task is not None:
             poll_task.cancel()
 

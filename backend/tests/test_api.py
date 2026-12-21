@@ -40,6 +40,7 @@ def test_spa_fallback_only_active_with_dist(db_engine, monkeypatch, tmp_path):
             database_url="sqlite://",
             gaode_api_key=None,
             real_flight_enabled=False,
+            background_sweeper_enabled=False,
         ),
     )
     with TestClient(create_app(runtime=runtime)) as bare_client:
@@ -99,6 +100,7 @@ def test_spa_and_pwa_files_served_when_dist_exists(db_engine, monkeypatch, tmp_p
             database_url="sqlite://",
             gaode_api_key=None,
             real_flight_enabled=False,
+            background_sweeper_enabled=False,
         ),
     )
     with TestClient(create_app(runtime=runtime)) as spa_client:

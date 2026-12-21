@@ -10,6 +10,8 @@ class Settings(BaseSettings):
 
     app_name: str = "wait4you"
     env: str = "dev"
+    # 后台清扫器（卡片超时/有效期/提醒/等待洞察）；测试可关闭以保证内存库单连接下的确定性
+    background_sweeper_enabled: bool = True
     # 相对 backend/ 运行目录；*.db 已在 .gitignore 中
     database_url: str = "sqlite:///data/wait4you.db"
 
