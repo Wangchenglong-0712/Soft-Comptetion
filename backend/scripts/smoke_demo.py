@@ -141,6 +141,67 @@ def main() -> int:
         assert ics.status_code == 200 and "BEGIN:VCALENDAR" in ics.text
         print(f"[10] 日历导出: /api/orders/{order['id']}/calendar.ics ✓")
 
+        # 11) W3 审计链：管理员一键核验全部回执哈希链
+        verify = client.get("/api/receipts/verify").json()
+        if not verify.get("valid") or int(verify.get("checked_count") or 0) < 1:
+            print(f"!! 失败：审计链校验未通过 {verify}")
+            ok = False
+        else:
+            print(f"[11] 审计链核验: valid=True · 已核验 {verify['checked_count']} 条回执 ✓")
+
+        # 12) W3 数据源健康度与熔断状态
+        health = client.get("/api/flight/health").json()
+        source = (health.get("sources") or [{}])[0]
+        print(
+            f"[12] 数据源健康: {source.get('source')} state={source.get('state')} "
+            f"连续失败={source.get('consecutive_failures')} 样本={source.get('sample_count')}"
+        )
+
+        # 13) W3 等待洞察 / What-if（预置演示历史报价 → 归因 + 放宽建议）
+        seeded = client.post("/api/demo/seed").json()
+        seeded_orders = client.get("/api/orders").json()["orders"]
+        insight_order = next((o for o in seeded_orders if o["target"] == "福州-成都"), None)
+        if insight_order is None:
+            print("!! 失败：预置演示订单缺少航线级订单")
+            ok = False
+        else:
+            insight = client.get(f"/api/orders/{insight_order['id']}/insights").json()
+            dims = {s.get("dimension") for s in insight.get("what_if", [])}
+            if (
+                "不构成保证" not in str(insight.get("disclaimer"))
+                or not {"budget", "date", "direct"}.issubset(dims)
+            ):
+                print(f"!! 失败：等待洞察返回不完整 dims={dims} disclaimer={insight.get('disclaimer')}")
+                ok = False
+            else:
+                print(
+                    f"[13] 等待体检: 历史候选 {insight['history']['candidate_count']} 条 · "
+                    f"建议 {len(insight['what_if'])} 条 · 维度 {sorted(dims)} ✓"
+                )
+                print(f"     {insight['summary']}")
+        _ = seeded
+
+        # 14) W3 我的数据：导出 JSON 审计包（附 sha256）并二次确认删除
+        reg = client.post("/api/users/register").json()
+        user_headers = {
+            "X-User-Id": reg["user_id"],
+            "X-User-Secret": reg["user_secret"],
+        }
+        with httpx.Client(base_url=BASE, timeout=30, headers=user_headers) as uclient:
+            exported = uclient.get("/api/me/export")
+            pkg = exported.json() if exported.status_code == 200 else {}
+            if exported.status_code != 200 or len(str(pkg.get("sha256") or "")) != 64:
+                print(f"!! 失败：我的数据导出异常 status={exported.status_code}")
+                ok = False
+            else:
+                print(f"[14] 我的数据导出: sha256={pkg['sha256'][:12]}… · 格式 {pkg.get('format')} ✓")
+            removed = uclient.request("DELETE", "/api/me/data", json={"confirm": True})
+            if removed.status_code != 200 or removed.json().get("status") != "deleted":
+                print(f"!! 失败：我的数据删除异常 status={removed.status_code}")
+                ok = False
+            else:
+                print(f"     数据删除与匿名清理审计: receipt #{removed.json().get('audit_receipt_id')} ✓")
+
         # 收尾：现场清空，方便下次彩排
         client.post("/api/demo/reset")
 

@@ -2,7 +2,7 @@
 
 > 赛题：AI 融入日常——面向移动终端的系统级智能体验创新
 > 聚焦场景：**机票价格蹲守**——价格天天变、余票随时没、时段各有偏好，最适合"替你等"的长事务监视
-> 当前阶段：**可运行 Demo（功能原型）**——核心闭环已验证；交互适配器层持续完善，开发者拿到代码后可扩展到更多交互界面
+> 当前阶段：**可运行 Demo（功能原型）+ W3 高优先级创新 A 组已落地**——核心闭环已验证，**11 可验证审计链、15 数据源健康度与熔断、12 等待洞察 v1** 已实现并有零网络测试；交互适配器层与 W4 增强（偏好记忆/多模态、往返组合优化）持续完善
 > 交互理念：**交互界面没有局限**——Demo 中的手机 H5/PWA、PC 管理端、飞书/Lark 群机器人只是代表性入口，重点是**交互适配器层**的完善（详见 `docs/项目计划书.md`）
 > 一句话：你只说"帮我蹲 2 月 14 日福州到成都的晚班机票，预算 800，两张"，剩下的交给它盯——降价才来找你。
 
@@ -61,6 +61,9 @@
 | 8 | 注入「后天出行·真实天气」 | 高德天气 API 实时预报随卡推送 |
 | 9 | 短窗卡不确认等 30 秒 | 超时自动释放回蹲——你不确认，它绝不乱买 |
 | 10 | 点「🔍 立即真实巡检」 | **飞猪真实票价**：预算内价格秒推决策卡，确认后给官方预订链接（AI 不代付） |
+| 11 | 任意委托展开「看记录」/ 管理端点「一键核验审计链」 | W3 审计链：每条回执链式哈希，显示“审计链完整 ✓”；篡改历史回执可定位 `broken_at` |
+| 12 | 用户端「我的数据」 | W3 数据主权：导出 JSON 审计包（附 `sha256` 摘要）；二次确认删除全部数据，仅留匿名清理审计回执 |
+| 13 | 管理端右侧「来源健康」/ 预置示例后点用户端航班单「等待体检」 | W3 来源健康面板与熔断退避状态；等待洞察给出未命中归因 + 预算/日期/直飞→中转 What-if，确认后才走改单接口 |
 
 一键自检（需先启动服务，脚本默认连 `http://127.0.0.1:8000`，可用 `W4U_BASE_URL` / `W4U_ADMIN_TOKEN` 覆盖）：
 
@@ -86,6 +89,16 @@ C:\miniconda3\envs\dasai\python.exe -X utf8 backend\scripts\smoke_demo.py
 | **免打扰 + 起飞前提醒** | 23:00–07:00 不推新卡继续蹲守（`.env` 可配/关闭）；时段内命中的候选事件会暂存，时段结束自动补发，不再丢失；出行日期就在今天/明天还没蹲到 → 提醒“要不要放宽条件” |
 | **用户端闭环补全** | 每条委托可展开回执时间线；已成交单可下载 `.ics` 加日历；历史决策卡可回看；多笔待付款锁价单全部展示；系统通知权限引导 + 断线轮询兜底 |
 | **出行提醒助手（乘机必备）** | 已成交机票单自动生成「出行清单」：身份证/护照、充电宝（随身≤100Wh 不托运）、液体≤100ml、打火机禁带、常用药、钥匙等，并按**目的地天气**加伞/外套/防晒/薄外套，晚间航班加颈枕；支持勾选「已准备」、自定义增删（上限 20 项）；订票成功 / 出发前一天 / 出发当天（06:00 后）通过 WS + 可选 Webhook 推送并写回执，免打扰时段顺延，重启/重置不重复提醒 |
+
+## W3 高优先级创新 A 组（已实现，纯本地增量、零新依赖）
+
+| 能力 | 实现要点 | 入口 / 接口 |
+|---|---|---|
+| **11 可验证审计链 + 用户数据主权** | 每条回执写入独立 `receipt_audit_chain`（`hash = sha256(prev_hash + "|" + canonical_json({order_id, action, detail, created_at}))`，首条 `GENESIS`）+ 链头状态表；与回执同事务；校验按回执顺序重算并定位 `broken_at`；兼容旧库一次性补链；导出包含审计链与规范化 JSON 的 `sha256`；删除需 `confirm=true` 并写一条不含原始身份标识的匿名清理审计回执 | `GET /api/orders/{id}/receipts/verify`；管理端 `GET /api/receipts/verify`；`GET /api/me/export`；`DELETE /api/me/data`；用户端回执时间线显示“审计链完整 ✓”与「我的数据」弹层 |
+| **15 数据源健康度 + 熔断** | `SourceHealthTracker` 持久化 `source_health`：最近成功/失败、连续失败、最近错误、滑动平均耗时/样本数、滑动窗口失败率；状态机 `closed → open（连续失败≥3 或失败率超阈值）→ half_open（到期只放行 1 次互斥试探）→ 成功恢复 / 失败加倍退避 1×/2×/4×（上限可配）`；open 期间真实巡检跳过、不调用数据源、不更新通知价；Mock 注入与站内通知不受影响；卡片 `source_note` 增补“来源正常”/“数据源异常，已降级/稍后重试”；可选管理员专用 Webhook 告警 | `backend/app/services/source_health.py`；`GET /api/flight/health`；管理端右侧「来源健康」；真实巡检 `RealFlightPoller` 自动接入 |
+| **12 等待洞察 / What-if v1** | `WaitInsightService` 聚合近 14 天（可配）三类本地历史：真实巡检留档的全部报价明细 `flight_offer_snapshots`、`flight_price_snapshots`、历史事件（去重）；按预算/日期/直飞/时段/航司/余票/舱等/航班号逐条归因（预算/余票/时段复用 `RuleEngine`）；单变量模拟：预算 +5%/+10%/近 7 天最低、日期 ±1/窗口扩容、直飞→中转、时段/航司/舱等/航班号放宽，以及组合放宽；输出历史预计命中次数与最近一次命中；文案固定含“基于历史估算，不构成保证”；24h 无命中或起飞前 1–2 天由清扫钩子自动推 WS `insight` 卡（同订单同触发类型去重）；**绝不自动改单**，用户在前端二次确认后通过既有 `/api/orders/{id}/update`（`OrderService.update_order`）应用 patch | `GET /api/orders/{id}/insights`；用户端航班单「等待体检」弹层；预置演示 `POST /api/demo/seed` 会写入 14 条历史报价 |
+
+> 仍为 W4 计划、当前未实现：13 长期偏好记忆与多模态入口、14 往返/日期组合优化。W3 三项均用零网络测试覆盖（新增 `test_audit_chain.py` / `test_source_health.py` / `test_wait_insight.py`）。
 
 ## 两端分离（管理员端 / 用户端）
 
@@ -122,15 +135,15 @@ C:\miniconda3\envs\dasai\python.exe -X utf8 backend\scripts\smoke_demo.py
 - **AI**：DeepSeek（一句话 → 结构化委托单，JSON mode + 规则兜底）· 高德天气（真实世界点缀，Mock 与真实票价卡均支持）
 - **前端**：Vue 3 · Vite（单工程两端 `/u` 用户端 + `/admin` 管理员端，构建产物由后端单端口托管；PWA manifest + 图标）
 - **安全**：匿名用户身份（`users` 表只存口令摘要）+ 资源归属校验 + 首帧 WS 鉴权 + 按 IP 限流 + 入参边界校验
-- **质量**：293 项 pytest（LLM/天气/Webhook 全部 MockTransport 零网络，内存 SQLite 零落盘）；`smoke_demo.py` 真实服务冒烟；GitHub Actions CI（后端测试 + 冒烟 + 前端构建）
+- **质量**：328 项 pytest（LLM/天气/Webhook 全部 MockTransport 零网络，内存 SQLite 零落盘；含 W3 审计链/来源健康熔断/等待洞察专项测试）；`smoke_demo.py` 真实服务冒烟（覆盖审计链、来源健康、等待体检、我的数据导出/删除）；GitHub Actions CI（后端测试 + 冒烟 + 前端构建）
 - **交互入口（Demo 样例）**：手机 H5/PWA + PC 管理端 + 飞书/Lark 群机器人推送；重点是交互适配器层（统一契约/渠道身份绑定/入站回调基座/扩展开发指南待 W1–W4 完善），开发者可扩展到任意交互界面
 - **扩展性**：票务/餐厅等品类引擎已验证（跨品类 mock 保留），本次聚焦机票深耕
 
 ## 目录
 
 ```
-backend/           FastAPI 后端（engines 五大引擎 / api 路由 / mock 演示集群 / scripts 自检 / tests）
-frontend/          Vue3 双端界面（src/views/UserView · AdminView，src/components/PriceTrendChart 等，public/ PWA 资源）
+backend/           FastAPI 后端（engines 五大引擎 / api 路由 / services 含 audit_chain·source_health·wait_insight / mock 演示集群 / scripts 自检 / tests）
+frontend/          Vue3 双端界面（src/views/UserView · AdminView，src/components/PriceTrendChart 等，public/ PWA 资源；含等待体检弹层、我的数据、审计链标记、来源健康面板）
 docs/项目计划书.md  项目计划书（项目概述/技术方案/项目计划）
 docs/设计方案.md    系统设计（架构/状态机/演示脚本/评审对照）
 .github/workflows/ci.yml   CI：pytest + 冒烟 + 前端构建

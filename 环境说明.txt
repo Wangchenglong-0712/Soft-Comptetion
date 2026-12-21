@@ -1,6 +1,6 @@
 「替你等」(wait4you) 项目环境说明
 ====================================================
-更新日期: 2026-12-20
+更新日期: 2026-12-21
 操作系统: Windows (用户终端为 PowerShell 环境)
 
 一、Python 环境 (conda 虚拟环境, 不使用全局环境)
@@ -19,7 +19,7 @@ Python   : 3.12.16
   - sqlalchemy 2.1.10        ORM (SQLite 存储)
   - httpx 0.29.0             异步/同步 HTTP 客户端 (DeepSeek / 高德 / Webhook)
   - requests 2.34.2          同步 HTTP 客户端
-  - pytest 9.2.0             单元测试 (当前 293 项)
+  - pytest 9.2.0             单元测试 (当前 328 项，零网络)
   - python-dotenv 1.2.4       .env 密钥管理 (API Key 不入库)
   - beautifulsoup4 4.15.0    页面监控 (二期预留)
   - nodejs 22.24.0 (conda-forge)  前端构建工具链
@@ -64,6 +64,11 @@ Python   : 3.12.16
 - QUIET_HOURS_START / QUIET_HOURS_END : 免打扰时段（时段内候选事件暂存，结束后自动补发；
   演示若恰好在夜间，启动脚本会提示，建议先注释掉这两行）
 - LLM_RATE_LIMIT_PER_MINUTE / REGISTER_RATE_LIMIT_PER_MINUTE : 按 IP 限流（默认 30 / 10）
+- SOURCE_HEALTH_* : W3 数据源健康度/熔断阈值与退避上限（默认开启，无需新依赖）；
+  SOURCE_HEALTH_ALERT_WEBHOOK_URL 为可选的管理员专用告警 Webhook
+- WAIT_INSIGHT_* : W3 等待洞察 v1 开关、历史窗口天数、24h 无命中阈值与起飞前提醒天数
+- 审计链（receipt_audit_chain / receipt_audit_state）与等待洞察历史报价（flight_offer_snapshots /
+  insight_reports）均为新增表，启动时自动建表，不修改旧表结构，无需数据库迁移命令
 
 五、环境使用约束
 ----------------------------------------------------
