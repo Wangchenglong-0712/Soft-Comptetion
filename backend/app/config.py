@@ -27,6 +27,22 @@ class Settings(BaseSettings):
     real_flight_interval_seconds: float = 1800.0
     flyai_cli_path: str = "C:/miniconda3/envs/dasai/flyai.cmd"
 
+    # 数据源健康度与熔断（W3 创新点 15）：连续失败 / 窗口失败率触发 open，退避按巡检周期 1×/2×/4×
+    source_health_enabled: bool = True
+    source_health_failure_threshold: int = 3
+    source_health_failure_rate_threshold: float = 0.5
+    source_health_window_size: int = 10
+    source_health_window_min_samples: int = 4
+    source_health_max_backoff_factor: float = 4.0
+    # 可选：数据源熔断异常的管理员专用 Webhook（仅管理员告警，不下发给用户端）
+    source_health_alert_webhook_url: str | None = None
+
+    # 等待洞察 / What-if（W3 创新点 12）
+    wait_insight_enabled: bool = True
+    wait_insight_history_days: int = 14
+    wait_insight_no_hit_hours: float = 24.0
+    wait_insight_pre_departure_days: int = 2
+
     # 免打扰时段（本地时间小时；如 23 → 7 表示 23:00–07:00 不推新卡，继续蹲守）
     quiet_hours_start: int | None = None
     quiet_hours_end: int | None = None

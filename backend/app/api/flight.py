@@ -13,6 +13,17 @@ from app.services.clock import utc_to_local
 router = APIRouter(prefix="/flight", tags=["flight"])
 
 
+@router.get("/health")
+def source_health(rt: Runtime = Depends(get_runtime)) -> dict:
+    """数据源健康度面板：状态机、最近成功/失败、连续失败、耗时、退避与窗口失败率。"""
+    return {
+        "enabled": rt.settings.source_health_enabled,
+        "real_flight_enabled": rt.settings.real_flight_enabled,
+        "default_source": rt.source_health.source,
+        "sources": rt.source_health.list_statuses(),
+    }
+
+
 @router.get("/polls")
 def list_polls(limit: int = 20, rt: Runtime = Depends(get_runtime)) -> dict:
     limit = max(1, min(limit, 100))

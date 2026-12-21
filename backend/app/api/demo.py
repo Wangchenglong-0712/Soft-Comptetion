@@ -22,6 +22,7 @@ from app.models import (
     Receipt,
     ReceiptAuditChain,
     ReceiptAuditState,
+    SourceHealth,
     TripReminderDispatch,
 )
 from app.runtime import Runtime
@@ -81,7 +82,8 @@ def poll_real_flights(rt: Runtime = Depends(get_runtime)) -> dict:
             status_code=409,
             detail="真实盯票未启用：在 backend/.env 中设置 REAL_FLIGHT_ENABLED=true 并重启服务",
         )
-    return {"stats": rt.real_flight_poller.poll_once()}
+    stats = rt.real_flight_poller.poll_once()
+    return {"stats": stats, "source_health": rt.source_health.status()}
 
 
 @contextmanager
@@ -105,6 +107,7 @@ def _reset_demo_locked(rt: Runtime) -> None:
             DecisionCard,
             ReceiptAuditChain,
             ReceiptAuditState,
+            SourceHealth,
             Receipt,
             MonitorEvent,
             FlightReminder,
@@ -118,6 +121,8 @@ def _reset_demo_locked(rt: Runtime) -> None:
     rt.sweeper.reset_state()
     # 清空免打扰暂存事件：旧现场的事件不应在之后误触发新委托单
     rt.monitor_engine.reset_deferred()
+    # 数据源健康度：清空半开试探内存标记（表已在上面清空）
+    rt.source_health.reset()
 
 
 @router.post("/reset")

@@ -151,6 +151,11 @@ class CardGenerator:
         if payload.get("source_type") == "real":
             checked = str(payload.get("checked_at") or "")
             source_note = f"飞猪实时价 · {checked} 查询" if checked else "飞猪实时价"
+            health = payload.get("source_health")
+            if health in ("healthy", "closed"):
+                source_note += " · 来源正常"
+            elif health in ("degraded", "open", "half_open"):
+                source_note += " · 数据源异常，已降级/稍后重试"
 
         # 真实世界增强：出行类决策附带目的地天气预报（高德 API，可缺失）
         weather = None

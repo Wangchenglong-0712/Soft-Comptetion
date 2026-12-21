@@ -7,6 +7,7 @@ import StatusBadge from '../components/StatusBadge.vue'
 const orders = ref([])
 const receipts = ref([])
 const polls = ref([])
+const health = ref(null)
 const rightTab = ref('receipts')
 const auditResult = ref(null)
 const auditBusy = ref(false)
@@ -39,6 +40,31 @@ async function refreshReceipts() {
 }
 async function refreshPolls() {
   polls.value = (await api.listPolls(20)).polls
+}
+async function refreshHealth() {
+  try {
+    health.value = await api.flightHealth()
+  } catch {
+    /* 健康面板失败不阻塞主看板 */
+  }
+}
+function rightTabTitle() {
+  if (rightTab.value === 'receipts') return '操作记录'
+  if (rightTab.value === 'polls') return '巡检记录'
+  return '数据源健康'
+}
+function healthStateLabel(s) {
+  if (s === 'closed') return '正常'
+  if (s === 'open') return '熔断中'
+  if (s === 'half_open') return '半开试探'
+  return s || '未知'
+}
+function healthStateTone(h) {
+  if (!h) return ''
+  if (h.state === 'open') return 'bad'
+  if (h.state === 'half_open') return 'warn'
+  if (h.consecutive_failures > 0 || h.window_failures > 0) return 'warn'
+  return 'ok'
 }
 
 async function verifyAllChains() {
@@ -114,7 +140,7 @@ async function pollRealFlights() {
         meta: `直达 ${stats.directs ?? 0} 班 · 命中 ${stats.events} 个`,
       })
     }
-    await Promise.all([refreshOrders(), refreshReceipts(), refreshPolls()])
+    await Promise.all([refreshOrders(), refreshReceipts(), refreshPolls(), refreshHealth()])
   } catch (e) {
     pushFeed({ kind: 'error', title: `真实巡检不可用：${e.message}`, meta: '' })
   }
@@ -124,7 +150,7 @@ async function resetDemo() {
   await api.resetDemo()
   feed.splice(0)
   auditResult.value = null
-  await Promise.all([refreshOrders(), refreshReceipts(), refreshPolls()])
+  await Promise.all([refreshOrders(), refreshReceipts(), refreshPolls(), refreshHealth()])
 }
 
 async function seedDemo() {
@@ -136,7 +162,7 @@ async function seedDemo() {
     title: `已预置 ${res.orders.length} 条示例任务`,
     meta: '手机端再说一句，演示你自己的委托',
   })
-  await Promise.all([refreshOrders(), refreshReceipts(), refreshPolls()])
+  await Promise.all([refreshOrders(), refreshReceipts(), refreshPolls(), refreshHealth()])
 }
 
 async function cancelOrder(id) {
@@ -250,6 +276,16 @@ function bindWS() {
       })
       refreshReceipts()
     }
+    if (msg.type === 'source_health') {
+      const alert = msg.alert || {}
+      const isRecovered = alert.event === 'recovered'
+      pushFeed({
+        kind: isRecovered ? 'info' : 'error',
+        title: `数据源${isRecovered ? '恢复' : '告警'}：${alert.source || 'flyai'}`,
+        meta: alert.message || '',
+      })
+      refreshHealth()
+    }
     if (msg.type === 'card_update' || msg.type === 'order_update') {
       refreshOrders()
       refreshReceipts()
@@ -259,7 +295,7 @@ function bindWS() {
 }
 
 async function enter() {
-  await Promise.all([refreshOrders(), refreshReceipts(), refreshPolls()])
+  await Promise.all([refreshOrders(), refreshReceipts(), refreshPolls(), refreshHealth()])
   bindWS()
   authed.value = true
   connectWS({ adminToken: getAdminToken() })
@@ -301,6 +337,7 @@ function logout() {
   orders.value = []
   receipts.value = []
   polls.value = []
+  health.value = null
   auditResult.value = null
   feed.splice(0)
 }
@@ -422,10 +459,11 @@ onUnmounted(() => {
 
       <section class="panel b-col">
         <div class="col-head">
-          <h2>{{ rightTab === 'receipts' ? '操作记录' : '巡检记录' }}</h2>
+          <h2>{{ rightTabTitle() }}</h2>
           <div class="col-tabs">
             <button class="tab-btn" :class="{ active: rightTab === 'receipts' }" @click="rightTab = 'receipts'">操作</button>
             <button class="tab-btn" :class="{ active: rightTab === 'polls' }" @click="rightTab = 'polls'">真巡检</button>
+            <button class="tab-btn" :class="{ active: rightTab === 'health' }" @click="rightTab = 'health'; refreshHealth()">来源健康</button>
           </div>
         </div>
         <template v-if="rightTab === 'receipts'">
@@ -448,7 +486,7 @@ onUnmounted(() => {
             <span class="ts">{{ r.created_at_local }}</span>
           </div>
         </template>
-        <template v-else>
+        <template v-else-if="rightTab === 'polls'">
           <div v-if="!polls.length" class="empty">还没有真实巡检记录。点上面「真实巡检（飞猪）」试试。</div>
           <div v-for="p in polls" :key="p.id" class="r-row">
             <div class="r-body">
@@ -457,6 +495,34 @@ onUnmounted(() => {
               <div v-else class="muted">直达 {{ p.directs }} 班 · 最低 ¥{{ p.min_price ?? '—' }} · 命中 {{ p.hits }} 单</div>
             </div>
             <span class="ts">{{ p.checked_at_local }}</span>
+          </div>
+        </template>
+        <template v-else>
+          <div class="health-meta">
+            <span v-if="health && !health.enabled">健康度开关已关闭（仅展示，不参与熔断）</span>
+            <span v-else-if="health && !health.real_flight_enabled">真实盯票未启用（配置 REAL_FLIGHT_ENABLED=true 后生效）</span>
+            <span v-else>真实巡检按周期自动记录成功/失败/耗时；异常自动熔断降级，不影响 Mock 演示与站内通知。</span>
+          </div>
+          <div v-if="!health || !health.sources || !health.sources.length" class="empty">暂无数据源健康记录</div>
+          <div v-for="s in (health && health.sources) || []" :key="s.source" class="health-card" :class="healthStateTone(s)">
+            <div class="health-top">
+              <div>
+                <span class="health-source">{{ s.source === 'flyai' ? '飞猪 FlyAI（真实票价）' : s.source }}</span>
+                <span class="health-state" :class="healthStateTone(s)">{{ healthStateLabel(s.state) }}</span>
+              </div>
+              <span class="ts">更新 {{ s.updated_at_local || '—' }}</span>
+            </div>
+            <div class="health-grid">
+              <div><span>最近成功</span><b>{{ s.last_success_at_local || '尚无' }}</b></div>
+              <div><span>连续失败</span><b>{{ s.consecutive_failures }} 次</b></div>
+              <div><span>平均耗时</span><b>{{ s.avg_latency_ms }} ms（{{ s.sample_count }} 次样本）</b></div>
+              <div><span>窗口失败率</span><b>{{ Math.round((s.failure_rate || 0) * 100) }}%（{{ s.window_failures }}/{{ s.window_samples }}）</b></div>
+              <div><span>熔断阈值</span><b>连续 {{ s.failure_threshold }} 次 或 失败率 &gt; {{ Math.round(s.failure_rate_threshold * 100) }}%</b></div>
+              <div><span>退避</span><b>{{ s.backoff_factor }}× · {{ s.cooldown_seconds }}s（上限 {{ s.max_backoff_factor }}×）</b></div>
+              <div v-if="s.state === 'open'"><span>下次试探</span><b>{{ s.next_probe_at_local || '—' }}（{{ Math.ceil(s.retry_after_seconds) }}s 后）</b></div>
+              <div v-if="s.state === 'half_open'"><span>半开试探</span><b>{{ s.probe_in_flight ? '试探进行中（互斥）' : '等待单次试探' }}</b></div>
+            </div>
+            <div v-if="s.last_error" class="health-err">最近失败原因：{{ s.last_error }}</div>
           </div>
         </template>
       </section>
@@ -636,6 +702,37 @@ onUnmounted(() => {
   border-bottom: 1px solid var(--line);
 }
 .r-body { flex: 1; font-size: 12.5px; color: var(--text-2); min-width: 0; word-break: break-word; }
+
+.health-meta { font-size: 12px; color: var(--text-3); line-height: 1.55; padding: 0 2px 10px; }
+.health-card {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 11px 12px;
+  background: var(--bg);
+}
+.health-card.ok { border-color: #b7e4cf; background: #f4fbf7; }
+.health-card.warn { border-color: #f3d49b; background: #fffaf0; }
+.health-card.bad { border-color: #f3b5b5; background: var(--red-soft); }
+.health-top { display: flex; justify-content: space-between; gap: 8px; align-items: center; margin-bottom: 8px; }
+.health-source { font-size: 14px; font-weight: 700; }
+.health-state {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+  background: #e7ebf0;
+  color: var(--text-2);
+}
+.health-state.ok { background: var(--green-soft); color: var(--green); }
+.health-state.warn { background: var(--amber-soft); color: var(--amber); }
+.health-state.bad { background: var(--red-soft); color: var(--red); }
+.health-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 7px 12px; }
+.health-grid div { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.health-grid span { font-size: 11.5px; color: var(--text-3); }
+.health-grid b { font-size: 12.5px; font-weight: 600; color: var(--text-2); word-break: break-word; }
+.health-err { margin-top: 9px; font-size: 12px; color: var(--red); word-break: break-word; }
 
 .audit-bar {
   display: flex;

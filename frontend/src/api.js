@@ -217,6 +217,7 @@ export const api = {
       userId ? userOpt() : {},
     ),
   listPolls: (limit = 20) => request(`/flight/polls?limit=${limit}`),
+  flightHealth: () => request('/flight/health'),
   verifyAllReceipts: () => request('/receipts/verify'),
   // 管理员端：演示工具（需口令）
   inject: (scenario) => request(`/demo/inject/${scenario}`, { method: 'POST' }),

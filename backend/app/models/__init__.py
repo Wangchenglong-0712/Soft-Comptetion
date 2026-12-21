@@ -9,6 +9,7 @@ from .flight_reminder import FlightReminder
 from .monitor_event import MonitorEvent
 from .price_snapshot import FlightPriceSnapshot
 from .receipt import Receipt
+from .source_health import SourceHealth
 from .trip_reminder_dispatch import TripReminderDispatch
 from .user import User
 
@@ -16,6 +17,7 @@ __all__ = [
     "Base",
     "ReceiptAuditChain",
     "ReceiptAuditState",
+    "SourceHealth",
     "DelegationOrder",
     "MonitorEvent",
     "DecisionCard",

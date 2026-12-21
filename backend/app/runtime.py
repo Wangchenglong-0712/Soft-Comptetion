@@ -33,6 +33,7 @@ from app.services.order_service import OrderService
 from app.services.rate_limit import RateLimiter
 from app.services.real_flight import FlyAISource, RealFlightPoller
 from app.services.reminder_assistant import ReminderAssistant
+from app.services.source_health import SourceHealthTracker
 from app.services.sweeper import Sweeper
 from app.services.user_service import UserService
 from app.services.weather import AmapWeatherClient
@@ -52,6 +53,7 @@ class Runtime:
     parser: OrderParser
     order_service: OrderService
     audit_chain: AuditChainService
+    source_health: SourceHealthTracker
     user_service: UserService
     rate_limiter: RateLimiter
     notifier: Any  # WSNotifier 或 MultiNotifier（WS + 可选 Webhook）
@@ -109,6 +111,30 @@ def build_runtime(
         quiet_hours=quiet_hours,
     )
 
+    # 数据源健康度与熔断（全进程共享；真实巡检与 Mock 注入互不影响）
+    source_alert_webhook = (
+        WebhookNotifier(settings.source_health_alert_webhook_url)
+        if settings.source_health_alert_webhook_url
+        else None
+    )
+
+    def _on_source_alert(alert: dict) -> None:
+        ws_notifier.push_source_alert(alert)
+        if source_alert_webhook is not None:
+            source_alert_webhook.send_source_alert(alert)
+
+    source_health = SourceHealthTracker(
+        session_factory,
+        source="flyai",
+        failure_threshold=settings.source_health_failure_threshold,
+        failure_rate_threshold=settings.source_health_failure_rate_threshold,
+        window_size=settings.source_health_window_size,
+        window_min_samples=settings.source_health_window_min_samples,
+        base_cooldown_seconds=settings.real_flight_interval_seconds,
+        max_backoff_factor=settings.source_health_max_backoff_factor,
+        on_alert=_on_source_alert,
+    )
+
     mock_ticket = MockTicketService(session_factory, bus)
     mock_restaurant = MockRestaurantService(session_factory, bus)
     mock_flight = MockFlightService(session_factory, bus)
@@ -143,7 +169,11 @@ def build_runtime(
     real_flight_poller = None
     if settings.real_flight_enabled:
         real_flight_poller = RealFlightPoller(
-            session_factory, bus, FlyAISource(settings.flyai_cli_path)
+            session_factory,
+            bus,
+            FlyAISource(settings.flyai_cli_path),
+            health_tracker=source_health,
+            health_enabled=settings.source_health_enabled,
         )
 
     # 看板时间线：所有原始事件（含黄牛）都广播给前端
@@ -158,6 +188,7 @@ def build_runtime(
         parser=parser,
         order_service=order_service,
         audit_chain=audit_chain,
+        source_health=source_health,
         user_service=user_service,
         rate_limiter=rate_limiter,
         notifier=notifier,

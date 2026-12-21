@@ -116,3 +116,19 @@ class WebhookNotifier:
     def notify_blocked(self, order: DelegationOrder, event: dict, violations: list[str]) -> None:
         """拦截审计只留在站内，不外发。"""
         return None
+
+    def send_source_alert(self, alert: dict) -> bool:
+        """管理员专用数据源告警（熔断/恢复）：仅在配置了 SOURCE_HEALTH_ALERT_WEBHOOK_URL 时调用。"""
+        message = str(alert.get("message") or "数据源状态异常")
+        payload = {
+            "msgtype": "text",
+            "text": {"content": f"【替你等 · 数据源告警】{message}"},
+            "wait4you": {
+                "event": "source_health",
+                "alert_event": alert.get("event"),
+                "source": alert.get("source"),
+                "occurred_at": alert.get("occurred_at"),
+                "health": alert.get("health"),
+            },
+        }
+        return self._post(payload)

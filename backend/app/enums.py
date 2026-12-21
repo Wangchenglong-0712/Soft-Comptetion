@@ -68,6 +68,14 @@ class EventType(str, Enum):
     PRICE_DROP = "price_drop"    # 降价出现
 
 
+class SourceCircuitState(str, Enum):
+    """数据源熔断状态机：closed 正常 → open 暂停 → half_open 单次试探。"""
+
+    CLOSED = "closed"
+    OPEN = "open"
+    HALF_OPEN = "half_open"
+
+
 class CardStatus(str, Enum):
     """决策卡状态。"""
 

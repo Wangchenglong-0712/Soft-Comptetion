@@ -141,6 +141,10 @@ class WSNotifier:
             user_id=order.user_id,
         )
 
+    def push_source_alert(self, alert: dict) -> None:
+        """数据源健康度告警（熔断/恢复）：仅管理员端可见。"""
+        self._push({"type": "source_health", "alert": alert}, admin_only=True)
+
     def push_departure_warning(self, order: DelegationOrder, days_left: str) -> None:
         """起飞前提醒：马上要出发了还没蹲到，提示要不要放宽条件。"""
         self._push(

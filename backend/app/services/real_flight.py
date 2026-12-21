@@ -37,6 +37,7 @@ from app.models import (
 )
 from app.services.city_adcode import route_destination_adcode
 from app.services.clock import now_utc, shanghai_now, utc_to_local
+from app.services.source_health import CircuitDecision, SourceHealthTracker
 
 logger = logging.getLogger(__name__)
 
@@ -143,10 +144,22 @@ class RealFlightPoller:
         session_factory: sessionmaker,
         bus,
         source: FlyAISource,
+        *,
+        health_tracker: SourceHealthTracker | None = None,
+        source_name: str = "flyai",
+        health_enabled: bool = True,
     ) -> None:
         self._session_factory = session_factory
         self._bus = bus
         self._source = source
+        self._source_name = source_name
+        # 数据源健康度与熔断：运行时注入共享 tracker；单测未注入时默认装配（同库/内存库）
+        if not health_enabled:
+            self._health = None
+        else:
+            self._health = health_tracker or SourceHealthTracker(
+                session_factory, source=source_name, base_cooldown_seconds=60.0
+            )
         # 可重入互斥锁：后台定时巡检与手动「立即巡检」串行执行，避免并发重复查询/重复写
         self._lock = threading.RLock()
 
@@ -171,9 +184,54 @@ class RealFlightPoller:
 
         # 同一 (航线, 日期) 只查一次
         keys = sorted({(leg["route"], d) for leg in legs for d in leg["dates"]})
-        # 并发查询：窗口/多航线时 N 次串行子进程调用 → 最多 4 路并发（约 1 次耗时）
-        results = self._query_all(keys)
-        stats["queries"] = len(keys)
+        tracker = self._health
+        decision = (
+            tracker.allow_request(self._source_name)
+            if tracker is not None
+            else CircuitDecision(allowed=True, state="closed")
+        )
+        if not decision.allowed:
+            # 熔断开启：本轮跳过真实查询（不调用数据源、不写快照/日志、不影响 Mock 注入）
+            stats["skipped"] = True
+            stats["circuit_state"] = decision.state
+            stats["retry_after_seconds"] = round(decision.retry_after_seconds, 1)
+            return stats
+
+        results: dict[tuple[str, str], list[dict] | None] = {}
+        latencies: dict[tuple[str, str], float] = {}
+        if decision.probe:
+            # 半开状态：只放行 1 次试探；试探成功恢复 closed 后再查剩余查询
+            probe_key = keys[0]
+            flights, elapsed = self._timed_query(probe_key)
+            results[probe_key] = flights
+            latencies[probe_key] = elapsed
+            if tracker is not None:
+                if flights is None:
+                    tracker.record_failure(
+                        self._source_name, error="FlyAI 试探查询失败", latency_ms=elapsed
+                    )
+                else:
+                    tracker.record_success(self._source_name, latency_ms=elapsed)
+            if flights is not None and len(keys) > 1:
+                rest_results, rest_latencies = self._query_all_timed(keys[1:])
+                results.update(rest_results)
+                latencies.update(rest_latencies)
+                if tracker is not None:
+                    self._record_outcomes(rest_results, rest_latencies)
+        else:
+            # 并发查询：窗口/多航线时 N 次串行子进程调用 → 最多 4 路并发（约 1 次耗时）
+            results, latencies = self._query_all_timed(keys)
+            if tracker is not None:
+                self._record_outcomes(results, latencies)
+
+        health_snapshot = tracker.status(self._source_name) if tracker is not None else None
+        health_label = "healthy"
+        if any(flights is None for flights in results.values()) or (
+            health_snapshot is not None and health_snapshot.get("state") != "closed"
+        ):
+            health_label = "degraded"
+
+        stats["queries"] = len(results)
         for flights in results.values():
             if flights is None:
                 stats["failed"] += 1
@@ -216,7 +274,13 @@ class RealFlightPoller:
                 if len(competitors) == 2:
                     break
             self._emit_price_event(
-                leg["route"], d, candidate, competitors, leg=leg["leg"], trend=trend
+                leg["route"],
+                d,
+                candidate,
+                competitors,
+                leg=leg["leg"],
+                trend=trend,
+                health_label=health_label,
             )
             stats["events"] += 1
             hits_by_query[(leg["route"], d)] = hits_by_query.get((leg["route"], d), 0) + 1
@@ -349,28 +413,69 @@ class RealFlightPoller:
         origin, dest = route.split("-", 1)
         return self._source.search_flights(origin, dest, d)
 
-    def _query_all(
+    def _timed_query(self, key: tuple[str, str]) -> tuple[list[dict] | None, float]:
+        """执行单次数据源查询并计时；异常归一为 None（由健康度记失败）。"""
+        started = time.perf_counter()
+        try:
+            flights = self._query_one(*key)
+        except Exception:  # noqa: BLE001  # 单查询异常不影响整轮
+            logger.warning("FlyAI 查询异常: %s", key, exc_info=True)
+            flights = None
+        elapsed_ms = (time.perf_counter() - started) * 1000.0
+        return flights, elapsed_ms
+
+    def _query_all_timed(
         self, keys: list[tuple[str, str]]
-    ) -> dict[tuple[str, str], list[dict] | None]:
-        """按 (航线, 日期) 并发查询；单查询直接同步，避免线程开销。"""
+    ) -> tuple[dict[tuple[str, str], list[dict] | None], dict[tuple[str, str], float]]:
+        """按 (航线, 日期) 并发查询并返回各自耗时；单查询直接同步，避免线程开销。"""
         results: dict[tuple[str, str], list[dict] | None] = {}
+        latencies: dict[tuple[str, str], float] = {}
         if not keys:
-            return results
+            return results, latencies
         if len(keys) == 1:
-            route, d = keys[0]
-            results[(route, d)] = self._query_one(route, d)
-            return results
+            key = keys[0]
+            results[key], latencies[key] = self._timed_query(key)
+            return results, latencies
         workers = min(4, len(keys))
         with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="flyai") as pool:
-            future_map = {pool.submit(self._query_one, r, d): (r, d) for (r, d) in keys}
+            future_map = {pool.submit(self._timed_query, key): key for key in keys}
             for future in as_completed(future_map):
                 key = future_map[future]
                 try:
-                    results[key] = future.result()
+                    flights, elapsed = future.result()
                 except Exception:  # noqa: BLE001  # 单查询异常不影响整轮
                     logger.warning("FlyAI 并发查询异常: %s", key, exc_info=True)
-                    results[key] = None
+                    flights, elapsed = None, 0.0
+                results[key] = flights
+                latencies[key] = elapsed
+        return results, latencies
+
+    def _query_all(
+        self, keys: list[tuple[str, str]]
+    ) -> dict[tuple[str, str], list[dict] | None]:
+        """兼容旧调用：只返回查询结果（计时版见 _query_all_timed）。"""
+        results, _ = self._query_all_timed(keys)
         return results
+
+    def _record_outcomes(
+        self,
+        results: dict[tuple[str, str], list[dict] | None],
+        latencies: dict[tuple[str, str], float],
+    ) -> None:
+        """按稳定顺序把本轮各查询结果写入健康度（并发完成顺序不影响熔断判定）。"""
+        if self._health is None:
+            return
+        for key in sorted(results):
+            flights = results[key]
+            latency = latencies.get(key, 0.0)
+            if flights is None:
+                self._health.record_failure(
+                    self._source_name,
+                    error="FlyAI 查询失败（超时/空响应/解析失败）",
+                    latency_ms=latency,
+                )
+            else:
+                self._health.record_success(self._source_name, latency_ms=latency)
 
     # ---- 价格记忆：趋势 / 快照 / 巡检日志 / 防重（单事务落库） ----
 
@@ -477,6 +582,7 @@ class RealFlightPoller:
         *,
         leg: str | None = None,
         trend: dict | None = None,
+        health_label: str | None = None,
     ) -> dict:
         payload = {
             "flight_no": flight["flight_no"],
@@ -514,6 +620,8 @@ class RealFlightPoller:
             payload["leg"] = leg
         if trend:
             payload["trend"] = {k: v for k, v in trend.items() if v is not None}
+        if health_label:
+            payload["source_health"] = health_label
         event = {
             "event_id": f"evt-{uuid.uuid4().hex[:12]}",
             "source": EventSource.FLIGHT.value,
