@@ -127,6 +127,7 @@ C:\miniconda3\envs\dasai\python.exe -X utf8 backend\scripts\smoke_demo.py
 ```
 backend/           FastAPI 后端（engines 五大引擎 / api 路由 / mock 演示集群 / scripts 自检 / tests）
 frontend/          Vue3 双端界面（src/views/UserView · AdminView，src/components/PriceTrendChart 等，public/ PWA 资源）
+docs/项目计划书.md  项目计划书（项目概述/技术方案/项目计划）
 docs/设计方案.md    系统设计（架构/状态机/演示脚本/评审对照）
 .github/workflows/ci.yml   CI：pytest + 冒烟 + 前端构建
 环境说明.txt        conda 环境（dasai）与全部命令
