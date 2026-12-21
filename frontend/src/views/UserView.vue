@@ -69,16 +69,158 @@ const expandedTrend = ref(null)
 const trendsByOrder = ref({})
 const loadingTrend = ref(null)
 
+// 出行提醒助手（已成交机票单：乘机必备清单 + 定时提醒）
+const remindersByOrder = ref({})
+const reminderOrder = ref(null)
+const reminderLoading = ref(false)
+const reminderBusyItem = ref(null)
+const addingReminder = ref(false)
+const newReminderTitle = ref('')
+const reminderPending = new Set()
+const REMINDER_CATEGORY_ORDER = ['document', 'electronics', 'luggage', 'health', 'weather', 'other']
+
+const activeReminder = computed(() =>
+  reminderOrder.value ? remindersByOrder.value[reminderOrder.value.id] || null : null
+)
+const reminderProgress = computed(() => {
+  const r = activeReminder.value
+  if (!r || !r.total) return 0
+  return Math.round((r.done / r.total) * 100)
+})
+const reminderGroups = computed(() => {
+  const r = activeReminder.value
+  if (!r) return []
+  const groups = new Map()
+  for (const item of r.items || []) {
+    const key = item.category || 'other'
+    if (!groups.has(key)) {
+      groups.set(key, { category: key, label: item.category_label || '其他', items: [] })
+    }
+    groups.get(key).items.push(item)
+  }
+  return [...groups.values()].sort(
+    (a, b) => REMINDER_CATEGORY_ORDER.indexOf(a.category) - REMINDER_CATEGORY_ORDER.indexOf(b.category)
+  )
+})
+// 首页提醒条：最近一趟已成交机票行程（清单进度 + 天气）
+const tripBanner = computed(() => {
+  let best = null
+  for (const o of orders.value) {
+    if (o.status !== 'executed' || o.category !== 'flight') continue
+    const r = remindersByOrder.value[o.id]
+    if (!r || r.days_left == null || r.days_left < 0) continue
+    if (!best || r.days_left < best.days_left) {
+      best = {
+        order: o,
+        days_left: r.days_left,
+        trip_date: r.next_trip_date,
+        label: r.next_trip_label,
+        done: r.done,
+        total: r.total,
+        weather: r.weather,
+      }
+    }
+  }
+  return best
+})
+
+function tripDaysText(days) {
+  if (days === 0) return '今天出发'
+  if (days === 1) return '明天出发'
+  return `还有 ${days} 天出发`
+}
+
 async function refresh() {
   if (!userId.value) return
   try {
     const [o, c] = await Promise.all([api.listOrders(userId.value), api.listCards(userId.value)])
     orders.value = o.orders
     cards.value = c.cards
+    prefetchReminders(o.orders)
     if (expandedOrder.value) await loadReceipts(expandedOrder.value)
     if (expandedTrend.value) await loadTrend(expandedTrend.value)
   } catch {
     /* 网络抖动时保留旧数据；WS 重连/轮询会再次刷新 */
+  }
+}
+
+async function loadReminders(orderId, opts = {}) {
+  if (!opts.force && remindersByOrder.value[orderId]) return remindersByOrder.value[orderId]
+  try {
+    const { reminder } = await api.getReminders(orderId)
+    remindersByOrder.value = { ...remindersByOrder.value, [orderId]: reminder }
+    return reminder
+  } catch (e) {
+    if (!opts.silent) showToast(e.message || '提醒清单加载失败')
+    return null
+  }
+}
+
+function prefetchReminders(list) {
+  for (const o of list || []) {
+    if (o.status !== 'executed' || o.category !== 'flight') continue
+    if (remindersByOrder.value[o.id] || reminderPending.has(o.id)) continue
+    reminderPending.add(o.id)
+    loadReminders(o.id, { silent: true }).finally(() => reminderPending.delete(o.id))
+  }
+}
+
+async function openReminders(order) {
+  reminderOrder.value = order
+  newReminderTitle.value = ''
+  reminderLoading.value = true
+  try {
+    await loadReminders(order.id, { force: true })
+  } finally {
+    reminderLoading.value = false
+  }
+}
+
+function closeReminders() {
+  reminderOrder.value = null
+}
+
+async function toggleReminderItem(item) {
+  const order = reminderOrder.value
+  if (!order || reminderBusyItem.value) return
+  reminderBusyItem.value = item.id
+  try {
+    const { reminder } = await api.updateReminderItem(order.id, item.id, !item.done)
+    remindersByOrder.value = { ...remindersByOrder.value, [order.id]: reminder }
+  } catch (e) {
+    showToast(e.message || '更新失败')
+  } finally {
+    reminderBusyItem.value = null
+  }
+}
+
+async function addReminderItem() {
+  const order = reminderOrder.value
+  const title = newReminderTitle.value.trim()
+  if (!order || !title || addingReminder.value) return
+  addingReminder.value = true
+  try {
+    const { reminder } = await api.addReminderItem(order.id, title)
+    remindersByOrder.value = { ...remindersByOrder.value, [order.id]: reminder }
+    newReminderTitle.value = ''
+  } catch (e) {
+    showToast(e.message || '添加失败')
+  } finally {
+    addingReminder.value = false
+  }
+}
+
+async function deleteReminderItem(item) {
+  const order = reminderOrder.value
+  if (!order || reminderBusyItem.value) return
+  reminderBusyItem.value = item.id
+  try {
+    const { reminder } = await api.deleteReminderItem(order.id, item.id)
+    remindersByOrder.value = { ...remindersByOrder.value, [order.id]: reminder }
+  } catch (e) {
+    showToast(e.message || '删除失败')
+  } finally {
+    reminderBusyItem.value = null
   }
 }
 
@@ -170,6 +312,8 @@ function receiptSummary(r) {
       return '确认超时，已自动释放继续蹲守'
     case 'execution_failed':
       return `下单没成功，已回蹲守：${d.reason || ''}`
+    case 'trip_reminder':
+      return d.title ? `出行提醒已推送：${d.title}` : '出行提醒已推送'
     default:
       return ''
   }
@@ -455,6 +599,13 @@ onMounted(async () => {
       showToast(`「${msg.target}」${msg.days_left}就出发了，还没蹲到，要不要放宽点条件？`)
       await refresh()
     }
+    if (msg.type === 'reminder') {
+      const r = msg.reminder || {}
+      notify(`替你等 · ${r.title || '出行提醒'}`, r.body || '')
+      showToast(r.body || r.title || '出行提醒')
+      if (r.order_id) await loadReminders(r.order_id, { force: true, silent: true })
+      await refresh()
+    }
     if (msg.type === 'event' || msg.type === 'card_update' || msg.type === 'order_update') {
       await refresh()
     }
@@ -500,6 +651,15 @@ onUnmounted(() => {
       <span v-else>当前访问方式不支持系统通知（HTTPS 下可用）：页面打开时仍会提醒</span>
       <button v-if="notifyPerm === 'default'" class="notify-btn" @click="enableNotify">开启通知</button>
     </div>
+
+    <button v-if="tripBanner" class="trip-banner" @click="openReminders(tripBanner.order)">
+      <span class="trip-icon">🧳</span>
+      <span class="trip-body">
+        <b>出行提醒助手 · {{ tripBanner.label ? tripBanner.label + ' ' : '' }}{{ formatDate(tripBanner.trip_date) }} {{ tripDaysText(tripBanner.days_left) }}</b>
+        <em>乘机必备已准备 {{ tripBanner.done }}/{{ tripBanner.total }}<template v-if="tripBanner.weather"> · 目的地 {{ tripBanner.weather }}</template></em>
+      </span>
+      <span class="trip-go">查看清单 ›</span>
+    </button>
 
     <section v-if="pendingCards.length" class="m-section">
       <DecisionCardItem
@@ -582,6 +742,9 @@ onUnmounted(() => {
         <div class="o-foot">
           <button class="link-btn" @click="toggleReceipts(o)">
             {{ expandedOrder === o.id ? '收起记录' : `看记录${receiptsByOrder[o.id] ? `（${receiptsByOrder[o.id].length}）` : ''}` }}
+          </button>
+          <button v-if="o.status === 'executed' && o.category === 'flight'" class="link-btn" @click="openReminders(o)">
+            提醒助手{{ remindersByOrder[o.id] ? ` ${remindersByOrder[o.id].done}/${remindersByOrder[o.id].total}` : '' }}
           </button>
           <button v-if="o.category === 'flight'" class="link-btn" @click="toggleTrend(o)">
             {{ expandedTrend === o.id ? '收起走势' : '看价格走势' }}
@@ -694,6 +857,79 @@ onUnmounted(() => {
       </div>
     </div>
 
+    <!-- 出行提醒助手弹层 -->
+    <div v-if="reminderOrder" class="sheet-mask" @click.self="closeReminders">
+      <div class="sheet reminder-sheet">
+        <div class="sheet-head">
+          <h2>🧳 出行提醒助手</h2>
+          <button class="x" @click="closeReminders">✕</button>
+        </div>
+        <p class="rm-sub">
+          {{ reminderOrder.target }}
+          <template v-if="activeReminder && activeReminder.trip_dates && activeReminder.trip_dates.length">
+            · {{ activeReminder.trip_dates.map((t) => (t.label ? t.label + ' ' : '') + formatDate(t.date)).join(' / ') }}
+          </template>
+        </p>
+        <p v-if="activeReminder && activeReminder.weather" class="rm-weather">
+          目的地天气：{{ activeReminder.weather }}
+        </p>
+
+        <div v-if="reminderLoading && !activeReminder" class="r-empty">正在准备出行清单…</div>
+        <template v-else-if="activeReminder">
+          <div class="rm-progress">
+            <div class="rm-progress-top">
+              <span>已准备 <b>{{ activeReminder.done }}</b> / {{ activeReminder.total }} 项</span>
+              <span>{{ reminderProgress }}%</span>
+            </div>
+            <div class="rm-bar"><i :style="{ width: reminderProgress + '%' }"></i></div>
+          </div>
+
+          <div v-if="activeReminder.schedule && activeReminder.schedule.length" class="rm-schedule">
+            <span
+              v-for="s in activeReminder.schedule"
+              :key="s.stage + s.trip_date"
+              class="rm-chip"
+              :class="{ sent: s.status === 'sent' }"
+            >
+              {{ s.status === 'sent' ? '✓ ' : '⏰ ' }}{{ s.label }}{{ s.status === 'sent' && s.sent_at_local ? ' · ' + s.sent_at_local : '' }}
+            </span>
+          </div>
+
+          <div v-for="g in reminderGroups" :key="g.category" class="rm-group">
+            <div class="rm-group-title">{{ g.label }}</div>
+            <div v-for="item in g.items" :key="item.id" class="rm-item" :class="{ done: item.done }">
+              <button
+                class="rm-check"
+                :class="{ on: item.done }"
+                :disabled="reminderBusyItem === item.id"
+                :aria-label="item.done ? '标记为还没准备' : '标记为已准备'"
+                @click="toggleReminderItem(item)"
+              >{{ item.done ? '✓' : '' }}</button>
+              <div class="rm-text" @click="toggleReminderItem(item)">
+                <div class="rm-title">{{ item.title }}</div>
+                <div v-if="item.note" class="rm-note">{{ item.note }}</div>
+              </div>
+              <button v-if="item.source === 'user'" class="rm-del" title="删除自定义项" @click="deleteReminderItem(item)">✕</button>
+            </div>
+          </div>
+
+          <div class="rm-add">
+            <input
+              v-model="newReminderTitle"
+              type="text"
+              maxlength="40"
+              placeholder="再加一项，比如：泳衣 / 转换插头"
+              @keyup.enter="addReminderItem"
+            />
+            <button class="btn primary small" :disabled="addingReminder || !newReminderTitle.trim()" @click="addReminderItem">
+              添加
+            </button>
+          </div>
+        </template>
+        <p v-else class="r-empty">暂时拿不到提醒清单，请稍后再试</p>
+      </div>
+    </div>
+
     <div v-if="toast" class="toast">{{ toast }}</div>
   </div>
 </template>
@@ -756,6 +992,83 @@ onUnmounted(() => {
   padding: 5px 10px;
   border-radius: 999px;
 }
+
+.trip-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  text-align: left;
+  background: linear-gradient(135deg, #eef4ff 0%, #ffffff 72%);
+  border: 1px solid #d6e4ff;
+  border-radius: 16px;
+  padding: 12px 14px;
+  margin-bottom: 14px;
+  box-shadow: var(--shadow);
+}
+.trip-icon { font-size: 22px; flex: none; }
+.trip-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.trip-body b { font-size: 13.5px; color: var(--text); font-weight: 700; }
+.trip-body em { font-style: normal; font-size: 12px; color: var(--text-3); }
+.trip-go { flex: none; font-size: 12.5px; font-weight: 600; color: var(--primary); }
+
+.rm-sub { font-size: 13px; color: var(--text-2); margin: -4px 0 6px; }
+.rm-weather {
+  font-size: 12.5px;
+  color: var(--primary-dark);
+  background: var(--primary-soft);
+  border-radius: 10px;
+  padding: 6px 10px;
+  margin-bottom: 10px;
+}
+.rm-progress { background: var(--bg); border-radius: 12px; padding: 10px 12px; margin-bottom: 10px; }
+.rm-progress-top { display: flex; justify-content: space-between; font-size: 12.5px; color: var(--text-2); margin-bottom: 6px; }
+.rm-progress-top b { color: var(--text); font-size: 14px; }
+.rm-bar { height: 6px; background: #e2e8f0; border-radius: 999px; overflow: hidden; }
+.rm-bar i { display: block; height: 100%; background: var(--green); border-radius: 999px; transition: width 0.2s; }
+.rm-schedule { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.rm-chip { font-size: 11.5px; color: var(--text-3); background: var(--bg); border-radius: 999px; padding: 3px 9px; line-height: 1.5; }
+.rm-chip.sent { color: var(--green); background: var(--green-soft); }
+.rm-group { margin-bottom: 4px; }
+.rm-group-title { font-size: 12px; font-weight: 700; color: var(--text-3); margin: 8px 2px 2px; }
+.rm-item { display: flex; align-items: flex-start; gap: 10px; padding: 9px 2px; border-bottom: 1px solid var(--line); }
+.rm-item:last-child { border-bottom: none; }
+.rm-check {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  margin-top: 1px;
+  border-radius: 7px;
+  border: 1.5px solid #cbd5e1;
+  background: #fff;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.rm-check.on { background: var(--green); border-color: var(--green); }
+.rm-text { flex: 1; min-width: 0; cursor: pointer; }
+.rm-title { font-size: 14px; font-weight: 600; color: var(--text); line-height: 1.45; }
+.rm-item.done .rm-title { color: var(--text-3); text-decoration: line-through; font-weight: 500; }
+.rm-note { font-size: 12px; color: var(--text-3); margin-top: 2px; line-height: 1.5; }
+.rm-item.done .rm-note { opacity: 0.65; }
+.rm-del { flex: none; color: var(--text-3); font-size: 12px; padding: 4px 2px; }
+.rm-del:hover { color: var(--red); }
+.rm-add { display: flex; gap: 8px; margin-top: 12px; }
+.rm-add input {
+  flex: 1;
+  min-width: 0;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 9px 11px;
+  font-size: 14px;
+  outline: none;
+}
+.rm-add input:focus { border-color: var(--primary); background: #fff; }
+.rm-add .btn { flex: none; }
 
 .m-section { margin-bottom: 18px; }
 .sec-head { display: flex; align-items: center; gap: 6px; margin: 0 2px 8px; }

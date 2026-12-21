@@ -152,6 +152,8 @@ def main() -> int:
         key = str(msg.get("type"))
         counts[key] = counts.get(key, 0) + 1
     print(f"[ws] WS 实时消息统计: {counts}")
+    if counts.get("reminder"):
+        print(f"[提醒助手] 订票成功出行提醒已推送 x{counts['reminder']}")
     if not counts.get("card"):
         print("!! 失败：WebSocket 未收到 card 推送")
         ok = False

@@ -153,6 +153,20 @@ class WSNotifier:
             user_id=order.user_id,
         )
 
+    def notify_reminder(self, order: DelegationOrder, reminder: dict) -> None:
+        """出行提醒助手推送（管理员 + 订单所属用户）：订票成功/出发前一天/出发当天。"""
+        self._push(
+            {
+                "type": "reminder",
+                "reminder": {
+                    "order_id": order.id,
+                    "order_target": order.target,
+                    **reminder,
+                },
+            },
+            user_id=order.user_id,
+        )
+
     # ---- 内部 ----
 
     @staticmethod

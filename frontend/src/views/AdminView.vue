@@ -168,6 +168,10 @@ function receiptSummary(r) {
     return `数量 ${d.quantity_before} → ${d.quantity_after}（${d.reason}）`
   }
   if (r.action === 'execution_failed') return d.reason
+  if (r.action === 'trip_reminder') {
+    const stageLabel = { booked: '订票成功', eve: '出发前一天', day: '出发当天' }[d.stage] || ''
+    return `${stageLabel ? stageLabel + ' · ' : ''}${d.title || '出行提醒已推送'}`
+  }
   if (r.action === 'matched') return (d.reasons || []).join('；')
   if (r.action === 'created') {
     const input = String(d.input || '')
@@ -217,6 +221,14 @@ function bindWS() {
         title: `快出发了：${msg.target}`,
         meta: `${msg.days_left}就出发，还没蹲到——要不要放宽预算或日期？`,
       })
+    }
+    if (msg.type === 'reminder') {
+      pushFeed({
+        kind: 'reminder',
+        title: `提醒助手：${msg.reminder.title}`,
+        meta: msg.reminder.body,
+      })
+      refreshReceipts()
     }
     if (msg.type === 'card_update' || msg.type === 'order_update') {
       refreshOrders()
@@ -577,6 +589,7 @@ onUnmounted(() => {
 .fdot.blocked,
 .fdot.error { background: var(--red); }
 .fdot.warn { background: var(--amber); }
+.fdot.reminder { background: #8b5cf6; }
 .feed-body { flex: 1; min-width: 0; }
 .feed-title { font-size: 13.5px; }
 .feed-meta { font-size: 12px; color: var(--text-3); margin-top: 1px; word-break: break-word; }

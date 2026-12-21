@@ -15,6 +15,8 @@ class Notifier(Protocol):
 
     def notify_blocked(self, order: DelegationOrder, event: dict, violations: list[str]) -> None: ...
 
+    def notify_reminder(self, order: DelegationOrder, reminder: dict) -> None: ...
+
 
 class LoggingNotifier:
     """占位实现：只写日志，先把链路打通（单测默认用它）。"""
@@ -24,6 +26,9 @@ class LoggingNotifier:
 
     def notify_blocked(self, order: DelegationOrder, event: dict, violations: list[str]) -> None:
         logger.info("事件被规则拦截: order=%s violations=%s", order.target, violations)
+
+    def notify_reminder(self, order: DelegationOrder, reminder: dict) -> None:
+        logger.info("出行提醒待推送: order=%s %s", order.target, reminder.get("title"))
 
 
 class MultiNotifier:
@@ -44,4 +49,14 @@ class MultiNotifier:
             try:
                 notifier.notify_blocked(order, event, violations)
             except Exception:  # noqa: BLE001
+                logger.exception("通知通道异常（忽略）: %r", notifier)
+
+    def notify_reminder(self, order: DelegationOrder, reminder: dict) -> None:
+        for notifier in self._notifiers:
+            fn = getattr(notifier, "notify_reminder", None)
+            if fn is None:
+                continue
+            try:
+                fn(order, reminder)
+            except Exception:  # noqa: BLE001  # 通知失败绝不打断业务
                 logger.exception("通知通道异常（忽略）: %r", notifier)

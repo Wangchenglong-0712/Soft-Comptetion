@@ -159,6 +159,14 @@ export const api = {
   abandonPayment: (id) => request(`/orders/${id}/payment/abandon`, userOpt({ method: 'POST' })),
   orderReceipts: (id) => request(`/orders/${id}/receipts`, userOpt()),
   priceTrend: (id) => request(`/orders/${id}/price-trend`, userOpt()),
+  // 出行提醒助手（已成交机票单：乘机必备清单 + 定时提醒）
+  getReminders: (id) => request(`/orders/${id}/reminders`, userOpt()),
+  addReminderItem: (id, title, note = '') =>
+    request(`/orders/${id}/reminders/items`, userOpt({ method: 'POST', body: { title, note } })),
+  updateReminderItem: (id, itemId, done) =>
+    request(`/orders/${id}/reminders/items/${itemId}`, userOpt({ method: 'PATCH', body: { done } })),
+  deleteReminderItem: (id, itemId) =>
+    request(`/orders/${id}/reminders/items/${itemId}`, userOpt({ method: 'DELETE' })),
   downloadCalendar,
   // 决策卡
   listCards: (userId) =>

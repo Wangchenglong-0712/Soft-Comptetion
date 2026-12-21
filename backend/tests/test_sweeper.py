@@ -233,5 +233,39 @@ def test_sweeper_hook_failure_does_not_break_sweep(session_factory, recorder):
     assert stats["cards_expired"] == 0
 
 
-def test_runtime_wires_flush_deferred_into_sweeper(runtime):
-    assert runtime.sweeper._after_sweep == runtime.monitor_engine.flush_deferred
+def test_after_sweep_runs_deferred_flush_and_reminder_tick(runtime):
+    """清扫后置钩子：先补发免打扰暂存事件，再跑一轮出行提醒（订票成功 + 出发前一天）。"""
+    from datetime import datetime
+
+    from app.enums import OrderCategory, OrderStatus, ReceiptAction
+    from app.models import Receipt, TripReminderDispatch
+
+    fixed_local = datetime(2026, 12, 20, 10, 0)
+    fixed_utc = fixed_local - timedelta(hours=8)
+    runtime.reminder_assistant._local_now_fn = lambda: fixed_local
+    runtime.reminder_assistant._now_fn = lambda: fixed_utc
+
+    with runtime.session_factory.begin() as session:
+        order = make_order(
+            category=OrderCategory.FLIGHT,
+            status=OrderStatus.EXECUTED,
+            target="MU5108 福州-成都",
+            user_id="u_demo",
+            conditions={"route": "福州-成都", "date": "2026-12-21"},
+            valid_until=fixed_utc + timedelta(days=30),
+        )
+        session.add(order)
+        session.flush()
+        order_id = order.id
+
+    runtime.sweeper._after_sweep()
+
+    with runtime.session_factory() as session:
+        stages = {
+            (d.stage, d.trip_date, d.order_id)
+            for d in session.scalars(select(TripReminderDispatch)).all()
+        }
+        actions = [r.action for r in session.scalars(select(Receipt)).all()]
+    assert ("booked", "", order_id) in stages
+    assert ("eve", "2026-12-21", order_id) in stages
+    assert actions.count(ReceiptAction.TRIP_REMINDER) == 2

@@ -31,6 +31,7 @@ from app.services.notifier import MultiNotifier
 from app.services.order_service import OrderService
 from app.services.rate_limit import RateLimiter
 from app.services.real_flight import FlyAISource, RealFlightPoller
+from app.services.reminder_assistant import ReminderAssistant
 from app.services.sweeper import Sweeper
 from app.services.user_service import UserService
 from app.services.weather import AmapWeatherClient
@@ -55,6 +56,7 @@ class Runtime:
     monitor_engine: MonitorEngine
     card_generator: Any  # CardGenerator（避免循环导入用 Any 注解）
     executor: Executor
+    reminder_assistant: ReminderAssistant
     sweeper: Sweeper
     real_flight_poller: "RealFlightPoller | None"
     mock_ticket: MockTicketService
@@ -121,10 +123,18 @@ def build_runtime(
         },
     )
 
-    # 清扫器：卡片超时释放 / 有效期自动放弃 / 临近截止提醒；每轮后补发免打扰暂存事件
-    sweeper = Sweeper(
-        session_factory, ws_notifier, after_sweep=monitor_engine.flush_deferred
+    # 出行提醒助手：为已成交机票单生成乘机必备清单，并在订票成功/出发前一天/当天推送提醒
+    reminder_assistant = ReminderAssistant(
+        session_factory, notifier, weather_client=weather_client, quiet_hours=quiet_hours
     )
+
+    # 清扫器：卡片超时释放 / 有效期自动放弃 / 临近截止提醒；
+    # 每轮后补发免打扰暂存事件 + 扫描并推送出行提醒
+    def _after_sweep() -> None:
+        monitor_engine.flush_deferred()
+        reminder_assistant.tick()
+
+    sweeper = Sweeper(session_factory, ws_notifier, after_sweep=_after_sweep)
 
     # 真实盯票（飞猪 FlyAI）：开关启用时装配，事件走同一条总线
     real_flight_poller = None
@@ -150,6 +160,7 @@ def build_runtime(
         monitor_engine=monitor_engine,
         card_generator=card_generator,
         executor=executor,
+        reminder_assistant=reminder_assistant,
         sweeper=sweeper,
         real_flight_poller=real_flight_poller,
         mock_ticket=mock_ticket,

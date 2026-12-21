@@ -14,10 +14,11 @@ from sqlalchemy import select
 from app.api.deps import (
     AuthContext,
     enforce_rate_limit,
-    ensure_owner_or_admin,
     get_auth,
     get_runtime,
+    load_owned_order,
     require_admin_or_scoped,
+    trigger_trip_reminder,
 )
 from app.api.serialize import order_out, receipt_out
 from app.engines.executor import ExecutionError
@@ -83,22 +84,6 @@ class CreateOrderRequest(ParsedOrderSpec):
         return value
 
 
-def _load_order(rt: Runtime, order_id: int) -> DelegationOrder:
-    with rt.session_factory() as session:
-        order = session.get(DelegationOrder, order_id)
-        if order is None:
-            raise HTTPException(status_code=404, detail=f"委托单不存在: #{order_id}")
-        session.expunge(order)
-        return order
-
-
-def _load_owned_order(rt: Runtime, order_id: int, auth: AuthContext) -> DelegationOrder:
-    """按 id 取委托单并校验归属：不存在 404，非本人（非管理员）也按 404 处理。"""
-    order = _load_order(rt, order_id)
-    ensure_owner_or_admin(auth, order.user_id)
-    return order
-
-
 @router.post("/parse")
 def parse_order(
     body: ParseRequest, request: Request, rt: Runtime = Depends(get_runtime)
@@ -151,7 +136,7 @@ def list_orders(
 def get_order(
     order_id: int, auth: AuthContext = Depends(get_auth), rt: Runtime = Depends(get_runtime)
 ) -> dict:
-    order = _load_owned_order(rt, order_id, auth)
+    order = load_owned_order(rt, order_id, auth)
     return {"order": order_out(order)}
 
 
@@ -159,7 +144,7 @@ def get_order(
 def activate_order(
     order_id: int, auth: AuthContext = Depends(get_auth), rt: Runtime = Depends(get_runtime)
 ) -> dict:
-    _load_owned_order(rt, order_id, auth)
+    load_owned_order(rt, order_id, auth)
     try:
         order = rt.order_service.activate(order_id)
     except LookupError as exc:
@@ -171,7 +156,7 @@ def activate_order(
 def cancel_order(
     order_id: int, auth: AuthContext = Depends(get_auth), rt: Runtime = Depends(get_runtime)
 ) -> dict:
-    _load_owned_order(rt, order_id, auth)
+    load_owned_order(rt, order_id, auth)
     try:
         order = rt.order_service.cancel(order_id)
     except LookupError as exc:
@@ -190,7 +175,7 @@ def update_order(
     rt: Runtime = Depends(get_runtime),
 ) -> dict:
     """一句话改委托：“预算改成 700 / 改到后天出发 / 只要直飞”（原地更新，不取消重建）。"""
-    order = _load_owned_order(rt, order_id, auth)
+    order = load_owned_order(rt, order_id, auth)
     enforce_rate_limit(request, rt, "llm", limit=rt.settings.llm_rate_limit_per_minute)
     ctx = {
         "target": order.target,
@@ -219,7 +204,7 @@ def payment_confirm(
     order_id: int, auth: AuthContext = Depends(get_auth), rt: Runtime = Depends(get_runtime)
 ) -> dict:
     """用户点「我已付款」：待付款 → 已订好（部分锁价则继续蹲剩余）。"""
-    _load_owned_order(rt, order_id, auth)
+    load_owned_order(rt, order_id, auth)
     try:
         order, done = rt.executor.confirm_payment(order_id)
     except LookupError as exc:
@@ -227,6 +212,7 @@ def payment_confirm(
     except ExecutionError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     rt.ws_notifier.push_order_update(order)
+    trigger_trip_reminder(rt, order)
     return {"order": order_out(order), "done": done}
 
 
@@ -235,7 +221,7 @@ def payment_abandon(
     order_id: int, auth: AuthContext = Depends(get_auth), rt: Runtime = Depends(get_runtime)
 ) -> dict:
     """用户点「没付，继续盯」：待付款 → 回蹲守继续盯。"""
-    _load_owned_order(rt, order_id, auth)
+    load_owned_order(rt, order_id, auth)
     try:
         order = rt.executor.abandon_payment(order_id)
     except LookupError as exc:
@@ -250,7 +236,7 @@ def payment_abandon(
 def order_receipts(
     order_id: int, auth: AuthContext = Depends(get_auth), rt: Runtime = Depends(get_runtime)
 ) -> dict:
-    _load_owned_order(rt, order_id, auth)
+    load_owned_order(rt, order_id, auth)
     with rt.session_factory() as session:
         if session.get(DelegationOrder, order_id) is None:
             raise HTTPException(status_code=404, detail=f"委托单不存在: #{order_id}")
@@ -270,7 +256,7 @@ def order_price_trend(
     rt: Runtime = Depends(get_runtime),
 ) -> dict:
     """机票委托单近 N 天巡检价格走势（同航线、同日期集合；无记录返回空序列）。"""
-    order = _load_owned_order(rt, order_id, auth)
+    order = load_owned_order(rt, order_id, auth)
     days = max(1, min(days, 30))
     with rt.session_factory() as session:
         trend = build_price_trend(session, order, days=days)
@@ -282,7 +268,7 @@ def order_calendar(
     order_id: int, auth: AuthContext = Depends(get_auth), rt: Runtime = Depends(get_runtime)
 ) -> Response:
     """已成交委托单一键导出日历（.ics）。"""
-    _load_owned_order(rt, order_id, auth)
+    load_owned_order(rt, order_id, auth)
     with rt.session_factory() as session:
         order = session.get(DelegationOrder, order_id)
         if order is None:

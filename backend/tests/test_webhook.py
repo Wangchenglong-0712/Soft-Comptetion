@@ -82,6 +82,85 @@ def test_webhook_failure_is_swallowed():
     assert notifier2.notify(order, card) is False
 
 
+def test_webhook_posts_trip_reminder_text():
+    captured: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(request)
+        return httpx.Response(200, json={"errcode": 0})
+
+    notifier = WebhookNotifier(
+        "https://hook.example/send?key=abc",
+        http=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    order, _ = _sample()
+
+    ok = notifier.notify_reminder(
+        order,
+        {
+            "stage": "eve",
+            "trip_date": "2027-02-14",
+            "title": "明天出发 · 2月14日",
+            "body": "明天 2月14日 出发，出发前检查：身份证、充电宝。记得带伞。",
+            "total": 12,
+            "done": 3,
+        },
+    )
+    assert ok is True
+    body = json.loads(captured[0].content.decode("utf-8"))
+    assert body["msgtype"] == "text"
+    content = body["text"]["content"]
+    assert content.startswith("【替你等 · 提醒助手】明天出发 · 2月14日")
+    assert "记得带伞" in content
+    assert body["wait4you"] == {
+        "event": "trip_reminder",
+        "order_id": 3,
+        "user_id": "u_demo",
+        "stage": "eve",
+        "trip_date": "2027-02-14",
+        "title": "明天出发 · 2月14日",
+        "total": 12,
+        "done": 3,
+    }
+
+
+def test_multi_notifier_fans_out_reminders_with_isolation():
+    class SimpleRecorder:
+        def __init__(self, fail: bool = False) -> None:
+            self.fail = fail
+            self.got: list[dict] = []
+
+        def notify(self, order, card) -> None:
+            pass
+
+        def notify_blocked(self, order, event, violations) -> None:
+            pass
+
+        def notify_reminder(self, order, reminder) -> None:
+            if self.fail:
+                raise RuntimeError("channel down")
+            self.got.append(reminder)
+
+    class NoReminderChannel:
+        def notify(self, order, card) -> None:
+            pass
+
+        def notify_blocked(self, order, event, violations) -> None:
+            pass
+
+    order, _ = _sample()
+    ok_before, bad, no_method, ok_after = (
+        SimpleRecorder(),
+        SimpleRecorder(fail=True),
+        NoReminderChannel(),
+        SimpleRecorder(),
+    )
+    multi = MultiNotifier([ok_before, bad, no_method, ok_after])
+    reminder = {"stage": "day", "title": "今天出发", "body": "带好身份证"}
+    multi.notify_reminder(order, reminder)
+    assert ok_before.got == [reminder] and ok_after.got == [reminder]
+
+
 def test_webhook_does_not_emit_blocked_audit():
     called: list[httpx.Request] = []
 

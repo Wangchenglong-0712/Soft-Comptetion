@@ -9,11 +9,16 @@
 from __future__ import annotations
 
 import hmac
+import logging
 from dataclasses import dataclass
 
 from fastapi import Depends, Header, HTTPException, Request
 
+from app.enums import OrderCategory, OrderStatus
+from app.models import DelegationOrder
 from app.runtime import Runtime
+
+logger = logging.getLogger(__name__)
 
 
 def get_runtime(request: Request) -> Runtime:
@@ -103,3 +108,24 @@ def ensure_owner_or_admin(auth: AuthContext, owner_user_id: str | None) -> None:
         )
     if not owner_user_id or auth.user_id != owner_user_id:
         raise HTTPException(status_code=404, detail="资源不存在")
+
+
+def load_owned_order(rt: Runtime, order_id: int, auth: AuthContext) -> DelegationOrder:
+    """按 id 取委托单并校验归属：不存在 404，非本人（非管理员）也按 404 处理。"""
+    with rt.session_factory() as session:
+        order = session.get(DelegationOrder, order_id)
+        if order is None:
+            raise HTTPException(status_code=404, detail=f"委托单不存在: #{order_id}")
+        ensure_owner_or_admin(auth, order.user_id)
+        session.expunge(order)
+        return order
+
+
+def trigger_trip_reminder(rt: Runtime, order: DelegationOrder) -> None:
+    """成交后立即触发提醒助手（仅已成交机票单；失败只记日志，不影响确认/付款主链路）。"""
+    if order.category is not OrderCategory.FLIGHT or order.status is not OrderStatus.EXECUTED:
+        return
+    try:
+        rt.reminder_assistant.on_trip_booked(order.id)
+    except Exception:  # noqa: BLE001  # 提醒失败绝不影响成交结果
+        logger.exception("触发出行提醒失败（忽略）: order=%s", order.id)

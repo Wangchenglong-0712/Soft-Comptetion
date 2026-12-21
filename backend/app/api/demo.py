@@ -17,8 +17,10 @@ from app.models import (
     DelegationOrder,
     FlightPollLog,
     FlightPriceSnapshot,
+    FlightReminder,
     MonitorEvent,
     Receipt,
+    TripReminderDispatch,
 )
 from app.runtime import Runtime
 from app.services.clock import now_utc, shanghai_now
@@ -101,6 +103,8 @@ def _reset_demo_locked(rt: Runtime) -> None:
             DecisionCard,
             Receipt,
             MonitorEvent,
+            FlightReminder,
+            TripReminderDispatch,
             DelegationOrder,
             FlightPriceSnapshot,
             FlightPollLog,

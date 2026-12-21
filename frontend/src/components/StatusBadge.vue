@@ -26,6 +26,7 @@ const LABELS = {
   blocked: ['已拦下', 'red'],
   execution_failed: ['下单没成', 'red'],
   card_expired: ['超时放下', 'amber'],
+  trip_reminder: ['出行提醒', 'blue'],
 }
 
 const pair = computed(() => LABELS[props.status] || [props.status, ''])

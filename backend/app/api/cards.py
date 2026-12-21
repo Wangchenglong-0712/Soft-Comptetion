@@ -15,6 +15,7 @@ from app.api.deps import (
     get_auth,
     get_runtime,
     require_admin_or_scoped,
+    trigger_trip_reminder,
 )
 from app.api.serialize import card_out, order_out
 from app.engines.executor import ExecutionError
@@ -66,6 +67,7 @@ def confirm_card(
     except ExecutionError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     rt.ws_notifier.push_card_update(card, order)
+    trigger_trip_reminder(rt, order)
     return {"card": card_out(card), "order": order_out(order), "booking": booking}
 
 
