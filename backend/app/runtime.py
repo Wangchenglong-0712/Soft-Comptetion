@@ -27,6 +27,7 @@ from app.mock import (
 )
 from app.services.audit_chain import AuditChainService
 from app.services.event_bus import EventBus
+from app.services.flight_fees import PRICE_BASIS_FINAL, PRICE_BASIS_TICKET, FlightFeeRule
 from app.services.llm_client import DeepSeekClient
 from app.services.notifier import MultiNotifier
 from app.services.order_service import OrderService
@@ -159,6 +160,16 @@ def build_runtime(
         session_factory, notifier, weather_client=weather_client, quiet_hours=quiet_hours
     )
 
+    # 真实机票含税估算（票面价 + 机场建设费 + 燃油附加费）：快照/洞察与巡检共用同一口径
+    fee_rule = FlightFeeRule(
+        include_fees=settings.flight_fare_include_fees,
+        airport_fee=settings.flight_airport_fee,
+        fuel_short=settings.flight_fuel_surcharge_short,
+        fuel_long=settings.flight_fuel_surcharge_long,
+        distance_threshold_km=settings.flight_fuel_distance_threshold_km,
+    )
+    price_basis = PRICE_BASIS_FINAL if settings.flight_fare_include_fees else PRICE_BASIS_TICKET
+
     # 等待洞察 / What-if：24h 无命中或起飞前仍未蹲到时主动推体检卡（只读估算，不自动改单）
     wait_insight = WaitInsightService(
         session_factory,
@@ -167,6 +178,7 @@ def build_runtime(
         history_days=settings.wait_insight_history_days,
         no_hit_hours=settings.wait_insight_no_hit_hours,
         pre_departure_days=settings.wait_insight_pre_departure_days,
+        price_basis=price_basis,
     )
 
     # 清扫器：卡片超时释放 / 有效期自动放弃 / 临近截止提醒；
@@ -187,9 +199,10 @@ def build_runtime(
         real_flight_poller = RealFlightPoller(
             session_factory,
             bus,
-            FlyAISource(settings.flyai_cli_path),
+            FlyAISource(settings.flyai_cli_path, fee_rule=fee_rule),
             health_tracker=source_health,
             health_enabled=settings.source_health_enabled,
+            price_basis=price_basis,
         )
 
     # 看板时间线：所有原始事件（含黄牛）都广播给前端

@@ -20,7 +20,7 @@ Python   : 3.12.16
   - sqlalchemy 2.1.10        ORM (SQLite 存储)
   - httpx 0.29.0             异步/同步 HTTP 客户端 (DeepSeek / 高德 / Webhook)
   - requests 2.34.2          同步 HTTP 客户端
-  - pytest 9.2.0             单元测试 (当前 341 项，零网络)
+  - pytest 9.2.0             单元测试 (当前 353 项，零网络)
   - python-dotenv 1.2.4       .env 密钥管理 (API Key 不入库)
   - beautifulsoup4 4.15.0    页面监控 (二期预留)
   - nodejs 22.24.0 (conda-forge)  前端构建工具链
@@ -65,6 +65,10 @@ Python   : 3.12.16
 ----------------------------------------------------
 - DEEPSEEK_API_KEY / GAODE_API_KEY : 可选，缺失时自动降级（规则解析 / 无天气）
 - REAL_FLIGHT_ENABLED / REAL_FLIGHT_INTERVAL_SECONDS / FLYAI_CLI_PATH : 真实盯票
+- FLIGHT_FARE_INCLUDE_FEES / FLIGHT_AIRPORT_FEE / FLIGHT_FUEL_SURCHARGE_SHORT /
+  FLIGHT_FUEL_SURCHARGE_LONG / FLIGHT_FUEL_DISTANCE_THRESHOLD_KM : 真实机票含税估算
+  （默认 = 票面价 + 机场建设费 50 元/人/航段 + 燃油附加费 800 公里及以下 80 元、以上 150 元/航段，
+  2026-12-05 起标准；燃油附加费按月调整，标准变化时改 .env；估算值最终以飞猪官方页面为准）
 - ADMIN_TOKEN : 管理员端口令（默认 wingwatch-admin，部署/公网演示前请修改）
 - NOTIFY_WEBHOOK_URL : 可选真实推送通道（页面关闭也能收到决策卡与出行提醒）；
   填飞书/Lark 群机器人地址会自动识别并转换为 msg_type/content.text 格式，

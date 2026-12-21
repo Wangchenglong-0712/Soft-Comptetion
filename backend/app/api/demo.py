@@ -202,6 +202,8 @@ def _seed_insight_history(rt: Runtime, specs: list[tuple[str, dict]]) -> int:
     now = now_utc()
     route = "福州-成都"
     rows: list[FlightOfferSnapshot] = []
+    # 与当前配置的价格口径保持一致，避免关闭含税开关时演示历史被口径过滤掉
+    price_basis = "final" if rt.settings.flight_fare_include_fees else "ticket"
 
     def add(
         date_str: str,
@@ -226,6 +228,7 @@ def _seed_insight_history(rt: Runtime, specs: list[tuple[str, dict]]) -> int:
                 cabin_class=cabin,
                 seats=seats,
                 price=price,
+                price_basis=price_basis,
                 source="seed",
                 observed_at=now - timedelta(days=days_ago, hours=1),
             )

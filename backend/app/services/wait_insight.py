@@ -34,6 +34,7 @@ from app.models import (
     Receipt,
 )
 from app.services.clock import now_utc, utc_to_local
+from app.services.flight_fees import PRICE_BASIS_FINAL
 
 logger = logging.getLogger(__name__)
 
@@ -283,9 +284,19 @@ def _latest(candidates: list[HistoryCandidate]) -> HistoryCandidate | None:
 
 
 def collect_history(
-    session: Session, routes: list[str], since: datetime
+    session: Session,
+    routes: list[str],
+    since: datetime,
+    *,
+    price_basis: str = PRICE_BASIS_FINAL,
 ) -> list[HistoryCandidate]:
-    """从航班报价快照 + 价格快照 + 历史事件构造去重后的历史候选集。"""
+    """从航班报价快照 + 价格快照 + 历史事件构造去重后的历史候选集。
+
+    只纳入与当前价格口径一致的数据（默认 final=含税估算价）：
+    - 快照按 price_basis 过滤（旧库里按票面价记录的 ticket 行不混入）；
+    - 航班事件中，真实来源但缺少含税明细（ticket_price）的旧事件在 final 口径下跳过；
+      Mock/演示事件无税费概念，视为可比口径保留。
+    """
     if not routes:
         return []
     candidates: list[HistoryCandidate] = []
@@ -313,6 +324,7 @@ def collect_history(
         .where(
             FlightOfferSnapshot.route.in_(routes),
             FlightOfferSnapshot.observed_at >= since,
+            FlightOfferSnapshot.price_basis == price_basis,
         )
         .order_by(FlightOfferSnapshot.observed_at.desc(), FlightOfferSnapshot.id.desc())
     ).all()
@@ -352,6 +364,7 @@ def collect_history(
         .where(
             FlightPriceSnapshot.route.in_(routes),
             FlightPriceSnapshot.checked_at >= since,
+            FlightPriceSnapshot.price_basis == price_basis,
         )
         .order_by(FlightPriceSnapshot.checked_at.desc(), FlightPriceSnapshot.id.desc())
     ).all()
@@ -384,6 +397,12 @@ def collect_history(
     route_set = set(routes)
     for event in events:
         payload = event.payload or {}
+        if (
+            price_basis == PRICE_BASIS_FINAL
+            and str(payload.get("source_type") or "") == "real"
+            and payload.get("ticket_price") is None
+        ):
+            continue  # 旧版真实事件只含票面价：与含税口径不可比，跳过
         route = str(payload.get("route") or "").strip()
         if not route or route not in route_set:
             continue
@@ -443,6 +462,7 @@ class WaitInsightService:
         history_days: int = 14,
         no_hit_hours: float = 24.0,
         pre_departure_days: int = 2,
+        price_basis: str = PRICE_BASIS_FINAL,
         now_fn: Callable[[], datetime] | None = None,
     ) -> None:
         self._session_factory = session_factory
@@ -451,6 +471,8 @@ class WaitInsightService:
         self._history_days = max(1, int(history_days))
         self._no_hit_hours = max(1.0, float(no_hit_hours))
         self._pre_departure_days = max(0, int(pre_departure_days))
+        # 历史报价口径：final=含税估算价（默认）；ticket=仅票面价（关闭含税开关时）
+        self._price_basis = price_basis
         self._now_fn = now_fn or now_utc
 
     @property
@@ -484,7 +506,9 @@ class WaitInsightService:
             )
             routes = _routes(base)
             since = now - timedelta(days=window_days)
-            candidates = collect_history(session, routes, since)
+            candidates = collect_history(
+                session, routes, since, price_basis=self._price_basis
+            )
 
             report = self._compose_report(
                 order, base, candidates, now=now, trigger=trigger, days=window_days

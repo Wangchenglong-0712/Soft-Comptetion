@@ -3,7 +3,9 @@
 能力：
 - 按委托单的航线/日期（单日或日期窗口）/往返两程 查询实时票价；
 - 按委托单偏好过滤：只直飞、舱等、航司、起飞时段、指定航班号；
-- 价格记忆：每次巡检存快照（同航线同日最低直飞价），决策卡可写“比上次通知便宜/近 7 天最低”；
+- 含税价格：FlyAI 只返回票面价，解析时按国内航线标准累加机场建设费与燃油附加费（flight_fees.py），
+  ``price`` 统一为含税估算价（预算比较/防重/落库/决策卡同口径），另附票面价与税费明细；
+- 价格记忆：每次巡检存快照（同航线同日最低有座价，含税口径），决策卡可写“比上次通知便宜/近 7 天最低”；
 - 巡检日志：每查一条航线留痕（几班直达、最低价、命中几单）；
 - 防重持久化在委托单上（last_notified_price/leg），重启后同价不再重复推。
 
@@ -38,6 +40,12 @@ from app.models import (
 )
 from app.services.city_adcode import route_destination_adcode
 from app.services.clock import now_utc, shanghai_now, utc_to_local
+from app.services.flight_fees import (
+    PRICE_BASIS_FINAL,
+    PRICE_BASIS_TICKET,
+    FlightFeeRule,
+    compute_flight_fees,
+)
 from app.services.source_health import CircuitDecision, SourceHealthTracker
 
 logger = logging.getLogger(__name__)
@@ -55,12 +63,20 @@ def _to_int(value) -> int | None:
 
 
 class FlyAISource:
-    """飞猪 FlyAI CLI 封装：search-flight → 结构化航班列表。"""
+    """飞猪 FlyAI CLI 封装：search-flight → 结构化航班列表（price = 含税估算价，另附票面价与税费明细）。"""
 
-    def __init__(self, cli_path: str, *, timeout_seconds: float = 45.0, retries: int = 1) -> None:
+    def __init__(
+        self,
+        cli_path: str,
+        *,
+        timeout_seconds: float = 45.0,
+        retries: int = 1,
+        fee_rule: FlightFeeRule | None = None,
+    ) -> None:
         self._cli = cli_path
         self._timeout = timeout_seconds
         self._retries = max(0, retries)
+        self._fee_rule = fee_rule or FlightFeeRule()
 
     def search_flights(self, origin: str, dest: str, date: str) -> list[dict] | None:
         """返回航班列表；失败重试一次，仍失败返回 None（调用方跳过本轮）。"""
@@ -81,7 +97,7 @@ class FlyAISource:
         items = ((data.get("data") or {}).get("itemList")) or []
         flights: list[dict] = []
         for item in items:
-            parsed = self._parse_item(item, date)
+            parsed = self._parse_item(item, date, self._fee_rule)
             if parsed:
                 flights.append(parsed)
         return flights
@@ -111,23 +127,40 @@ class FlyAISource:
         return proc
 
     @staticmethod
-    def _parse_item(item: dict, fallback_date: str) -> dict | None:
+    def _parse_item(
+        item: dict, fallback_date: str, fee_rule: FlightFeeRule | None = None
+    ) -> dict | None:
         journeys = item.get("journeys") or []
         segments = (journeys[0].get("segments") or []) if journeys else []
         if not segments:
             return None
         seg = segments[0]
-        price = _to_int(item.get("ticketPrice"))
-        if price is None or price <= 0:
+        ticket_price = _to_int(item.get("ticketPrice"))
+        if ticket_price is None or ticket_price <= 0:
             return None
+        # 含税估算：FlyAI 只返回票面价；按航段累加机场建设费与燃油附加费（中转每段各计一次）
+        fee_segments = [
+            (
+                s.get("depCityName") or s.get("depStationName"),
+                s.get("arrCityName") or s.get("arrStationName"),
+            )
+            for s in segments
+        ]
+        rule = fee_rule or FlightFeeRule()
+        fees = compute_flight_fees(ticket_price, fee_segments, rule)
         dep_dt = str(seg.get("depDateTime") or "")
+        breakdown = rule.include_fees
         return {
             "flight_no": str(seg.get("marketingTransportNo") or ""),
             "airline": str(seg.get("marketingTransportName") or "").replace("|", "/"),
             "journey_type": str(journeys[0].get("journeyType") or ""),
             "depart_time": dep_dt[11:16] if len(dep_dt) >= 16 else "",
             "date": dep_dt[:10] or fallback_date,
-            "price": price,
+            # price = 用于预算比较/提醒/落库的最终口径：默认含税估算价（ticket_price + 两项费用）
+            "price": fees.final_price,
+            "ticket_price": fees.ticket_price if breakdown else None,
+            "airport_fee": fees.airport_fee if breakdown else None,
+            "fuel_surcharge": fees.fuel_surcharge if breakdown else None,
             "seats": _to_int(seg.get("quantity")) or 0,
             "cabin_class": str(seg.get("seatClassName") or ""),
             "duration_min": _to_int(journeys[0].get("totalDuration")) or 0,
@@ -149,11 +182,16 @@ class RealFlightPoller:
         health_tracker: SourceHealthTracker | None = None,
         source_name: str = "flyai",
         health_enabled: bool = True,
+        price_basis: str = PRICE_BASIS_FINAL,
     ) -> None:
         self._session_factory = session_factory
         self._bus = bus
         self._source = source
         self._source_name = source_name
+        # 快照价格口径：final=含税估算价（默认）；ticket=仅票面价（关闭含税开关时与旧数据一致）
+        self._price_basis = (
+            price_basis if price_basis in (PRICE_BASIS_FINAL, PRICE_BASIS_TICKET) else PRICE_BASIS_FINAL
+        )
         # 数据源健康度与熔断：运行时注入共享 tracker；单测未注入时默认装配（同库/内存库）
         if not health_enabled:
             self._health = None
@@ -500,6 +538,8 @@ class RealFlightPoller:
                 ).where(
                     FlightPriceSnapshot.checked_at >= cutoff,
                     FlightPriceSnapshot.route.in_(routes),
+                    # 只与同一价格口径（含税估算价/票面价）比较，避免新旧口径混算近 7 天最低
+                    FlightPriceSnapshot.price_basis == self._price_basis,
                 )
             ).all()
         for route, d, price in rows:
@@ -545,6 +585,7 @@ class RealFlightPoller:
                             cabin_class=str(flight.get("cabin_class") or ""),
                             seats=_to_int(flight.get("seats")),
                             price=offer_price,
+                            price_basis=self._price_basis,
                             source="real",
                             observed_at=now,
                         )
@@ -564,6 +605,7 @@ class RealFlightPoller:
                             date=d,
                             min_price=min_price,
                             flight_no=lowest["flight_no"],
+                            price_basis=self._price_basis,
                             checked_at=now,
                         )
                     )
@@ -633,10 +675,19 @@ class RealFlightPoller:
                     "seats": c["seats"],
                     "airline": c.get("airline") or "",
                     "journey_type": c.get("journey_type") or "",
+                    **{
+                        key: c[key]
+                        for key in ("ticket_price", "airport_fee", "fuel_surcharge")
+                        if c.get(key) is not None
+                    },
                 }
                 for c in competitors
             ],
         }
+        # 含税明细（票面价 + 机场建设费 + 燃油附加费）：FlyAI 只给票面价，其余为本地估算
+        for key in ("ticket_price", "airport_fee", "fuel_surcharge"):
+            if flight.get(key) is not None:
+                payload[key] = flight[key]
         # 目的地城市 adcode：决策卡据此调用高德天气，让真实票价卡也带天气预报
         adcode = route_destination_adcode(route)
         if adcode:

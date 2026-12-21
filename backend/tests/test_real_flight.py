@@ -36,6 +36,8 @@ FLYAI_SAMPLE = {
                         "totalDuration": "185",
                         "segments": [
                             {
+                                "depCityName": "泉州",
+                                "arrCityName": "成都",
                                 "depDateTime": "2027-02-14 18:50:00",
                                 "arrStationName": "天府机场",
                                 "depStationName": "泉州晋江国际机场",
@@ -58,6 +60,8 @@ FLYAI_SAMPLE = {
                         "totalDuration": "645",
                         "segments": [
                             {
+                                "depCityName": "福州",
+                                "arrCityName": "广州",
                                 "depDateTime": "2027-02-14 23:15:00",
                                 "marketingTransportName": "奥凯",
                                 "marketingTransportNo": "BK3014",
@@ -65,6 +69,8 @@ FLYAI_SAMPLE = {
                                 "transportType": "飞机",
                             },
                             {
+                                "depCityName": "广州",
+                                "arrCityName": "成都",
                                 "arrDateTime": "2027-02-15 10:00:00",
                                 "marketingTransportNo": "CA2654",
                                 "quantity": "8",
@@ -154,16 +160,24 @@ def test_flyai_parse_extracts_structured_flights():
 
     direct = flights[0]
     assert direct["flight_no"] == "ZH9494"
-    assert direct["price"] == 960
+    # 含税估算价 = 票面价 + 机场建设费(50) + 燃油附加费(泉州→成都 >800km：150)
+    assert direct["ticket_price"] == 960
+    assert direct["airport_fee"] == 50
+    assert direct["fuel_surcharge"] == 150
+    assert direct["price"] == 1160
     assert direct["seats"] == 9
     assert direct["depart_time"] == "18:50"
     assert direct["journey_type"] == "直达"
     assert direct["cabin_class"] == "经济舱"
     assert direct["booking_url"].startswith("https://router.feizhu.com")
 
+    # 中转按航段逐段累加：福州→广州(≤800km: 50+80) + 广州→成都(>800km: 50+150)
     transfer = flights[1]
     assert transfer["journey_type"] == "中转"
-    assert transfer["price"] == 576
+    assert transfer["ticket_price"] == 576
+    assert transfer["airport_fee"] == 100
+    assert transfer["fuel_surcharge"] == 230
+    assert transfer["price"] == 906
 
 
 def test_flyai_search_retries_once_on_failure(monkeypatch):

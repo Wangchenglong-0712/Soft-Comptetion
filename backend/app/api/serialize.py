@@ -44,6 +44,10 @@ def card_out(card: DecisionCard, order_target: str | None = None) -> dict:
         "order_target": order_target,
         "title": card.title,
         "price": card.price,
+        # 真实航班含税明细（可空：Mock/演示卡与旧数据为 None）；price = ticket_price + airport_fee + fuel_surcharge
+        "ticket_price": card.ticket_price,
+        "airport_fee": card.airport_fee,
+        "fuel_surcharge": card.fuel_surcharge,
         "quantity": card.quantity,
         "alternatives": card.alternatives or [],
         "comparisons": card.comparisons or [],

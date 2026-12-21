@@ -1,6 +1,6 @@
 """航班报价历史快照（等待洞察 / What-if 的本地历史候选集来源）。
 
-区别于 flight_price_snapshots（仅“同航线同日最低直飞价”，供走势/近 7 天最低用）：
+区别于 flight_price_snapshots（仅“同航线同日最低有座价”，供走势/近 7 天最低用）：
 本表保留每次真实巡检返回的全部航班（含中转/超预算/非直飞等），用于未命中归因与
 条件松弛模拟；不改变旧表结构，旧库可平滑新增。
 """
@@ -30,7 +30,10 @@ class FlightOfferSnapshot(Base):
     depart_time: Mapped[str] = mapped_column(String(8), default="")
     cabin_class: Mapped[str] = mapped_column(String(32), default="")
     seats: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    price: Mapped[int] = mapped_column(Integer)
+    price: Mapped[int] = mapped_column(Integer, comment="报价（元；口径见 price_basis）")
+    price_basis: Mapped[str] = mapped_column(
+        String(16), default="final", comment="价格口径：final=含税估算价 / ticket=仅票面价（旧数据）"
+    )
     source: Mapped[str] = mapped_column(String(16), default="real")
     observed_at: Mapped[datetime] = mapped_column(DateTime, default=now_utc, index=True)
 

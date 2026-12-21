@@ -33,6 +33,13 @@ const actionable = computed(
 
 const total = computed(() => props.card.price * props.card.quantity)
 
+// 真实航班：price 为含税估算价（票面价 + 机场建设费 + 燃油附加费），明细字段可空
+const hasFeeBreakdown = computed(() => props.card.ticket_price != null)
+const feeText = computed(() => {
+  const c = props.card
+  return `票面价 ¥${c.ticket_price} + 机场建设费 ¥${c.airport_fee ?? 0} + 燃油附加费 ¥${c.fuel_surcharge ?? 0}/人`
+})
+
 function diffText(c) {
   if (c.diff > 0) return `贵 ¥${c.diff}`
   if (c.diff < 0) return `便宜 ¥${-c.diff}`
@@ -56,6 +63,11 @@ function diffText(c) {
       <span class="badge blue">官方渠道</span>
     </div>
 
+    <div v-if="hasFeeBreakdown" class="d-fee">
+      <span class="d-fee-tag">含税估算价</span>
+      {{ feeText }}（最终以飞猪官方页面为准）
+    </div>
+
     <div v-if="card.source_note" class="d-src">{{ card.source_note }} · {{ card.order_target }}</div>
 
     <div v-if="card.weather" class="d-line">
@@ -63,7 +75,7 @@ function diffText(c) {
     </div>
 
     <div v-if="card.comparisons && card.comparisons.length" class="d-block">
-      <div class="k">同航线比价</div>
+      <div class="k">同航线比价{{ hasFeeBreakdown ? '（含税估算）' : '' }}</div>
       <ul>
         <li v-for="c in card.comparisons" :key="c.flight_no + c.depart_time" class="cmp-row">
           <span class="cmp-flight">{{ c.flight_no }}<em v-if="c.airline"> {{ c.airline }}</em></span>
@@ -160,6 +172,22 @@ function diffText(c) {
 .d-line .k {
   color: var(--text-3);
   margin-right: 8px;
+}
+.d-fee {
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-2);
+  margin: 2px 0 4px;
+}
+.d-fee-tag {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--green);
+  background: var(--green-soft);
+  border-radius: 6px;
+  padding: 1px 6px;
+  margin-right: 6px;
 }
 .d-src {
   font-size: 12px;

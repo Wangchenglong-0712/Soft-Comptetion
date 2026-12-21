@@ -26,8 +26,49 @@ class Migration:
     apply: Callable[[Connection], None] | None = None
 
 
+def _table_columns(conn: Connection, table: str) -> set[str]:
+    return {str(row[1]) for row in conn.execute(text(f"PRAGMA table_info({table})")).fetchall()}
+
+
+def _add_column_if_missing(conn: Connection, table: str, column: str, ddl: str) -> bool:
+    """幂等加列：新库由模型 create_all 已建出该列时跳过；旧库补列。"""
+    if column in _table_columns(conn, table):
+        return False
+    conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {ddl}"))
+    return True
+
+
+def _migrate_fare_breakdown_and_price_basis(conn: Connection) -> None:
+    """0002：真实航班含税明细 + 快照价格口径。
+
+    - decision_cards 增加 ticket_price / airport_fee / fuel_surcharge（可空）；
+    - flight_price_snapshots / flight_offer_snapshots 增加 price_basis：
+      历史行是票面价口径 → 默认值 'ticket' 标记；新写入由 ORM 显式给 'final'（含税估算）或 'ticket'。
+    """
+    _add_column_if_missing(conn, "decision_cards", "ticket_price", "ticket_price INTEGER")
+    _add_column_if_missing(conn, "decision_cards", "airport_fee", "airport_fee INTEGER")
+    _add_column_if_missing(conn, "decision_cards", "fuel_surcharge", "fuel_surcharge INTEGER")
+    _add_column_if_missing(
+        conn,
+        "flight_price_snapshots",
+        "price_basis",
+        "price_basis VARCHAR(16) NOT NULL DEFAULT 'ticket'",
+    )
+    _add_column_if_missing(
+        conn,
+        "flight_offer_snapshots",
+        "price_basis",
+        "price_basis VARCHAR(16) NOT NULL DEFAULT 'ticket'",
+    )
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(version=BASELINE_VERSION, name="baseline schema managed by SQLAlchemy models"),
+    Migration(
+        version="0002_fare_breakdown_and_price_basis",
+        name="decision card fare breakdown + snapshot price basis",
+        apply=_migrate_fare_breakdown_and_price_basis,
+    ),
 )
 
 LATEST_VERSION = max(m.version for m in MIGRATIONS)

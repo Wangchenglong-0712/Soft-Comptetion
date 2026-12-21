@@ -36,27 +36,41 @@ def build_feishu_text_message(content: str) -> dict:
 
 def build_card_message(order: DelegationOrder, card: DecisionCard) -> dict:
     deadline = utc_to_local(card.deadline_at).strftime("%H:%M")
+    if card.ticket_price is not None:
+        # 真实航班：price 为含税估算价，同时给出票面价与基建燃油明细
+        price_line = (
+            f"含税估算 ¥{card.price} × {card.quantity} 张，共 ¥{card.price * card.quantity}"
+            f"（票面价 ¥{card.ticket_price} + 机场建设费 ¥{card.airport_fee or 0}"
+            f" + 燃油附加费 ¥{card.fuel_surcharge or 0}/人）"
+        )
+    else:
+        price_line = f"¥{card.price} × {card.quantity} 张，共 ¥{card.price * card.quantity}"
     lines = [
         f"【望航】蹲到了：{card.title}",
-        f"¥{card.price} × {card.quantity} 张，共 ¥{card.price * card.quantity}",
+        price_line,
         f"请在 {deadline} 前到「望航」里确认（不确认不会下单）",
     ]
     if card.reasons:
         lines.append("理由：" + "；".join(str(r) for r in card.reasons[:3]))
     content = "\n".join(lines)
+    structured = {
+        "event": "decision_card",
+        "order_id": order.id,
+        "card_id": card.id,
+        "user_id": order.user_id,
+        "title": card.title,
+        "price": card.price,
+        "quantity": card.quantity,
+        "deadline_local": deadline,
+    }
+    if card.ticket_price is not None:
+        structured["ticket_price"] = card.ticket_price
+        structured["airport_fee"] = card.airport_fee
+        structured["fuel_surcharge"] = card.fuel_surcharge
     return {
         "msgtype": "text",
         "text": {"content": content},
-        "wingwatch": {
-            "event": "decision_card",
-            "order_id": order.id,
-            "card_id": card.id,
-            "user_id": order.user_id,
-            "title": card.title,
-            "price": card.price,
-            "quantity": card.quantity,
-            "deadline_local": deadline,
-        },
+        "wingwatch": structured,
     }
 
 

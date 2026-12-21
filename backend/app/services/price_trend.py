@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.models import DelegationOrder, FlightPriceSnapshot
 from app.services.clock import now_utc, utc_to_local
+from app.services.flight_fees import PRICE_BASIS_FINAL
 from app.services.real_flight import RealFlightPoller
 
 
@@ -22,8 +23,17 @@ def _order_dates(cond: dict) -> set[str]:
     return dates
 
 
-def build_price_trend(session: Session, order: DelegationOrder, *, days: int = 7) -> dict:
-    """返回近 days 天该委托单航线（及其日期集合）的价格快照序列，按时间升序。"""
+def build_price_trend(
+    session: Session,
+    order: DelegationOrder,
+    *,
+    days: int = 7,
+    price_basis: str = PRICE_BASIS_FINAL,
+) -> dict:
+    """返回近 days 天该委托单航线（及其日期集合）的价格快照序列，按时间升序。
+
+    只统计同一价格口径（默认 final=含税估算价）的快照，避免升级前后票面价/含税价混画折线。
+    """
     cond = order.conditions or {}
     route = cond.get("route")
     empty = {"route": route, "days": days, "low": None, "latest": None, "points": []}
@@ -36,6 +46,7 @@ def build_price_trend(session: Session, order: DelegationOrder, *, days: int = 7
         .where(
             FlightPriceSnapshot.route == route,
             FlightPriceSnapshot.checked_at >= cutoff,
+            FlightPriceSnapshot.price_basis == price_basis,
         )
         .order_by(FlightPriceSnapshot.checked_at.asc(), FlightPriceSnapshot.id.asc())
     )

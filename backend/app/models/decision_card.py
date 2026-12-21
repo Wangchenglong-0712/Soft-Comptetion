@@ -23,7 +23,17 @@ class DecisionCard(Base):
     order_id: Mapped[int] = mapped_column(ForeignKey("delegation_orders.id"), index=True)
     event_id: Mapped[int] = mapped_column(ForeignKey("monitor_events.id"))
     title: Mapped[str] = mapped_column(String(256))
-    price: Mapped[int] = mapped_column(Integer, comment="单件价格（元）")
+    price: Mapped[int] = mapped_column(Integer, comment="单件价格（元）；真实航班为含税估算价（票面价+机场建设费+燃油附加费）")
+    # 真实航班含税明细（可空：Mock/演示卡与旧数据没有）；price = ticket_price + airport_fee + fuel_surcharge
+    ticket_price: Mapped[int | None] = mapped_column(
+        Integer, nullable=True, comment="票面价（元/人），真实航班含税明细用"
+    )
+    airport_fee: Mapped[int | None] = mapped_column(
+        Integer, nullable=True, comment="机场建设费/民航发展基金（元/人，按航段累计）"
+    )
+    fuel_surcharge: Mapped[int | None] = mapped_column(
+        Integer, nullable=True, comment="燃油附加费（元/人，按航段距离累计）"
+    )
     quantity: Mapped[int] = mapped_column(Integer, comment="本次可成交数量")
     deadline_at: Mapped[datetime] = mapped_column(DateTime, comment="确认截止（UTC naive）")
     alternatives: Mapped[list] = mapped_column(JSON, default=list, comment="替代方案对比")

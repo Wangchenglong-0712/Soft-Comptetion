@@ -1,4 +1,8 @@
-"""价格快照：每次真实巡检记录同航线同日期的最低直飞价，用于价格趋势与“近 7 天最低”判断。"""
+"""价格快照：每次真实巡检记录同航线同日期的最低有座价，用于价格趋势与“近 7 天最低”判断。
+
+``price_basis`` 区分价格口径：``final`` = 含税估算价（票面价 + 机场建设费 + 燃油附加费），
+``ticket`` = 旧数据或关闭含税开关时仅票面价；趋势/近 7 天最低只比较同一口径的数据。
+"""
 
 from datetime import datetime
 
@@ -16,8 +20,11 @@ class FlightPriceSnapshot(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     route: Mapped[str] = mapped_column(String(64), index=True)
     date: Mapped[str] = mapped_column(String(16), index=True)
-    min_price: Mapped[int] = mapped_column(Integer, comment="当日直飞最低价（元）")
+    min_price: Mapped[int] = mapped_column(Integer, comment="当日最低有座价（元；优先直飞，口径见 price_basis）")
     flight_no: Mapped[str] = mapped_column(String(16), default="")
+    price_basis: Mapped[str] = mapped_column(
+        String(16), default="final", comment="价格口径：final=含税估算价 / ticket=仅票面价（旧数据）"
+    )
     checked_at: Mapped[datetime] = mapped_column(DateTime, default=now_utc, index=True)
 
     def __repr__(self) -> str:  # pragma: no cover

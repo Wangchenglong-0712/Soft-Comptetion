@@ -132,17 +132,19 @@ class CardGenerator:
                     continue
                 seen_nos.add(alt_no)
                 alt_price = int(alt.get("price") or 0)
-                comparisons.append(
-                    {
-                        "flight_no": alt_no,
-                        "depart_time": alt.get("depart_time") or "",
-                        "price": alt_price,
-                        "seats": int(alt.get("seats") or 0),
-                        "diff": alt_price - price,
-                        "airline": alt.get("airline") or "",
-                        "journey_type": alt.get("journey_type") or "",
-                    }
-                )
+                comparison = {
+                    "flight_no": alt_no,
+                    "depart_time": alt.get("depart_time") or "",
+                    "price": alt_price,
+                    "seats": int(alt.get("seats") or 0),
+                    "diff": alt_price - price,
+                    "airline": alt.get("airline") or "",
+                    "journey_type": alt.get("journey_type") or "",
+                }
+                # 竞品同样是含税估算价；票面价可一并带出便于前端展示（旧事件/演示事件没有该字段）
+                if alt.get("ticket_price") is not None:
+                    comparison["ticket_price"] = int(alt["ticket_price"])
+                comparisons.append(comparison)
                 if len(comparisons) >= 2:
                     break
 
@@ -164,11 +166,28 @@ class CardGenerator:
             if adcode:
                 weather = self._weather.forecast_brief(str(adcode), payload.get("date"))
 
+        # 真实航班的含税明细（票面价 + 机场建设费 + 燃油附加费）：price 已是含税估算价
+        ticket_price = payload.get("ticket_price")
+        airport_fee = payload.get("airport_fee")
+        fuel_surcharge = payload.get("fuel_surcharge")
+        has_fee_breakdown = (
+            event.get("source") == "flight"
+            and payload.get("source_type") == "real"
+            and ticket_price is not None
+        )
+
         card = DecisionCard(
             order_id=order.id,
             event_id=event_row.id,
             title=title,
             price=int(payload.get("price") or 0),
+            ticket_price=int(ticket_price) if has_fee_breakdown else None,
+            airport_fee=(
+                int(airport_fee) if has_fee_breakdown and airport_fee is not None else None
+            ),
+            fuel_surcharge=(
+                int(fuel_surcharge) if has_fee_breakdown and fuel_surcharge is not None else None
+            ),
             quantity=deal_quantity,
             deadline_at=self._now_fn() + timedelta(minutes=self._effective_window()),
             alternatives=alternatives,

@@ -33,13 +33,13 @@ const geometry = computed(() => {
 <template>
   <div class="trend">
     <div class="trend-head">
-      <span class="trend-title">近 {{ (trend && trend.days) || 7 }} 天价格走势</span>
+      <span class="trend-title">近 {{ (trend && trend.days) || 7 }} 天含税估算价走势</span>
       <span v-if="trend && trend.low != null" class="trend-meta">
         最低 ¥{{ trend.low }} · 最近 ¥{{ trend.latest }}
       </span>
     </div>
     <div v-if="!geometry" class="trend-empty">
-      还没有价格记录：真实巡检每轮会记一次同航线最低价
+      还没有价格记录：真实巡检每轮会记一次同航线最低含税估算价
     </div>
     <template v-else>
       <svg

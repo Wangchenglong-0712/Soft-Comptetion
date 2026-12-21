@@ -41,6 +41,15 @@ class Settings(BaseSettings):
     real_flight_interval_seconds: float = Field(default=1800.0, gt=0, le=86400.0)
     flyai_cli_path: str = "C:/miniconda3/envs/dasai/flyai.cmd"
 
+    # 真实机票含税估算（FlyAI 只返回票面价 ticketPrice；默认按国内航线成人标准累加）
+    # 机场建设费（民航发展基金）默认 50 元/人/航段；燃油附加费默认 800 公里(含)以下 80 元、
+    # 800 公里以上 150 元/航段（2026-12-05 起标准，按月联动调整，变化时改 .env 即可）
+    flight_fare_include_fees: bool = True
+    flight_airport_fee: int = Field(default=50, ge=0, le=1000)
+    flight_fuel_surcharge_short: int = Field(default=80, ge=0, le=5000)
+    flight_fuel_surcharge_long: int = Field(default=150, ge=0, le=5000)
+    flight_fuel_distance_threshold_km: int = Field(default=800, ge=1, le=10000)
+
     # 数据源健康度与熔断（W3 创新点 15）：连续失败 / 窗口失败率触发 open，退避按巡检周期 1×/2×/4×
     source_health_enabled: bool = True
     source_health_failure_threshold: int = Field(default=3, ge=1, le=100)

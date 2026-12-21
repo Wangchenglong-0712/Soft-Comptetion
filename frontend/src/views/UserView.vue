@@ -1355,7 +1355,7 @@ onUnmounted(() => {
       <div v-for="c in visiblePastCards" :key="c.id" class="h-card">
         <div class="h-main">
           <div class="h-title">{{ c.title }}</div>
-          <div class="h-meta">¥{{ c.price }} × {{ c.quantity }} 张 · {{ c.created_at_local }}</div>
+          <div class="h-meta">¥{{ c.price }} × {{ c.quantity }} 张<template v-if="c.ticket_price != null">（含税估算）</template> · {{ c.created_at_local }}</div>
         </div>
         <StatusBadge :status="c.status" />
       </div>
@@ -1462,6 +1462,7 @@ onUnmounted(() => {
                     @click="setQuickBudget(b)"
                   >¥{{ b }}</button>
                 </div>
+                <p class="form-hint">预算按<b>含税估算价</b>比较：票面价 + 机场建设费 + 燃油附加费（以飞猪官方页面为准）。</p>
               </div>
               <div class="field">
                 <label for="f-qty">需要几张</label>
@@ -1582,6 +1583,7 @@ onUnmounted(() => {
               <div class="field">
                 <label for="e-budget">每张预算上限（元）</label>
                 <input id="e-budget" v-model="editForm.budget" type="number" inputmode="numeric" min="1" step="1" placeholder="留空 = 不限预算" />
+                <p class="form-hint">按含税估算价比较（票面价 + 机场建设费 + 燃油附加费）。</p>
               </div>
               <div class="field">
                 <label for="e-qty">需要几张</label>
@@ -1758,7 +1760,7 @@ onUnmounted(() => {
             <span class="manual-no">2</span>
             <div>
               <b>蹲到票了，怎么确认</b>
-              <p>命中后手机上会弹出「决策卡」，带价格、理由、同航线比价与确认倒计时。点「同意购买，去飞猪下单 →」后，系统锁定意向价并<b>直接跳转到飞猪官方购买页面</b>（优先打开新标签页；若被浏览器拦截则在当前页直接打开）；点「不要了」或超时未确认，会继续帮你蹲守。</p>
+              <p>命中后手机上会弹出「决策卡」，带<b>含税估算价</b>（票面价 + 机场建设费 + 燃油附加费，附明细）、理由、同航线比价与确认倒计时；预算也按含税估算价比较。点「同意购买，去飞猪下单 →」后，系统锁定意向价并<b>直接跳转到飞猪官方购买页面</b>（优先打开新标签页；若被浏览器拦截则在当前页直接打开）；点「不要了」或超时未确认，会继续帮你蹲守。</p>
               <p>到飞猪官方页面后请自行完成付款（AI 不代付）。付完回到本页点「我已经付好了」，可顺手回填飞猪真实订单号，它会写入回执与导出的日历；没付就点「没付，继续盯」。</p>
             </div>
           </div>
@@ -1767,7 +1769,7 @@ onUnmounted(() => {
             <div>
               <b>改条件、看走势、取消</b>
               <p>委托卡片下方点「改一下」，会用表单回填当前条件：直接调整预算、日期/日期窗口、张数、起飞时段、只看直飞、航司、舱等、航班号或有效期，保存时只提交你真正改动的项，<b>不经大模型改写</b>。如需更换航线或目标，请取消后按新条件重新新建。</p>
-              <p>「看价格走势」可看近 7 天同航线最低价变化；「取消」会终止本次蹲守。</p>
+              <p>「看价格走势」可看近 7 天同航线最低含税估算价变化；「取消」会终止本次蹲守。</p>
             </div>
           </div>
           <div class="manual-step">
@@ -1835,6 +1837,7 @@ onUnmounted(() => {
         <template v-else-if="activeInsight">
           <div class="ins-disclaimer">⚠ {{ activeInsight.disclaimer }}</div>
           <div class="ins-summary">{{ activeInsight.summary }}</div>
+          <p class="ins-sub">预算与历史命中均按含税估算价（票面价 + 机场建设费 + 燃油附加费）统计；升级前只含票面价的旧快照不参与分析。</p>
 
           <div class="ins-block">
             <div class="ins-block-title">为什么还没蹲到（基于近 {{ activeInsight.history.days }} 天 {{ activeInsight.history.candidate_count }} 条历史候选）</div>

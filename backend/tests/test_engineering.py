@@ -29,6 +29,10 @@ from app.migrations import (
 from app.observability import JsonLogFormatter, resolve_request_id
 from app.runtime import build_runtime
 
+# 全部迁移版本（按版本号升序）：0001_baseline + 0002_fare_breakdown_and_price_basis + ...
+ALL_VERSIONS = [m.version for m in sorted(MIGRATIONS, key=lambda m: m.version)]
+FARE_MIGRATION_VERSION = "0002_fare_breakdown_and_price_basis"
+
 
 # ---------- 版本化迁移 ----------
 
@@ -37,19 +41,109 @@ def test_init_db_applies_baseline_and_is_idempotent(tmp_path):
     engine = create_engine(f"sqlite:///{tmp_path / 'eng.db'}")
     try:
         init_db(engine)
-        assert applied_versions(engine) == [BASELINE_VERSION]
+        assert applied_versions(engine) == ALL_VERSIONS
+        assert applied_versions(engine)[0] == BASELINE_VERSION
         assert current_schema_version(engine) == LATEST_VERSION
         assert pending_versions(engine) == []
         # 重复 init_db 不重复记录版本
         init_db(engine)
-        assert applied_versions(engine) == [BASELINE_VERSION]
+        assert applied_versions(engine) == ALL_VERSIONS
         assert run_migrations(engine) == []
         # 迁移记录表字段完整
         with engine.connect() as conn:
             row = conn.execute(
-                text("SELECT version, name, applied_at FROM schema_migrations")
+                text("SELECT version, name, applied_at FROM schema_migrations WHERE version = :v"),
+                {"v": BASELINE_VERSION},
             ).one()
+            count = conn.execute(text("SELECT COUNT(*) FROM schema_migrations")).scalar_one()
         assert row[0] == BASELINE_VERSION and row[1] and row[2]
+        assert count == len(ALL_VERSIONS)
+    finally:
+        engine.dispose()
+
+
+def test_migration_0002_upgrades_legacy_schema_and_marks_old_snapshots(tmp_path):
+    """0002：旧库补含税明细列与价格口径列；历史快照标记为 ticket；新库重复执行幂等。"""
+    from app.models import DecisionCard, FlightOfferSnapshot, FlightPriceSnapshot
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'legacy.db'}")
+    try:
+        # 模拟升级前的旧表结构（没有 ticket_price / airport_fee / fuel_surcharge / price_basis）
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "CREATE TABLE decision_cards (id INTEGER PRIMARY KEY, order_id INTEGER, "
+                    "event_id INTEGER, title VARCHAR(256), price INTEGER, quantity INTEGER, "
+                    "deadline_at DATETIME, alternatives JSON, comparisons JSON, reasons JSON, "
+                    "source_note VARCHAR(128), weather VARCHAR(128), status VARCHAR(32), "
+                    "created_at DATETIME)"
+                )
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO decision_cards (id, order_id, event_id, title, price, quantity, "
+                    "deadline_at, status, created_at) VALUES (1, 1, 1, '旧决策卡', 500, 1, "
+                    "'2026-12-20 10:00:00', 'pending', '2026-12-20 09:45:00')"
+                )
+            )
+            conn.execute(
+                text(
+                    "CREATE TABLE flight_price_snapshots (id INTEGER PRIMARY KEY, route VARCHAR(64), "
+                    "date VARCHAR(16), min_price INTEGER, flight_no VARCHAR(16), checked_at DATETIME)"
+                )
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO flight_price_snapshots (id, route, date, min_price, flight_no, "
+                    "checked_at) VALUES (1, '福州-成都', '2027-02-14', 500, 'MU5108', "
+                    "'2026-12-20 10:00:00')"
+                )
+            )
+            conn.execute(
+                text(
+                    "CREATE TABLE flight_offer_snapshots (id INTEGER PRIMARY KEY, route VARCHAR(64), "
+                    "date VARCHAR(16), flight_no VARCHAR(16), airline VARCHAR(64), "
+                    "journey_type VARCHAR(16), depart_time VARCHAR(8), cabin_class VARCHAR(32), "
+                    "seats INTEGER, price INTEGER, source VARCHAR(16), observed_at DATETIME)"
+                )
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO flight_offer_snapshots (id, route, date, flight_no, airline, "
+                    "journey_type, depart_time, cabin_class, seats, price, source, observed_at) "
+                    "VALUES (1, '福州-成都', '2027-02-14', 'MU5108', '东航', '直达', '20:10', "
+                    "'经济舱', 3, 500, 'real', '2026-12-20 10:00:00')"
+                )
+            )
+
+        init_db(engine)
+        assert applied_versions(engine) == ALL_VERSIONS
+        assert current_schema_version(engine) == LATEST_VERSION
+        inspector = inspect(engine)
+        card_cols = {c["name"] for c in inspector.get_columns("decision_cards")}
+        assert {"ticket_price", "airport_fee", "fuel_surcharge"} <= card_cols
+        for table in ("flight_price_snapshots", "flight_offer_snapshots"):
+            assert "price_basis" in {c["name"] for c in inspector.get_columns(table)}
+
+        # 旧数据：历史快照标为 ticket（票面价口径）；旧决策卡含税明细为空
+        with sessionmaker(bind=engine, expire_on_commit=False)() as session:
+            old_snap = session.get(FlightPriceSnapshot, 1)
+            old_offer = session.get(FlightOfferSnapshot, 1)
+            old_card = session.get(DecisionCard, 1)
+            assert old_snap.price_basis == "ticket"
+            assert old_offer.price_basis == "ticket"
+            assert old_card.ticket_price is None and old_card.airport_fee is None
+            # 新写入的行走模型默认值 final
+            new_snap = FlightPriceSnapshot(
+                route="福州-成都", date="2027-02-14", min_price=700, flight_no="MU5108"
+            )
+            session.add(new_snap)
+            session.commit()
+            assert new_snap.price_basis == "final"
+
+        # 重复 init_db 幂等：不重复加列、不重复记版本
+        init_db(engine)
+        assert applied_versions(engine) == ALL_VERSIONS
     finally:
         engine.dispose()
 
@@ -67,14 +161,17 @@ def test_custom_migration_applies_once_and_failed_migration_not_recorded(tmp_pat
 
         migrations = (
             *MIGRATIONS,
-            Migration("0002_good", "create eng_demo", good),
-            Migration("0003_bad", "always fail", bad),
+            Migration("0003_good", "create eng_demo", good),
+            Migration("0004_bad", "always fail", bad),
         )
         with pytest.raises(RuntimeError, match="migration boom"):
             run_migrations(engine, migrations=migrations)
         # 本批次迁移在同一事务内：任一项失败则整批回滚（版本记录不落库）
-        assert applied_versions(engine) == [BASELINE_VERSION]
-        assert pending_versions(engine, migrations=migrations) == ["0002_good", "0003_bad"]
+        assert applied_versions(engine) == [BASELINE_VERSION, FARE_MIGRATION_VERSION]
+        assert pending_versions(engine, migrations=migrations) == [
+            "0003_good",
+            "0004_bad",
+        ]
         assert not inspect(engine).has_table("eng_demo")
 
         # 修复坏迁移后重新执行全部待执行项；已执行的 baseline 不会重复执行
@@ -86,13 +183,18 @@ def test_custom_migration_applies_once_and_failed_migration_not_recorded(tmp_pat
 
         repaired = (
             *MIGRATIONS,
-            Migration("0002_good", "create eng_demo", good),
-            Migration("0003_bad", "fixed", fixed),
+            Migration("0003_good", "create eng_demo", good),
+            Migration("0004_bad", "fixed", fixed),
         )
         newly = run_migrations(engine, migrations=repaired)
-        assert newly == ["0002_good", "0003_bad"]
+        assert newly == ["0003_good", "0004_bad"]
         assert executed == ["fixed"]
-        assert applied_versions(engine) == [BASELINE_VERSION, "0002_good", "0003_bad"]
+        assert applied_versions(engine) == [
+            BASELINE_VERSION,
+            FARE_MIGRATION_VERSION,
+            "0003_good",
+            "0004_bad",
+        ]
         assert inspect(engine).has_table("eng_demo") and inspect(engine).has_table("eng_fixed")
     finally:
         engine.dispose()
@@ -130,7 +232,7 @@ def test_migrate_cli_upgrade_check_status(tmp_path, monkeypatch, capsys):
     assert migrate.main(["check"]) == 1
     empty = json.loads(capsys.readouterr().out)
     assert empty["current_version"] is None
-    assert empty["pending"] == [BASELINE_VERSION]
+    assert empty["pending"] == ALL_VERSIONS
 
 
 # ---------- 就绪/存活探针与配置告警 ----------
@@ -172,7 +274,7 @@ def test_ready_returns_503_when_schema_not_initialized():
             assert body["status"] == "not_ready"
             assert body["checks"]["database"] == "ok"  # SELECT 1 可用
             assert body["checks"]["schema"] == "missing"
-            assert body["pending_migrations"] == [BASELINE_VERSION]
+            assert body["pending_migrations"] == ALL_VERSIONS
             # 存活探针不依赖数据库表结构，仍返回原契约
             assert bare.get("/health").json() == {"status": "ok", "service": "wingwatch"}
     finally:

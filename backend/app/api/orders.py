@@ -397,7 +397,8 @@ def order_price_trend(
     order = load_owned_order(rt, order_id, auth)
     days = max(1, min(days, 30))
     with rt.session_factory() as session:
-        trend = build_price_trend(session, order, days=days)
+        basis = "final" if rt.settings.flight_fare_include_fees else "ticket"
+        trend = build_price_trend(session, order, days=days, price_basis=basis)
     return {"trend": trend}
 
 
