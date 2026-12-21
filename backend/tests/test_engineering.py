@@ -141,7 +141,7 @@ def test_ready_reports_db_schema_version_and_warnings(client):
     assert resp.status_code == 200
     body = resp.json()
     assert body["status"] == "ready"
-    assert body["service"] == "wait4you"
+    assert body["service"] == "wingwatch"
     assert body["version"] == __version__
     assert body["schema_version"] == LATEST_VERSION
     assert body["latest_schema_version"] == LATEST_VERSION
@@ -174,7 +174,7 @@ def test_ready_returns_503_when_schema_not_initialized():
             assert body["checks"]["schema"] == "missing"
             assert body["pending_migrations"] == [BASELINE_VERSION]
             # 存活探针不依赖数据库表结构，仍返回原契约
-            assert bare.get("/health").json() == {"status": "ok", "service": "wait4you"}
+            assert bare.get("/health").json() == {"status": "ok", "service": "wingwatch"}
     finally:
         engine.dispose()
 
@@ -210,7 +210,7 @@ def test_request_id_echo_generate_and_sanitize(client):
     ok = client.get("/health", headers={"X-Request-ID": "trace-abc.123"})
     assert ok.status_code == 200
     assert ok.headers["X-Request-ID"] == "trace-abc.123"
-    assert ok.json() == {"status": "ok", "service": "wait4you"}
+    assert ok.json() == {"status": "ok", "service": "wingwatch"}
 
     generated = client.get("/health")
     rid = generated.headers["X-Request-ID"]
@@ -277,7 +277,7 @@ def test_access_log_carries_request_id_and_no_secret_or_query(caplog):
                 },
             )
             assert resp.status_code == 200
-        access_records = [r for r in caplog.records if r.name == "wait4you.access"]
+        access_records = [r for r in caplog.records if r.name == "wingwatch.access"]
         matched = [r for r in access_records if getattr(r, "request_id", None) == rid]
         assert matched, "应记录带 request_id 的访问日志"
         record = matched[-1]
@@ -296,7 +296,7 @@ def test_access_log_carries_request_id_and_no_secret_or_query(caplog):
 def test_json_log_formatter_outputs_structured_fields():
     formatter = JsonLogFormatter()
     record = logging.LogRecord(
-        name="wait4you.access",
+        name="wingwatch.access",
         level=logging.INFO,
         pathname=__file__,
         lineno=1,
@@ -311,7 +311,7 @@ def test_json_log_formatter_outputs_structured_fields():
     record.duration_ms = 1.5
     payload = json.loads(formatter.format(record))
     assert payload["level"] == "INFO"
-    assert payload["logger"] == "wait4you.access"
+    assert payload["logger"] == "wingwatch.access"
     assert payload["message"] == "GET /api/orders -> 200 (1.5ms)"
     assert payload["request_id"] == "rid-1"
     assert payload["status"] == 200

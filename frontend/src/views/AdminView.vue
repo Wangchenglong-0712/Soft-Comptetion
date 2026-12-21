@@ -318,7 +318,8 @@ async function submitLogin() {
   try {
     await enter()
     try {
-      localStorage.setItem('w4u_admin_token', token)
+      localStorage.setItem('ww_admin_token', token)
+      localStorage.removeItem('w4u_admin_token')
     } catch {
       /* 隐私模式可能不可写，忽略 */
     }
@@ -337,6 +338,7 @@ function logout() {
   closeWS()
   setAdminToken('')
   try {
+    localStorage.removeItem('ww_admin_token')
     localStorage.removeItem('w4u_admin_token')
   } catch {
     /* ignore */
@@ -353,7 +355,7 @@ function logout() {
 onMounted(async () => {
   let saved = ''
   try {
-    saved = localStorage.getItem('w4u_admin_token') || ''
+    saved = localStorage.getItem('ww_admin_token') || localStorage.getItem('w4u_admin_token') || ''
   } catch {
     saved = ''
   }
@@ -379,9 +381,9 @@ onUnmounted(() => {
   <div v-if="!authed" class="login-page">
     <div class="login-card">
       <div class="login-brand">
-        <span class="logo">等</span>
+        <span class="logo">望</span>
         <div>
-          <h1>替你等 · 管理员端</h1>
+          <h1>望航 · 管理员端</h1>
           <p>查看所有用户的任务、实时动态与审计记录</p>
         </div>
       </div>
@@ -406,9 +408,9 @@ onUnmounted(() => {
   <div v-else class="b-page">
     <header class="b-head">
       <div class="b-brand">
-        <span class="logo">等</span>
+        <span class="logo">望</span>
         <div class="b-brand-text">
-          <h1>替你等 · 管理员端 <span class="role-tag">管理员</span></h1>
+          <h1>望航 · 管理员端 <span class="role-tag">管理员</span></h1>
           <p>全部用户的蹲守任务、实时动态与审计记录</p>
         </div>
       </div>

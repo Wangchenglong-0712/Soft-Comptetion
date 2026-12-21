@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 from app.enums import OrderCategory
 from app.models import DelegationOrder, Receipt
 
-_PROD_ID = "-//wait4you//替你等//CN"
+_PROD_ID = "-//wingwatch//望航//CN"
 
 _DEFAULT_START_HOUR = {
     OrderCategory.TICKET: (10, 0),
@@ -53,7 +53,7 @@ def build_order_ics(order: DelegationOrder, executed_receipts: list[Receipt]) ->
     ]
     start, end = _event_times(order)
     description = "官方订单: " + (" / ".join(order_nos) if order_nos else "见回执")
-    description += " · 由「替你等」监测提醒并在官方渠道完成下单"
+    description += " · 由「望航」监测提醒并在官方渠道完成下单"
 
     lines = [
         "BEGIN:VCALENDAR",
@@ -61,8 +61,8 @@ def build_order_ics(order: DelegationOrder, executed_receipts: list[Receipt]) ->
         f"PRODID:{_PROD_ID}",
         "CALSCALE:GREGORIAN",
         "BEGIN:VEVENT",
-        f"UID:{order.id}@wait4you",
-        f"SUMMARY:{_escape(order.target)}（替你等已订）",
+        f"UID:{order.id}@wingwatch",
+        f"SUMMARY:{_escape(order.target)}（望航已订）",
         f"DTSTART:{start}",
         f"DTEND:{end}",
         f"DESCRIPTION:{_escape(description)}",

@@ -25,7 +25,7 @@ def test_ticket_ics_contains_summary_and_order_no():
     ics = build_order_ics(order, [_executed_receipt(7, "TK-ABC12345")])
 
     assert ics.startswith("BEGIN:VCALENDAR")
-    assert "SUMMARY:周六·梵高光影艺术展（替你等已订）" in ics
+    assert "SUMMARY:周六·梵高光影艺术展（望航已订）" in ics
     assert "TK-ABC12345" in ics
     assert "DTSTART:20261226T100000" in ics  # 票务默认 10:00 开始
     assert "\r\n" in ics  # RFC 5545 要求 CRLF

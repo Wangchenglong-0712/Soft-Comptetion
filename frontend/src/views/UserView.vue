@@ -875,12 +875,12 @@ async function onConfirm(card) {
         return
       }
       showToast('已确认购买，正在跳转到飞猪官方页面…')
-      notify('替你等 · 已确认购买', '正在跳转飞猪官方页面，请自行完成付款（AI 不代付）')
+      notify('望航 · 已确认购买', '正在跳转飞猪官方页面，请自行完成付款（AI 不代付）')
       jumpToPlatform(booking.url, jumpWin)
     } else {
       closeJumpWindow(jumpWin)
       showToast(`订好了，订单号 ${booking.order_no}`)
-      notify('替你等 · 订好了', booking.order_no)
+      notify('望航 · 订好了', booking.order_no)
     }
     await refresh()
   } catch (e) {
@@ -1123,7 +1123,7 @@ onMounted(async () => {
   connectWS({ userId: creds.userId, userSecret: creds.userSecret })
   offMsg = onWSMessage(async (msg) => {
     if (msg.type === 'card') {
-      notify('替你等 · 蹲到了', msg.card.title)
+      notify('望航 · 蹲到了', msg.card.title)
       await refresh()
     }
     if (msg.type === 'deadline_warning') {
@@ -1136,7 +1136,7 @@ onMounted(async () => {
     }
     if (msg.type === 'reminder') {
       const r = msg.reminder || {}
-      notify(`替你等 · ${r.title || '出行提醒'}`, r.body || '')
+      notify(`望航 · ${r.title || '出行提醒'}`, r.body || '')
       showToast(r.body || r.title || '出行提醒')
       if (r.order_id) await loadReminders(r.order_id, { force: true, silent: true })
       await refresh()
@@ -1151,7 +1151,7 @@ onMounted(async () => {
         }
       }
       const summary = String(report.summary || '有新的放宽建议')
-      notify('替你等 · 等待体检', `${msg.target || ''}：${summary}`.slice(0, 120))
+      notify('望航 · 等待体检', `${msg.target || ''}：${summary}`.slice(0, 120))
       showToast(`「${msg.target || '你的委托'}」等待体检：有新的放宽建议，点「等待体检」查看`)
       await refresh()
     }
@@ -1186,9 +1186,9 @@ onUnmounted(() => {
   <div class="m-page">
     <header class="m-head">
       <div class="m-brand">
-        <span class="logo">等</span>
+        <span class="logo">望</span>
         <div class="m-brand-text">
-          <h1>替你等 <span class="role-tag">用户端</span></h1>
+          <h1>望航 <span class="role-tag">用户端</span></h1>
           <p>真实机票盯守 · 你选条件，剩下的交给我</p>
         </div>
       </div>
@@ -1742,7 +1742,7 @@ onUnmounted(() => {
           <button class="x" aria-label="关闭使用手册" @click="closeManual">✕</button>
         </div>
         <p class="manual-lead">
-          「替你等」帮你盯着<b>真实飞猪机票价格和余票</b>：<b>所有条件由你自己选择</b>，不靠大模型猜测你的意思，也绝不使用模拟/演示订单；<b>降价才来找你，你不确认，它绝不下单、更不代付。</b>
+          「望航」帮你盯着<b>真实飞猪机票价格和余票</b>：<b>所有条件由你自己选择</b>，不靠大模型猜测你的意思，也绝不使用模拟/演示订单；<b>降价才来找你，你不确认，它绝不下单、更不代付。</b>
         </p>
 
         <div class="manual-list">

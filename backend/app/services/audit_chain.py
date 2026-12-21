@@ -499,7 +499,7 @@ class AuditChainService:
                 "orders": verifications,
             }
             body = {
-                "format": "wait4you-audit-export-v1",
+                "format": "wingwatch-audit-export-v1",
                 "exported_at": _iso(exported_at),
                 "user_id": user_id,
                 "data": data,

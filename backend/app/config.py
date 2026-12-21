@@ -15,11 +15,12 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     """全局配置项（带边界校验）。"""
 
-    app_name: str = Field(default="wait4you", min_length=1, max_length=64)
+    app_name: str = Field(default="wingwatch", min_length=1, max_length=64)
     env: str = Field(default="dev", min_length=1, max_length=32)
     # 后台清扫器（卡片超时/有效期/提醒/等待洞察）；测试可关闭以保证内存库单连接下的确定性
     background_sweeper_enabled: bool = True
     # 相对 backend/ 运行目录；*.db 已在 .gitignore 中
+    # 说明：数据文件名沿用品牌更名前的 wait4you.db，保证已有业务数据无损兼容（仅存储文件名，不对外展示）
     database_url: str = Field(default="sqlite:///data/wait4you.db", min_length=1)
 
     # 日志：级别与输出格式（JsonFormatter 便于日志采集；默认人类可读）
@@ -61,7 +62,7 @@ class Settings(BaseSettings):
     quiet_hours_end: int | None = Field(default=None, ge=0, le=23)
 
     # 管理员端口令（管理员端接口与 WebSocket 凭此鉴权；用户端凭匿名用户口令）
-    admin_token: str = Field(default="wait4you-admin", min_length=1, max_length=200)
+    admin_token: str = Field(default="wingwatch-admin", min_length=1, max_length=200)
 
     # 限流（每 IP 每分钟）：LLM 解析/改单、匿名注册、用户主动查询真实价
     llm_rate_limit_per_minute: int = Field(default=30, ge=1, le=10_000)

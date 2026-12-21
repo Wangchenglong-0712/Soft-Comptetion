@@ -1,7 +1,7 @@
 {
-  "name": "替你等 wait4you",
-  "short_name": "替你等",
-  "description": "你只说一句，剩下的交给我——把无聊的守候外包出去",
+  "name": "望航 WingWatch",
+  "short_name": "望航",
+  "description": "你选条件，剩下的交给我——真实机票价格盯守与官方购买指引",
   "lang": "zh-CN",
   "start_url": "/u",
   "scope": "/",

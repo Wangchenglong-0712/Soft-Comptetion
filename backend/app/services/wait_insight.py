@@ -936,7 +936,7 @@ class WaitInsightService:
         trip_days = _days_to_departure(cond, utc_to_local(now).date())
         latest_observed = max((c.observed_at for c in candidates), default=None)
         return {
-            "format": "wait4you-wait-insight-v1",
+            "format": "wingwatch-wait-insight-v1",
             "order_id": order.id,
             "order_target": order.target,
             "trigger": trigger,

@@ -443,5 +443,5 @@ def test_source_alert_webhook_payload_and_format():
     assert notifier.send_source_alert(alert) is True
     body = json.loads(captured[0].content.decode("utf-8"))
     assert body["msg_type"] == "text"  # 飞书格式自动转换
-    assert "【替你等 · 数据源告警】" in body["content"]["text"]
+    assert "【望航 · 数据源告警】" in body["content"]["text"]
     assert "触发熔断" in body["content"]["text"]

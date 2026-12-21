@@ -1,4 +1,4 @@
-# wait4you local quality gate (Windows PowerShell, conda dasai only)
+# wingwatch local quality gate (Windows PowerShell, conda dasai only)
 # Usage:  powershell -ExecutionPolicy Bypass -File scripts\quality.ps1
 #         powershell -ExecutionPolicy Bypass -File scripts\quality.ps1 -SkipFrontend
 param(
@@ -17,7 +17,7 @@ function Assert-LastExit([string]$step) {
 }
 
 Push-Location "$root\backend"
-$tmpDb = Join-Path $env:TEMP ("w4u_quality_" + $PID + ".db")
+$tmpDb = Join-Path $env:TEMP ("ww_quality_" + $PID + ".db")
 $oldDb = $env:DATABASE_URL
 try {
     Write-Host "[1/4] Compile check (app / tests / scripts)"

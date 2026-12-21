@@ -1,7 +1,7 @@
 """可选的真实推送通道：配置 NOTIFY_WEBHOOK_URL 后，决策卡与出行提醒会 POST 到群机器人/自建网关。
 
 - 默认请求体采用企业微信/钉钉群机器人格式 {"msgtype": "text", "text": {"content": ...}}，
-  并附带 wait4you 结构化字段，方便自建网关二次分发（如 Bark / 短信 / App Push）；
+  并附带 wingwatch 结构化字段，方便自建网关二次分发（如 Bark / 短信 / App Push）；
 - 自动识别飞书/Lark 群机器人地址（open.feishu.cn / open.larksuite.com 的 /open-apis/bot/v2/hook/），
   自动转换为飞书格式 {"msg_type": "text", "content": {"text": ...}}；
 - 飞书应用机器人（交互卡片回调/对话式委托）属于下一阶段交互入口扩展，见项目计划书。
@@ -37,9 +37,9 @@ def build_feishu_text_message(content: str) -> dict:
 def build_card_message(order: DelegationOrder, card: DecisionCard) -> dict:
     deadline = utc_to_local(card.deadline_at).strftime("%H:%M")
     lines = [
-        f"【替你等】蹲到了：{card.title}",
+        f"【望航】蹲到了：{card.title}",
         f"¥{card.price} × {card.quantity} 张，共 ¥{card.price * card.quantity}",
-        f"请在 {deadline} 前到「替你等」里确认（不确认不会下单）",
+        f"请在 {deadline} 前到「望航」里确认（不确认不会下单）",
     ]
     if card.reasons:
         lines.append("理由：" + "；".join(str(r) for r in card.reasons[:3]))
@@ -47,7 +47,7 @@ def build_card_message(order: DelegationOrder, card: DecisionCard) -> dict:
     return {
         "msgtype": "text",
         "text": {"content": content},
-        "wait4you": {
+        "wingwatch": {
             "event": "decision_card",
             "order_id": order.id,
             "card_id": card.id,
@@ -64,11 +64,11 @@ def build_reminder_message(order: DelegationOrder, reminder: dict) -> dict:
     """出行提醒（订票成功/出发前一天/出发当天）的群机器人文本消息。"""
     title = str(reminder.get("title") or "出行提醒")
     body = str(reminder.get("body") or "")
-    content = f"【替你等 · 提醒助手】{title}\n{body}" if body else f"【替你等 · 提醒助手】{title}"
+    content = f"【望航 · 提醒助手】{title}\n{body}" if body else f"【望航 · 提醒助手】{title}"
     return {
         "msgtype": "text",
         "text": {"content": content},
-        "wait4you": {
+        "wingwatch": {
             "event": "trip_reminder",
             "order_id": order.id,
             "user_id": order.user_id,
@@ -122,8 +122,8 @@ class WebhookNotifier:
         message = str(alert.get("message") or "数据源状态异常")
         payload = {
             "msgtype": "text",
-            "text": {"content": f"【替你等 · 数据源告警】{message}"},
-            "wait4you": {
+            "text": {"content": f"【望航 · 数据源告警】{message}"},
+            "wingwatch": {
                 "event": "source_health",
                 "alert_event": alert.get("event"),
                 "source": alert.get("source"),

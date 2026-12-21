@@ -48,11 +48,11 @@ def test_webhook_posts_robot_friendly_text_payload():
     body = json.loads(request.content.decode("utf-8"))
     assert body["msgtype"] == "text"
     content = body["text"]["content"]
-    assert "【替你等】蹲到了：福州-成都：降价出现！" in content
+    assert "【望航】蹲到了：福州-成都：降价出现！" in content
     assert "¥780 × 2 张，共 ¥1560" in content
     assert "20:45" in content and "不确认不会下单" in content
     assert "来源是官方渠道" in content
-    assert body["wait4you"] == {
+    assert body["wingwatch"] == {
         "event": "decision_card",
         "order_id": 3,
         "card_id": 7,
@@ -110,9 +110,9 @@ def test_webhook_posts_trip_reminder_text():
     body = json.loads(captured[0].content.decode("utf-8"))
     assert body["msgtype"] == "text"
     content = body["text"]["content"]
-    assert content.startswith("【替你等 · 提醒助手】明天出发 · 2月14日")
+    assert content.startswith("【望航 · 提醒助手】明天出发 · 2月14日")
     assert "记得带伞" in content
-    assert body["wait4you"] == {
+    assert body["wingwatch"] == {
         "event": "trip_reminder",
         "order_id": 3,
         "user_id": "u_demo",
@@ -201,13 +201,13 @@ def test_feishu_webhook_uses_feishu_text_schema_for_card_and_reminder():
     card_body = json.loads(captured[0].content.decode("utf-8"))
     assert set(card_body) == {"msg_type", "content"}
     assert card_body["msg_type"] == "text"
-    assert "【替你等】蹲到了：福州-成都：降价出现！" in card_body["content"]["text"]
+    assert "【望航】蹲到了：福州-成都：降价出现！" in card_body["content"]["text"]
     assert "¥780 × 2 张，共 ¥1560" in card_body["content"]["text"]
 
     reminder_body = json.loads(captured[1].content.decode("utf-8"))
     assert set(reminder_body) == {"msg_type", "content"}
     assert reminder_body["msg_type"] == "text"
-    assert reminder_body["content"]["text"].startswith("【替你等 · 提醒助手】今天出发 · 2月14日")
+    assert reminder_body["content"]["text"].startswith("【望航 · 提醒助手】今天出发 · 2月14日")
     assert "充电宝随身不托运" in reminder_body["content"]["text"]
 
 

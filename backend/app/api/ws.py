@@ -62,7 +62,7 @@ async def ws_endpoint(websocket: WebSocket) -> None:
 
     try:
         await websocket.send_json(
-            {"type": "hello", "service": "wait4you", "role": "admin" if is_admin else "user"}
+            {"type": "hello", "service": "wingwatch", "role": "admin" if is_admin else "user"}
         )
         while True:
             # 客户端消息仅作保活/心跳，不处理内容

@@ -211,7 +211,7 @@ def test_export_my_data_scoped_and_digest_verifiable(runtime):
         exported = anon.get("/api/me/export", headers=creds_a)
         assert exported.status_code == 200
         pkg = exported.json()
-        assert pkg["format"] == "wait4you-audit-export-v1"
+        assert pkg["format"] == "wingwatch-audit-export-v1"
         assert pkg["user_id"] == reg_a["user_id"]
         assert [o["id"] for o in pkg["data"]["orders"]] == [order_a]
         assert [r["order_id"] for r in pkg["data"]["receipts"]] == [order_a, order_a]

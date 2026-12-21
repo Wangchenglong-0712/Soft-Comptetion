@@ -1,7 +1,7 @@
 [project]
-name = "wait4you-backend"
+name = "wingwatch-backend"
 version = "1.0.0"
-description = "「替你等」(wait4you) —— 等待即服务 · 竞赛后端"
+description = "「望航」(wingwatch) —— 等待即服务 · 竞赛后端"
 requires-python = ">=3.12"
 # 依赖均安装于 conda `dasai` 环境（见仓库根目录 环境说明.txt），此处仅作声明
 dependencies = [

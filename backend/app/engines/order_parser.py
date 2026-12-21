@@ -191,7 +191,7 @@ class ParsedUpdate(BaseModel):
 
 def _system_prompt(today: date) -> str:
     soon = (today + timedelta(days=2)).isoformat()
-    return f"""你是「替你等」系统的委托单解析器，把用户的一句话委托解析成 JSON 候补委托单。
+    return f"""你是「望航」系统的委托单解析器，把用户的一句话委托解析成 JSON 候补委托单。
 今天是 {today.isoformat()}（Asia/Shanghai，星期{weekday_char(today)}）。相对日期按此换算。
 
 只输出 JSON 对象，字段如下：
@@ -597,7 +597,7 @@ class OrderParser:
 def _update_system_prompt(today: date, order_ctx: dict[str, Any]) -> str:
     soon = (today + timedelta(days=2)).isoformat()
     ctx = json.dumps(order_ctx, ensure_ascii=False)
-    return f"""你是「替你等」系统的委托单修改解析器。用户已有一张候补委托单，现在说了一句话想修改它。
+    return f"""你是「望航」系统的委托单修改解析器。用户已有一张候补委托单，现在说了一句话想修改它。
 当前委托单：{ctx}
 今天是 {today.isoformat()}（Asia/Shanghai）。相对日期按此换算。
 

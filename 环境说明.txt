@@ -1,7 +1,8 @@
-「替你等」(wait4you) 项目环境说明
+「望航」(WingWatch) 项目环境说明
 ====================================================
 更新日期: 2026-12-21
 操作系统: Windows (用户终端为 PowerShell 环境)
+品牌说明: 产品名称为「望航」WingWatch；历史 SQLite 文件名 data\wait4you.db 与旧 localStorage 键保留向后兼容
 
 一、Python 环境 (conda 虚拟环境, 不使用全局环境)
 ----------------------------------------------------
@@ -54,9 +55,9 @@ Python   : 3.12.16
   C:\miniconda3\envs\dasai\python.exe -X utf8 -m app.migrate upgrade
   C:\miniconda3\envs\dasai\python.exe -X utf8 -m app.migrate check
 运维探针: GET /health (存活) · GET /ready (数据库/迁移就绪 + 配置告警)
-演示自检 (需先启动后端, 彩排前跑一遍; 默认连 127.0.0.1:8000, 口令默认 wait4you-admin):
+演示自检 (需先启动后端, 彩排前跑一遍; 默认连 127.0.0.1:8000, 口令默认 wingwatch-admin):
   C:\miniconda3\envs\dasai\python.exe -X utf8 scripts/smoke_demo.py
-  可选环境变量: W4U_BASE_URL / W4U_ADMIN_TOKEN
+  可选环境变量: WINGWATCH_BASE_URL / WINGWATCH_ADMIN_TOKEN
 注意: Node 22 在 Windows 下 vite 默认监听 IPv6 (localhost), 请用
   http://localhost:5173 访问, 而非 http://127.0.0.1:5173
 
@@ -64,7 +65,7 @@ Python   : 3.12.16
 ----------------------------------------------------
 - DEEPSEEK_API_KEY / GAODE_API_KEY : 可选，缺失时自动降级（规则解析 / 无天气）
 - REAL_FLIGHT_ENABLED / REAL_FLIGHT_INTERVAL_SECONDS / FLYAI_CLI_PATH : 真实盯票
-- ADMIN_TOKEN : 管理员端口令（默认 wait4you-admin，部署/公网演示前请修改）
+- ADMIN_TOKEN : 管理员端口令（默认 wingwatch-admin，部署/公网演示前请修改）
 - NOTIFY_WEBHOOK_URL : 可选真实推送通道（页面关闭也能收到决策卡与出行提醒）；
   填飞书/Lark 群机器人地址会自动识别并转换为 msg_type/content.text 格式，
   企微/钉钉/自建网关使用默认 msgtype/text 格式；飞书应用机器人交互卡片/对话式委托为规划项

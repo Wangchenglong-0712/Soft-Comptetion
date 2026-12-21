@@ -4,7 +4,7 @@
     conda activate dasai
     uvicorn app.main:app --reload --port 8000
 
-生产装配使用文件库（data/wait4you.db）+ DeepSeek 真实解析；
+生产装配使用文件库（历史库文件名 data/wait4you.db，保证已有数据兼容）+ DeepSeek 真实解析；
 前端构建产物（frontend/dist）存在时自动挂载为单端口静态站点。
 两端入口：用户端 /u（手机）、管理员端 /admin（PC，需口令）。
 测试通过 create_app(runtime=...) 注入内存库运行时。
@@ -78,7 +78,7 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
             poll_task.cancel()
 
     app = FastAPI(
-        title="wait4you · 替你等",
+        title="望航 WingWatch",
         description="实时机票盯守与官方链接购买辅助（先问后买、AI 不代付、全链路可审计）",
         version=__version__,
         lifespan=lifespan,

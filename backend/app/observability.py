@@ -31,7 +31,7 @@ _SKIP_LOG_PREFIXES = ("/assets/",)
 _SKIP_LOG_PATHS = {"/favicon.ico"}
 _EXTRA_LOG_FIELDS = ("request_id", "method", "path", "status", "duration_ms", "client")
 
-access_logger = logging.getLogger("wait4you.access")
+access_logger = logging.getLogger("wingwatch.access")
 error_logger = logging.getLogger("app.observability")
 
 
@@ -75,13 +75,13 @@ class TextLogFormatter(logging.Formatter):
 
 
 def configure_logging(settings) -> None:
-    """按配置初始化根日志处理器（幂等：重复调用只替换 wait4you 自有处理器）。"""
+    """按配置初始化根日志处理器（幂等：重复调用只替换 wingwatch 自有处理器）。"""
     root = logging.getLogger()
     for handler in list(root.handlers):
-        if getattr(handler, "_wait4you_handler", False):
+        if getattr(handler, "_wingwatch_handler", False):
             root.removeHandler(handler)
     handler = logging.StreamHandler(sys.stderr)
-    handler._wait4you_handler = True  # type: ignore[attr-defined]
+    handler._wingwatch_handler = True  # type: ignore[attr-defined]
     handler.setFormatter(JsonLogFormatter() if settings.log_json else TextLogFormatter())
     root.addHandler(handler)
     level = getattr(logging, str(settings.log_level).upper(), logging.INFO)

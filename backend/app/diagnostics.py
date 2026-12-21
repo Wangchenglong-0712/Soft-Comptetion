@@ -16,7 +16,8 @@ def sanitize_database_url(url: str) -> str:
 def collect_config_warnings(settings) -> list[str]:
     """返回不影响进程存活、但部署/日常使用需要关注的配置告警。"""
     warnings: list[str] = []
-    if settings.admin_token == "wait4you-admin":
+    # 兼容更名前旧默认口令，仍按“默认口令”告警
+    if settings.admin_token in {"wingwatch-admin", "wait4you-admin"}:
         warnings.append("ADMIN_TOKEN 仍为默认值，部署或公网访问前请修改")
     if not settings.real_flight_enabled:
         warnings.append("REAL_FLIGHT_ENABLED=false：用户端真实查价/真实巡检不会工作")

@@ -29,7 +29,7 @@ def _status_payload(engine) -> dict:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="python -m app.migrate", description="wait4you DB migrations")
+    parser = argparse.ArgumentParser(prog="python -m app.migrate", description="wingwatch DB migrations")
     parser.add_argument("command", choices=("status", "upgrade", "check"))
     args = parser.parse_args(argv)
     settings = get_settings()

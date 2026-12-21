@@ -22,7 +22,7 @@ _EVENT_TITLE = {
 
 # 单次事件级别的确认窗口覆盖（如同一线程链路的演示注入），线程/协程隔离，不改全局默认窗口
 _WINDOW_OVERRIDE: contextvars.ContextVar[int | None] = contextvars.ContextVar(
-    "w4u_confirm_window_override", default=None
+    "ww_confirm_window_override", default=None
 )
 
 

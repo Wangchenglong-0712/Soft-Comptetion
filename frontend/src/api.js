@@ -11,8 +11,9 @@ let userPromise = null
 
 function readStoredCreds() {
   try {
-    const userId = localStorage.getItem('w4u_uid')
-    const userSecret = localStorage.getItem('w4u_secret')
+    // 新品牌键优先；兼容品牌更名前存下的旧键（ww_ 为新键，w4u_ 为历史键）
+    const userId = localStorage.getItem('ww_uid') || localStorage.getItem('w4u_uid')
+    const userSecret = localStorage.getItem('ww_secret') || localStorage.getItem('w4u_secret')
     if (userId && userSecret) return { userId, userSecret }
   } catch {
     /* 隐私模式可能不可读，忽略 */
@@ -23,8 +24,10 @@ function readStoredCreds() {
 function storeCreds(creds) {
   userCreds = creds
   try {
-    localStorage.setItem('w4u_uid', creds.userId)
-    localStorage.setItem('w4u_secret', creds.userSecret)
+    localStorage.setItem('ww_uid', creds.userId)
+    localStorage.setItem('ww_secret', creds.userSecret)
+    localStorage.removeItem('w4u_uid')
+    localStorage.removeItem('w4u_secret')
   } catch {
     /* ignore */
   }
@@ -33,6 +36,8 @@ function storeCreds(creds) {
 function clearUserCreds() {
   userCreds = null
   try {
+    localStorage.removeItem('ww_uid')
+    localStorage.removeItem('ww_secret')
     localStorage.removeItem('w4u_uid')
     localStorage.removeItem('w4u_secret')
   } catch {
@@ -138,7 +143,7 @@ async function downloadCalendar(orderId) {
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
   a.href = url
-  a.download = `wait4you-order-${orderId}.ics`
+  a.download = `wingwatch-order-${orderId}.ics`
   document.body.appendChild(a)
   a.click()
   a.remove()
@@ -166,7 +171,7 @@ async function downloadMyData() {
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
   a.href = url
-  a.download = `wait4you-audit-${(pkg.user_id || 'me').slice(0, 12)}.json`
+  a.download = `wingwatch-audit-${(pkg.user_id || 'me').slice(0, 12)}.json`
   document.body.appendChild(a)
   a.click()
   a.remove()

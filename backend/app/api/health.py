@@ -22,7 +22,7 @@ router = APIRouter(tags=["ops"])
 @router.get("/health")
 def health() -> dict[str, str]:
     """存活探针（liveness）：不访问数据库，供负载均衡/进程守护使用。"""
-    return {"status": "ok", "service": "wait4you"}
+    return {"status": "ok", "service": "wingwatch"}
 
 
 @router.get("/ready")
@@ -48,7 +48,7 @@ def ready(rt: Runtime = Depends(get_runtime)):
     ready_ok = checks["database"] == "ok" and checks["schema"] == "ok"
     payload = {
         "status": "ready" if ready_ok else "not_ready",
-        "service": "wait4you",
+        "service": "wingwatch",
         "version": __version__,
         "schema_version": schema_version,
         "latest_schema_version": LATEST_VERSION,

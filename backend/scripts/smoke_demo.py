@@ -3,8 +3,8 @@
 用法（先在 backend/ 启动服务：uvicorn app.main:app --port 8000）：
     C:/miniconda3/envs/dasai/python.exe -X utf8 scripts/smoke_demo.py
 
-可用环境变量覆盖：W4U_BASE_URL（默认 http://127.0.0.1:8000）、
-W4U_ADMIN_TOKEN（默认 wait4you-admin，需与 backend/.env 的 ADMIN_TOKEN 一致）。
+可用环境变量覆盖：WINGWATCH_BASE_URL（默认 http://127.0.0.1:8000）、
+WINGWATCH_ADMIN_TOKEN（默认 wingwatch-admin，需与 backend/.env 的 ADMIN_TOKEN 一致）。
 
 彩排前跑一遍，链路健康才开演；任何一步失败立即退出码 1。
 """
@@ -19,9 +19,15 @@ import threading
 import httpx
 from websockets.sync.client import connect as ws_connect
 
-BASE = os.environ.get("W4U_BASE_URL", "http://127.0.0.1:8000").rstrip("/")
+BASE = (
+    os.environ.get("WINGWATCH_BASE_URL") or os.environ.get("W4U_BASE_URL", "http://127.0.0.1:8000")
+).rstrip("/")
 WS_URL = BASE.replace("http://", "ws://").replace("https://", "wss://") + "/ws"
-ADMIN_TOKEN = os.environ.get("W4U_ADMIN_TOKEN", "wait4you-admin")
+ADMIN_TOKEN = (
+    os.environ.get("WINGWATCH_ADMIN_TOKEN")
+    or os.environ.get("W4U_ADMIN_TOKEN")
+    or "wingwatch-admin"
+)
 
 MAIN_TEXT = "帮我蹲2月14日MU5108福州到成都的晚班机票，预算800，两张，2月10日前有效"
 SOON_TEXT = "帮我蹲后天MU5209福州到成都的特价机票，预算800，一张，出现先问我"

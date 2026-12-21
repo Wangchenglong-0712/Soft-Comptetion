@@ -424,6 +424,6 @@ def order_calendar(
         content=ics_text,
         media_type="text/calendar; charset=utf-8",
         headers={
-            "Content-Disposition": f'attachment; filename="wait4you-order-{order_id}.ics"'
+            "Content-Disposition": f'attachment; filename="wingwatch-order-{order_id}.ics"'
         },
     )
