@@ -9,7 +9,7 @@ from app.config import Settings
 from app.models import DecisionCard
 from app.runtime import build_runtime
 from app.services.notifier import MultiNotifier
-from app.services.webhook import WebhookNotifier
+from app.services.webhook import WebhookNotifier, is_feishu_webhook
 
 from factories import make_order
 
@@ -159,6 +159,56 @@ def test_multi_notifier_fans_out_reminders_with_isolation():
     reminder = {"stage": "day", "title": "今天出发", "body": "带好身份证"}
     multi.notify_reminder(order, reminder)
     assert ok_before.got == [reminder] and ok_after.got == [reminder]
+
+
+def test_is_feishu_webhook_detection():
+    assert is_feishu_webhook("https://open.feishu.cn/open-apis/bot/v2/hook/abc-123")
+    assert is_feishu_webhook("https://open.larksuite.com/open-apis/bot/v2/hook/abc-123")
+    assert not is_feishu_webhook("https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=x")
+    assert not is_feishu_webhook("https://oapi.dingtalk.com/robot/send?access_token=x")
+    assert not is_feishu_webhook("https://example.com/hook")
+    assert not is_feishu_webhook("")
+
+
+def test_feishu_webhook_uses_feishu_text_schema_for_card_and_reminder():
+    """飞书群机器人地址：决策卡与出行提醒都转换为飞书 msg_type/content.text 格式。"""
+    captured: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(request)
+        return httpx.Response(200, json={"code": 0, "msg": "success"})
+
+    notifier = WebhookNotifier(
+        "https://open.feishu.cn/open-apis/bot/v2/hook/abc-123",
+        http=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    order, card = _sample()
+
+    assert notifier.notify(order, card) is True
+    assert notifier.notify_reminder(
+        order,
+        {
+            "stage": "day",
+            "trip_date": "2027-02-14",
+            "title": "今天出发 · 2月14日",
+            "body": "今天出发！记得带身份证，充电宝随身不托运。",
+            "total": 12,
+            "done": 2,
+        },
+    ) is True
+
+    assert len(captured) == 2
+    card_body = json.loads(captured[0].content.decode("utf-8"))
+    assert set(card_body) == {"msg_type", "content"}
+    assert card_body["msg_type"] == "text"
+    assert "【替你等】蹲到了：福州-成都：降价出现！" in card_body["content"]["text"]
+    assert "¥780 × 2 张，共 ¥1560" in card_body["content"]["text"]
+
+    reminder_body = json.loads(captured[1].content.decode("utf-8"))
+    assert set(reminder_body) == {"msg_type", "content"}
+    assert reminder_body["msg_type"] == "text"
+    assert reminder_body["content"]["text"].startswith("【替你等 · 提醒助手】今天出发 · 2月14日")
+    assert "充电宝随身不托运" in reminder_body["content"]["text"]
 
 
 def test_webhook_does_not_emit_blocked_audit():

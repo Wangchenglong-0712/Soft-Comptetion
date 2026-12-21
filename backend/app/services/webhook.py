@@ -1,7 +1,10 @@
 """可选的真实推送通道：配置 NOTIFY_WEBHOOK_URL 后，决策卡与出行提醒会 POST 到群机器人/自建网关。
 
-请求体采用企业微信/钉钉/飞书群机器人通用的 {"msgtype": "text", "text": {"content": ...}} 结构，
-并附带 wait4you 结构化字段，方便自建网关二次分发（如 Bark / 短信 / App Push）。
+- 默认请求体采用企业微信/钉钉群机器人格式 {"msgtype": "text", "text": {"content": ...}}，
+  并附带 wait4you 结构化字段，方便自建网关二次分发（如 Bark / 短信 / App Push）；
+- 自动识别飞书/Lark 群机器人地址（open.feishu.cn / open.larksuite.com 的 /open-apis/bot/v2/hook/），
+  自动转换为飞书格式 {"msg_type": "text", "content": {"text": ...}}；
+- 飞书应用机器人（交互卡片回调/对话式委托）属于下一阶段交互入口扩展，见项目计划书。
 任何失败只记日志，绝不影响主链路。
 """
 
@@ -15,6 +18,20 @@ from app.models import DecisionCard, DelegationOrder
 from app.services.clock import utc_to_local
 
 logger = logging.getLogger(__name__)
+
+_FEISHU_HOSTS = ("open.feishu.cn", "open.larksuite.com")
+_FEISHU_HOOK_PATH = "/open-apis/bot/v2/hook/"
+
+
+def is_feishu_webhook(url: str) -> bool:
+    """判断是否飞书 / Lark 群机器人 Webhook 地址。"""
+    low = str(url or "").lower()
+    return any(host in low for host in _FEISHU_HOSTS) and _FEISHU_HOOK_PATH in low
+
+
+def build_feishu_text_message(content: str) -> dict:
+    """飞书自定义机器人文本消息格式（与企微/钉钉的 msgtype/text 结构不同）。"""
+    return {"msg_type": "text", "content": {"text": content}}
 
 
 def build_card_message(order: DelegationOrder, card: DecisionCard) -> dict:
@@ -65,15 +82,25 @@ def build_reminder_message(order: DelegationOrder, reminder: dict) -> dict:
 
 
 class WebhookNotifier:
-    """把决策卡与出行提醒推送到 NOTIFY_WEBHOOK_URL（不推拦截/内部事件）。"""
+    """把决策卡与出行提醒推送到 NOTIFY_WEBHOOK_URL（不推拦截/内部事件）。
+
+    支持企业微信/钉钉/自建网关（默认格式）与飞书/Lark 群机器人（按 URL 自动转换格式）。
+    """
 
     def __init__(self, url: str, *, http: httpx.Client | None = None, timeout: float = 3.0) -> None:
         self._url = url
         self._http = http or httpx.Client(timeout=timeout)
+        self._feishu = is_feishu_webhook(url)
+
+    def _format_payload(self, payload: dict) -> dict:
+        if not self._feishu:
+            return payload
+        content = str(((payload.get("text") or {}).get("content")) or "")
+        return build_feishu_text_message(content)
 
     def _post(self, payload: dict) -> bool:
         try:
-            response = self._http.post(self._url, json=payload)
+            response = self._http.post(self._url, json=self._format_payload(payload))
             response.raise_for_status()
             return True
         except (httpx.HTTPError, ValueError) as exc:
