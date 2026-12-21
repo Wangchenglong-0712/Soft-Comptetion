@@ -172,7 +172,7 @@ C:\miniconda3\envs\dasai\python.exe -X utf8 backend\scripts\smoke_demo.py
 ```
 backend/           FastAPI 后端（engines 五大引擎 / api 路由 / services 含 audit_chain·source_health·wait_insight / mock 演示集群 / scripts 自检 / tests）
 frontend/          Vue3 双端界面（src/views/UserView · AdminView，src/components/PriceTrendChart 等，public/ PWA 资源；含等待体检弹层、我的数据、审计链标记、来源健康面板）
-docs/项目计划书.md  国创赛风格项目计划书（执行摘要/背景与痛点/产品/市场/技术/商业模式/营销/团队/财务/风险/社会价值/路线图）
+docs/项目计划书.md  项目实施计划书（项目概述/需求分析/架构/数据模型/模块设计/接口/算法/安全/工程化/实施进度/测试验收/部署/风险/后续迭代）
 docs/设计方案.md    系统设计（架构/状态机/演示脚本/评审对照）
 docs/工程化说明.md  工程化：质量门禁/迁移/可观测性/就绪探针/配置校验/运维建议
 scripts/quality.ps1  本地质量门禁（compileall + 迁移 + pytest + 前端构建）
