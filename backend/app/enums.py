@@ -97,3 +97,4 @@ class ReceiptAction(str, Enum):
     EXECUTION_FAILED = "execution_failed"  # 官方渠道执行失败，回蹲守
     CARD_EXPIRED = "card_expired"  # 决策卡确认窗口超时，自动释放回蹲
     TRIP_REMINDER = "trip_reminder"  # 出行提醒助手：清单生成 / 订票成功 / 出发前提醒已推送
+    DATA_DELETED = "data_deleted"  # 用户行使数据主权：删除本人全部业务数据（仅保留匿名清理审计）

@@ -1,0 +1,628 @@
+"""可验证回执审计链 + 用户数据主权（W3 创新点 11）。
+
+设计要点：
+- 链按委托单维护（系统级清理审计归入 global 链），首条 prev_hash = "GENESIS"；
+- 公式：hash = sha256(prev_hash + "|" + canonical_json({order_id, action, detail, created_at}))；
+- 新增独立表 receipt_audit_chain / receipt_audit_state，不改旧 receipts 表结构；
+- 回执写入与链锚点、链头状态同事务提交；校验按回执 id 顺序重算，定位 broken_at；
+- 旧库兼容：仅当某条链完全没有任何链记录与链头状态时，才把既有回执视为旧数据一次性补链；
+- 用户数据主权：导出 JSON 审计包（附规范化 JSON 的 sha256 摘要）与删除（清理业务数据，
+  另写一条不含原始用户标识的匿名清理审计回执）。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Callable
+from datetime import datetime, timezone
+from typing import Any
+
+from sqlalchemy import delete, func, or_, select
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.enums import ReceiptAction
+from app.models import (
+    DecisionCard,
+    DelegationOrder,
+    FlightReminder,
+    Receipt,
+    ReceiptAuditChain,
+    ReceiptAuditState,
+    TripReminderDispatch,
+    User,
+)
+from app.services.clock import now_utc
+
+GENESIS = "GENESIS"
+
+
+def canonical_json(value: Any) -> str:
+    """规范化 JSON：键排序、紧凑分隔符、保留中文，保证跨进程可复现。"""
+    return json.dumps(
+        value,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        default=str,
+    )
+
+
+def _iso(value: datetime | None) -> str | None:
+    if value is None:
+        return None
+    if value.tzinfo is not None:
+        value = value.astimezone(timezone.utc).replace(tzinfo=None)
+    return value.isoformat()
+
+
+def _action_value(action: Any) -> str:
+    return action.value if isinstance(action, ReceiptAction) else str(action)
+
+
+def compute_receipt_hash(
+    prev_hash: str,
+    *,
+    order_id: int | None,
+    action: Any,
+    detail: dict | None,
+    created_at: datetime,
+) -> str:
+    """链式哈希：sha256(prev_hash + "|" + canonical_json({order_id, action, detail, created_at}))。"""
+    payload = {
+        "order_id": order_id,
+        "action": _action_value(action),
+        "detail": detail or {},
+        "created_at": _iso(created_at),
+    }
+    material = f"{prev_hash}|{canonical_json(payload)}"
+    return hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+
+def _chain_key(order_id: int | None) -> str:
+    return f"order:{order_id}" if order_id is not None else "global"
+
+
+def _order_filter(column, order_id: int | None):
+    return column.is_(None) if order_id is None else column == order_id
+
+
+def _chain_rows(session: Session, order_id: int | None) -> list[ReceiptAuditChain]:
+    return list(
+        session.scalars(
+            select(ReceiptAuditChain)
+            .where(_order_filter(ReceiptAuditChain.order_id, order_id))
+            .order_by(ReceiptAuditChain.id.asc())
+        ).all()
+    )
+
+
+def _receipt_rows(session: Session, order_id: int | None) -> list[Receipt]:
+    return list(
+        session.scalars(
+            select(Receipt)
+            .where(_order_filter(Receipt.order_id, order_id))
+            .order_by(Receipt.id.asc())
+        ).all()
+    )
+
+
+def append_chain_for_receipt(session: Session, receipt: Receipt) -> ReceiptAuditChain:
+    """为一条已 flush（有 id）的回执追加链锚点并推进链头状态。幂等。"""
+    existing = session.scalars(
+        select(ReceiptAuditChain).where(ReceiptAuditChain.receipt_id == receipt.id)
+    ).first()
+    if existing is not None:
+        return existing
+    if receipt.created_at is None:
+        receipt.created_at = now_utc()
+    order_id = receipt.order_id
+    latest = session.scalars(
+        select(ReceiptAuditChain)
+        .where(_order_filter(ReceiptAuditChain.order_id, order_id))
+        .order_by(ReceiptAuditChain.id.desc())
+        .limit(1)
+    ).first()
+    prev_hash = latest.hash if latest is not None else GENESIS
+    digest = compute_receipt_hash(
+        prev_hash,
+        order_id=order_id,
+        action=receipt.action,
+        detail=receipt.detail or {},
+        created_at=receipt.created_at,
+    )
+    row = ReceiptAuditChain(
+        receipt_id=receipt.id,
+        order_id=order_id,
+        prev_hash=prev_hash,
+        hash=digest,
+        created_at=receipt.created_at,
+    )
+    session.add(row)
+    key = _chain_key(order_id)
+    state = session.get(ReceiptAuditState, key)
+    if state is None:
+        state = ReceiptAuditState(
+            chain_key=key,
+            receipt_count=0,
+            head_hash=GENESIS,
+            updated_at=receipt.created_at,
+        )
+        session.add(state)
+    state.receipt_count = int(state.receipt_count or 0) + 1
+    state.head_hash = digest
+    state.updated_at = receipt.created_at
+    session.flush()
+    return row
+
+
+def backfill_legacy_chain(session: Session, order_id: int | None) -> int:
+    """旧库兼容：仅当链完全没有锚点与状态时，为既有回执一次性补链。返回补链条数。"""
+    if _chain_rows(session, order_id):
+        return 0
+    state = session.get(ReceiptAuditState, _chain_key(order_id))
+    if state is not None and int(state.receipt_count or 0) > 0:
+        return 0  # 链头状态存在但锚点全被删：这是篡改，绝不重新补链掩盖
+    receipts = _receipt_rows(session, order_id)
+    if not receipts:
+        return 0
+    for receipt in receipts:
+        append_chain_for_receipt(session, receipt)
+    return len(receipts)
+
+
+def _fail(
+    *,
+    order_id: int | None,
+    broken_at: int | None,
+    broken_at_index: int | None,
+    checked_count: int,
+    reason: str,
+    chain_head: str | None,
+) -> dict:
+    return {
+        "order_id": order_id,
+        "valid": False,
+        "broken_at": broken_at,
+        "broken_at_index": broken_at_index,
+        "checked_count": checked_count,
+        "reason": reason,
+        "chain_head": chain_head,
+    }
+
+
+def _verify_in_session(
+    session: Session, order_id: int | None, *, backfill: bool = True
+) -> dict:
+    if backfill:
+        backfill_legacy_chain(session, order_id)
+    receipts = _receipt_rows(session, order_id)
+    chains = _chain_rows(session, order_id)
+    state = session.get(ReceiptAuditState, _chain_key(order_id))
+    checked_count = len(receipts)
+    chains_by_receipt = {chain.receipt_id: chain for chain in chains}
+
+    prev_hash = GENESIS
+    for index, receipt in enumerate(receipts):
+        chain = chains_by_receipt.pop(receipt.id, None)
+        if chain is None:
+            return _fail(
+                order_id=order_id,
+                broken_at=receipt.id,
+                broken_at_index=index,
+                checked_count=checked_count,
+                reason="missing_chain_entry",
+                chain_head=prev_hash,
+            )
+        expected = compute_receipt_hash(
+            prev_hash,
+            order_id=receipt.order_id,
+            action=receipt.action,
+            detail=receipt.detail or {},
+            created_at=receipt.created_at,
+        )
+        if chain.prev_hash != prev_hash or chain.hash != expected or chain.order_id != receipt.order_id:
+            return _fail(
+                order_id=order_id,
+                broken_at=receipt.id,
+                broken_at_index=index,
+                checked_count=checked_count,
+                reason="hash_mismatch",
+                chain_head=prev_hash,
+            )
+        prev_hash = chain.hash
+
+    if chains_by_receipt:
+        # 锚点存在但对应回执缺失/被移到别的委托单：按锚点中的回执 id 定位
+        extra = min(chains_by_receipt)
+        return _fail(
+            order_id=order_id,
+            broken_at=extra,
+            broken_at_index=len(receipts),
+            checked_count=checked_count,
+            reason="missing_receipt",
+            chain_head=prev_hash,
+        )
+
+    if state is not None:
+        if int(state.receipt_count or 0) != len(receipts) or state.head_hash != prev_hash:
+            broken_at = receipts[-1].id if receipts else None
+            return _fail(
+                order_id=order_id,
+                broken_at=broken_at,
+                broken_at_index=len(receipts) - 1 if receipts else None,
+                checked_count=checked_count,
+                reason="state_mismatch",
+                chain_head=prev_hash,
+            )
+    return {
+        "order_id": order_id,
+        "valid": True,
+        "broken_at": None,
+        "broken_at_index": None,
+        "checked_count": checked_count,
+        "reason": None,
+        "chain_head": prev_hash if receipts else None,
+    }
+
+
+def _dt(value: datetime | None) -> str | None:
+    return _iso(value)
+
+
+class AuditChainService:
+    """审计链校验与用户数据主权（导出/删除）。"""
+
+    def __init__(
+        self, session_factory: sessionmaker, *, now_fn: Callable[[], datetime] | None = None
+    ) -> None:
+        self._session_factory = session_factory
+        self._now_fn = now_fn or now_utc
+
+    # ---- 校验 ----
+
+    def verify_order(self, order_id: int) -> dict:
+        """校验单个委托单的回执链；订单不存在抛 LookupError。"""
+        with self._session_factory.begin() as session:
+            if session.get(DelegationOrder, order_id) is None:
+                raise LookupError(f"委托单不存在: #{order_id}")
+            return _verify_in_session(session, order_id, backfill=True)
+
+    def verify_all(self) -> dict:
+        """管理员一键核验全部回执链（含系统级匿名清理审计链）。"""
+        with self._session_factory.begin() as session:
+            raw_ids = session.execute(select(Receipt.order_id).distinct()).all()
+            order_ids = sorted(
+                (row[0] for row in raw_ids), key=lambda value: (value is None, value or 0)
+            )
+            groups = [
+                _verify_in_session(session, order_id, backfill=True)
+                for order_id in order_ids
+            ]
+        broken = next((group for group in groups if not group["valid"]), None)
+        return {
+            "valid": broken is None,
+            "broken_at": broken["broken_at"] if broken else None,
+            "broken_order_id": broken["order_id"] if broken else None,
+            "checked_count": sum(group["checked_count"] for group in groups),
+            "groups": groups,
+        }
+
+    # ---- 用户数据主权：导出 ----
+
+    def export_user(self, user_id: str) -> dict:
+        """导出用户 JSON 审计包（只含本人数据，附规范化 JSON 的 sha256 摘要）。"""
+        exported_at = self._now_fn()
+        with self._session_factory.begin() as session:
+            user = session.get(User, user_id)
+            if user is None:
+                raise LookupError(f"用户不存在: {user_id}")
+            orders = list(
+                session.scalars(
+                    select(DelegationOrder)
+                    .where(DelegationOrder.user_id == user_id)
+                    .order_by(DelegationOrder.id.asc())
+                ).all()
+            )
+            order_ids = [order.id for order in orders]
+            if order_ids:
+                receipts = list(
+                    session.scalars(
+                        select(Receipt)
+                        .where(Receipt.order_id.in_(order_ids))
+                        .order_by(Receipt.id.asc())
+                    ).all()
+                )
+                chains = list(
+                    session.scalars(
+                        select(ReceiptAuditChain)
+                        .where(ReceiptAuditChain.order_id.in_(order_ids))
+                        .order_by(ReceiptAuditChain.id.asc())
+                    ).all()
+                )
+                cards = list(
+                    session.scalars(
+                        select(DecisionCard)
+                        .where(DecisionCard.order_id.in_(order_ids))
+                        .order_by(DecisionCard.id.asc())
+                    ).all()
+                )
+                reminders = list(
+                    session.scalars(
+                        select(FlightReminder)
+                        .where(FlightReminder.order_id.in_(order_ids))
+                        .order_by(FlightReminder.id.asc())
+                    ).all()
+                )
+                dispatches = list(
+                    session.scalars(
+                        select(TripReminderDispatch)
+                        .where(TripReminderDispatch.order_id.in_(order_ids))
+                        .order_by(TripReminderDispatch.id.asc())
+                    ).all()
+                )
+            else:
+                receipts, chains, cards, reminders, dispatches = [], [], [], [], []
+
+            verifications = []
+            for order_id in order_ids:
+                # 导出前同样兼容旧库补链，保证包内链锚点完整
+                backfill_legacy_chain(session, order_id)
+            if order_ids:
+                receipts = list(
+                    session.scalars(
+                        select(Receipt)
+                        .where(Receipt.order_id.in_(order_ids))
+                        .order_by(Receipt.id.asc())
+                    ).all()
+                )
+                chains = list(
+                    session.scalars(
+                        select(ReceiptAuditChain)
+                        .where(ReceiptAuditChain.order_id.in_(order_ids))
+                        .order_by(ReceiptAuditChain.id.asc())
+                    ).all()
+                )
+            for order_id in order_ids:
+                verifications.append(_verify_in_session(session, order_id, backfill=False))
+
+            data = {
+                "user": {"id": user.id, "created_at": _dt(user.created_at)},
+                "orders": [
+                    {
+                        "id": order.id,
+                        "target": order.target,
+                        "category": order.category.value,
+                        "conditions": order.conditions or {},
+                        "quantity": order.quantity,
+                        "budget_max": order.budget_max,
+                        "alternatives": order.alternatives or [],
+                        "allowed_channels": order.allowed_channels or [],
+                        "notify_policy": order.notify_policy.value,
+                        "status": order.status.value,
+                        "valid_until": _dt(order.valid_until),
+                        "payment_url": order.payment_url,
+                        "payment_total": order.payment_total,
+                        "payment_quantity": order.payment_quantity,
+                        "created_at": _dt(order.created_at),
+                        "updated_at": _dt(order.updated_at),
+                    }
+                    for order in orders
+                ],
+                "receipts": [
+                    {
+                        "id": receipt.id,
+                        "order_id": receipt.order_id,
+                        "action": receipt.action.value,
+                        "detail": receipt.detail or {},
+                        "created_at": _dt(receipt.created_at),
+                    }
+                    for receipt in receipts
+                ],
+                "receipt_audit_chain": [
+                    {
+                        "receipt_id": chain.receipt_id,
+                        "order_id": chain.order_id,
+                        "prev_hash": chain.prev_hash,
+                        "hash": chain.hash,
+                        "created_at": _dt(chain.created_at),
+                    }
+                    for chain in chains
+                ],
+                "cards": [
+                    {
+                        "id": card.id,
+                        "order_id": card.order_id,
+                        "event_id": card.event_id,
+                        "title": card.title,
+                        "price": card.price,
+                        "quantity": card.quantity,
+                        "status": card.status.value,
+                        "deadline_at": _dt(card.deadline_at),
+                        "alternatives": card.alternatives or [],
+                        "comparisons": card.comparisons or [],
+                        "reasons": card.reasons or [],
+                        "source_note": card.source_note,
+                        "weather": card.weather,
+                        "created_at": _dt(card.created_at),
+                    }
+                    for card in cards
+                ],
+                "reminders": [
+                    {
+                        "id": item.id,
+                        "order_id": item.order_id,
+                        "item_key": item.item_key,
+                        "title": item.title,
+                        "note": item.note,
+                        "category": item.category,
+                        "source": item.source,
+                        "done": item.done,
+                        "created_at": _dt(item.created_at),
+                        "updated_at": _dt(item.updated_at),
+                    }
+                    for item in reminders
+                ],
+                "trip_reminder_dispatches": [
+                    {
+                        "order_id": dispatch.order_id,
+                        "stage": dispatch.stage,
+                        "trip_date": dispatch.trip_date,
+                        "sent_at": _dt(dispatch.sent_at),
+                    }
+                    for dispatch in dispatches
+                ],
+            }
+            verification = {
+                "valid": all(item["valid"] for item in verifications),
+                "checked_count": sum(item["checked_count"] for item in verifications),
+                "orders": verifications,
+            }
+            body = {
+                "format": "wait4you-audit-export-v1",
+                "exported_at": _iso(exported_at),
+                "user_id": user_id,
+                "data": data,
+                "verification": verification,
+            }
+            digest = hashlib.sha256(canonical_json(body).encode("utf-8")).hexdigest()
+            return {
+                **body,
+                "digest_algorithm": "sha256",
+                "sha256": digest,
+            }
+
+    # ---- 用户数据主权：删除 ----
+
+    def delete_user_data(self, user_id: str) -> dict:
+        """清理用户全部业务数据并写一条匿名清理审计回执；用户身份随之注销。"""
+        with self._session_factory.begin() as session:
+            from app.services.receipt_service import record_receipt
+
+            user = session.get(User, user_id)
+            if user is None:
+                raise LookupError(f"用户不存在: {user_id}")
+            order_ids = list(
+                session.scalars(
+                    select(DelegationOrder.id).where(DelegationOrder.user_id == user_id)
+                ).all()
+            )
+            receipt_ids = (
+                list(
+                    session.scalars(
+                        select(Receipt.id).where(Receipt.order_id.in_(order_ids))
+                    ).all()
+                )
+                if order_ids
+                else []
+            )
+            counts = {
+                "orders": len(order_ids),
+                "receipts": len(receipt_ids),
+                "cards": 0,
+                "reminders": 0,
+                "trip_reminder_dispatches": 0,
+                "insight_reports": 0,
+            }
+            if order_ids:
+                counts["cards"] = int(
+                    session.scalar(
+                        select(func.count())
+                        .select_from(DecisionCard)
+                        .where(DecisionCard.order_id.in_(order_ids))
+                    )
+                    or 0
+                )
+                counts["reminders"] = int(
+                    session.scalar(
+                        select(func.count())
+                        .select_from(FlightReminder)
+                        .where(FlightReminder.order_id.in_(order_ids))
+                    )
+                    or 0
+                )
+                counts["trip_reminder_dispatches"] = int(
+                    session.scalar(
+                        select(func.count())
+                        .select_from(TripReminderDispatch)
+                        .where(TripReminderDispatch.order_id.in_(order_ids))
+                    )
+                    or 0
+                )
+                # W3 等待洞察报告（若表已启用）
+                try:
+                    from app.models import InsightReport
+
+                    counts["insight_reports"] = int(
+                        session.scalar(
+                            select(func.count())
+                            .select_from(InsightReport)
+                            .where(InsightReport.order_id.in_(order_ids))
+                        )
+                        or 0
+                    )
+                    session.execute(
+                        delete(InsightReport)
+                        .where(InsightReport.order_id.in_(order_ids))
+                        .execution_options(synchronize_session=False)
+                    )
+                except Exception:  # noqa: BLE001  # 兼容尚未迁移洞察表的旧库
+                    counts["insight_reports"] = 0
+                session.execute(
+                    delete(FlightReminder)
+                    .where(FlightReminder.order_id.in_(order_ids))
+                    .execution_options(synchronize_session=False)
+                )
+                session.execute(
+                    delete(TripReminderDispatch)
+                    .where(TripReminderDispatch.order_id.in_(order_ids))
+                    .execution_options(synchronize_session=False)
+                )
+                session.execute(
+                    delete(DecisionCard)
+                    .where(DecisionCard.order_id.in_(order_ids))
+                    .execution_options(synchronize_session=False)
+                )
+                chain_conditions = [ReceiptAuditChain.order_id.in_(order_ids)]
+                if receipt_ids:
+                    chain_conditions.append(ReceiptAuditChain.receipt_id.in_(receipt_ids))
+                session.execute(
+                    delete(ReceiptAuditChain)
+                    .where(or_(*chain_conditions))
+                    .execution_options(synchronize_session=False)
+                )
+                for order_id in order_ids:
+                    state = session.get(ReceiptAuditState, _chain_key(order_id))
+                    if state is not None:
+                        session.delete(state)
+                session.execute(
+                    delete(Receipt)
+                    .where(Receipt.order_id.in_(order_ids))
+                    .execution_options(synchronize_session=False)
+                )
+                session.execute(
+                    delete(DelegationOrder)
+                    .where(DelegationOrder.id.in_(order_ids))
+                    .execution_options(synchronize_session=False)
+                )
+            session.delete(user)
+            session.flush()
+
+            user_ref = hashlib.sha256(user_id.encode("utf-8")).hexdigest()[:16]
+            receipt = record_receipt(
+                session,
+                None,
+                ReceiptAction.DATA_DELETED,
+                {
+                    "reason": "user_requested_data_deletion",
+                    "user_ref": user_ref,
+                    "deleted": counts,
+                    # 明确记录用户已注销：原始 user_id 不落盘
+                },
+            )
+            return {
+                "status": "deleted",
+                "deleted": counts,
+                "audit_receipt_id": receipt.id,
+                "user_ref": user_ref,
+            }

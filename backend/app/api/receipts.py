@@ -1,6 +1,7 @@
-"""回执路由：审计视图。
+"""回执路由：审计视图与审计链校验。
 
 列表按角色：带 user_id + 用户凭证 = 用户端只看自己的回执；管理员 = 看全部。
+审计链一键核验（/receipts/verify）仅管理员可用。
 """
 
 from __future__ import annotations
@@ -8,12 +9,26 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends
 from sqlalchemy import select
 
-from app.api.deps import AuthContext, get_auth, get_runtime, require_admin_or_scoped
+from app.api.deps import (
+    AuthContext,
+    get_auth,
+    get_runtime,
+    require_admin,
+    require_admin_or_scoped,
+)
 from app.api.serialize import receipt_out
 from app.models import DelegationOrder, Receipt
 from app.runtime import Runtime
 
 router = APIRouter(prefix="/receipts", tags=["receipts"])
+
+
+@router.get("/verify")
+def verify_all_receipts(
+    _: None = Depends(require_admin), rt: Runtime = Depends(get_runtime)
+) -> dict:
+    """管理员一键核验全部委托单（含系统匿名清理审计）的回执链。"""
+    return rt.audit_chain.verify_all()
 
 
 @router.get("")

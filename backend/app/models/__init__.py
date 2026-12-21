@@ -1,5 +1,6 @@
 """数据模型包：import 本包即完成全部模型注册。"""
 
+from .audit_chain import ReceiptAuditChain, ReceiptAuditState
 from .base import Base
 from .decision_card import DecisionCard
 from .delegation_order import DelegationOrder
@@ -13,6 +14,8 @@ from .user import User
 
 __all__ = [
     "Base",
+    "ReceiptAuditChain",
+    "ReceiptAuditState",
     "DelegationOrder",
     "MonitorEvent",
     "DecisionCard",

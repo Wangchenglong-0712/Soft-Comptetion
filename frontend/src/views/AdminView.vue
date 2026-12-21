@@ -8,6 +8,8 @@ const orders = ref([])
 const receipts = ref([])
 const polls = ref([])
 const rightTab = ref('receipts')
+const auditResult = ref(null)
+const auditBusy = ref(false)
 const wsOk = ref(false)
 const feed = reactive([])
 let offMsg = null
@@ -37,6 +39,18 @@ async function refreshReceipts() {
 }
 async function refreshPolls() {
   polls.value = (await api.listPolls(20)).polls
+}
+
+async function verifyAllChains() {
+  if (auditBusy.value) return
+  auditBusy.value = true
+  try {
+    auditResult.value = await api.verifyAllReceipts()
+  } catch (e) {
+    pushFeed({ kind: 'error', title: `审计链核验失败：${e.message}`, meta: '' })
+  } finally {
+    auditBusy.value = false
+  }
 }
 
 function nowText() {
@@ -109,12 +123,14 @@ async function pollRealFlights() {
 async function resetDemo() {
   await api.resetDemo()
   feed.splice(0)
+  auditResult.value = null
   await Promise.all([refreshOrders(), refreshReceipts(), refreshPolls()])
 }
 
 async function seedDemo() {
   const res = await api.seedDemo()
   feed.splice(0)
+  auditResult.value = null
   pushFeed({
     kind: 'info',
     title: `已预置 ${res.orders.length} 条示例任务`,
@@ -171,6 +187,10 @@ function receiptSummary(r) {
   if (r.action === 'trip_reminder') {
     const stageLabel = { booked: '订票成功', eve: '出发前一天', day: '出发当天' }[d.stage] || ''
     return `${stageLabel ? stageLabel + ' · ' : ''}${d.title || '出行提醒已推送'}`
+  }
+  if (r.action === 'data_deleted') {
+    const c = d.deleted || {}
+    return `用户行使数据主权：清理 ${c.orders ?? 0} 条委托 / ${c.receipts ?? 0} 条回执（匿名审计 ${d.user_ref || ''}）`
   }
   if (r.action === 'matched') return (d.reasons || []).join('；')
   if (r.action === 'created') {
@@ -281,6 +301,7 @@ function logout() {
   orders.value = []
   receipts.value = []
   polls.value = []
+  auditResult.value = null
   feed.splice(0)
 }
 
@@ -408,10 +429,22 @@ onUnmounted(() => {
           </div>
         </div>
         <template v-if="rightTab === 'receipts'">
+          <div class="audit-bar">
+            <button class="chip-btn" :disabled="auditBusy" @click="verifyAllChains">
+              {{ auditBusy ? '正在核验…' : '🔒 一键核验审计链' }}
+            </button>
+            <span v-if="auditResult" class="audit-result" :class="{ bad: !auditResult.valid }">
+              <template v-if="auditResult.valid">审计链完整 ✓ · 共核验 {{ auditResult.checked_count }} 条回执</template>
+              <template v-else>审计链异常 ⚠ · 委托 #{{ auditResult.broken_order_id ?? '系统' }} 第 #{{ auditResult.broken_at }} 条回执校验失败</template>
+            </span>
+          </div>
           <div v-if="!receipts.length" class="empty">暂无记录</div>
           <div v-for="r in receipts" :key="r.id" class="r-row">
             <StatusBadge :status="r.action" />
-            <div class="r-body">{{ receiptSummary(r) }}</div>
+            <div class="r-body">
+              <div v-if="r.order_id" class="muted">委托 #{{ r.order_id }}</div>
+              {{ receiptSummary(r) }}
+            </div>
             <span class="ts">{{ r.created_at_local }}</span>
           </div>
         </template>
@@ -603,6 +636,17 @@ onUnmounted(() => {
   border-bottom: 1px solid var(--line);
 }
 .r-body { flex: 1; font-size: 12.5px; color: var(--text-2); min-width: 0; word-break: break-word; }
+
+.audit-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 2px 2px 10px;
+}
+.audit-result { font-size: 12px; color: var(--green); line-height: 1.45; }
+.audit-result.bad { color: var(--red); }
+.muted { font-size: 11.5px; color: var(--text-3); }
 
 .foot-note { text-align: center; font-size: 12px; color: var(--text-3); margin-top: 18px; }
 

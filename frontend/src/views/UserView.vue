@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { api, ensureUser, getUserCreds } from '../api'
+import { api, ensureUser, getUserCreds, resetUserIdentity } from '../api'
 import { connectWS, onWSMessage, onWSStatus } from '../ws'
 import StatusBadge from '../components/StatusBadge.vue'
 import DecisionCardItem from '../components/DecisionCardItem.vue'
@@ -64,10 +64,16 @@ const visiblePastCards = computed(() =>
 // 每条委托的回执时间线与价格走势（按需加载、展开即刷新）
 const expandedOrder = ref(null)
 const receiptsByOrder = ref({})
+const auditByOrder = ref({})
 const loadingReceipts = ref(null)
 const expandedTrend = ref(null)
 const trendsByOrder = ref({})
 const loadingTrend = ref(null)
+
+// 「我的数据」：导出 JSON 审计包 / 彻底删除（二次确认）
+const dataSheetOpen = ref(false)
+const dataBusy = ref('')
+const deleteArmed = ref(false)
 
 // 出行提醒助手（已成交机票单：乘机必备清单 + 定时提醒）
 const remindersByOrder = ref({})
@@ -250,10 +256,66 @@ async function loadReceipts(orderId) {
   try {
     const { receipts } = await api.orderReceipts(orderId)
     receiptsByOrder.value = { ...receiptsByOrder.value, [orderId]: receipts }
+    try {
+      const verification = await api.verifyOrderReceipts(orderId)
+      auditByOrder.value = { ...auditByOrder.value, [orderId]: verification }
+    } catch {
+      /* 审计链校验失败不阻塞回执展示；下次展开会重试 */
+    }
   } catch (e) {
     showToast(e.message || '回执加载失败')
   } finally {
     if (loadingReceipts.value === orderId) loadingReceipts.value = null
+  }
+}
+
+function openDataSheet() {
+  deleteArmed.value = false
+  dataSheetOpen.value = true
+}
+
+function closeDataSheet() {
+  if (dataBusy.value) return
+  dataSheetOpen.value = false
+  deleteArmed.value = false
+}
+
+async function exportMyData() {
+  if (dataBusy.value) return
+  dataBusy.value = 'export'
+  try {
+    const pkg = await api.downloadMyData()
+    showToast(`审计包已导出（${pkg.data.orders.length} 条委托 · ${pkg.data.receipts.length} 条回执）`)
+  } catch (e) {
+    showToast(e.message || '导出失败')
+  } finally {
+    dataBusy.value = ''
+  }
+}
+
+async function deleteMyData() {
+  if (dataBusy.value) return
+  dataBusy.value = 'delete'
+  try {
+    const res = await api.deleteMyData()
+    resetUserIdentity()
+    const creds = await ensureUser()
+    userId.value = creds.userId
+    receiptsByOrder.value = {}
+    auditByOrder.value = {}
+    remindersByOrder.value = {}
+    trendsByOrder.value = {}
+    expandedOrder.value = null
+    expandedTrend.value = null
+    deleteArmed.value = false
+    dataSheetOpen.value = false
+    connectWS({ userId: creds.userId, userSecret: creds.userSecret })
+    showToast(`已删除 ${res.deleted.orders} 条委托及全部记录，并生成新的匿名身份`)
+    await refresh()
+  } catch (e) {
+    showToast(e.message || '删除失败')
+  } finally {
+    dataBusy.value = ''
   }
 }
 
@@ -314,6 +376,8 @@ function receiptSummary(r) {
       return `下单没成功，已回蹲守：${d.reason || ''}`
     case 'trip_reminder':
       return d.title ? `出行提醒已推送：${d.title}` : '出行提醒已推送'
+    case 'data_deleted':
+      return '已按你的要求清理全部数据'
     default:
       return ''
   }
@@ -642,7 +706,10 @@ onUnmounted(() => {
           <p>你说一句，剩下的交给我</p>
         </div>
       </div>
-      <span class="conn"><i class="dot" :class="{ on: wsOk }" />{{ wsOk ? '在线' : '连接中' }}</span>
+      <div class="m-head-right">
+        <button class="data-link" @click="openDataSheet">我的数据</button>
+        <span class="conn"><i class="dot" :class="{ on: wsOk }" />{{ wsOk ? '在线' : '连接中' }}</span>
+      </div>
     </header>
 
     <div v-if="notifyPerm !== 'granted'" class="notify-bar" :class="notifyPerm">
@@ -718,12 +785,18 @@ onUnmounted(() => {
           <PriceTrendChart v-else :trend="trendsByOrder[o.id]" />
         </div>
         <div v-if="expandedOrder === o.id" class="receipts">
-          <div v-if="loadingReceipts === o.id" class="r-empty">正在加载记录…</div>
-          <div v-else-if="!(receiptsByOrder[o.id] || []).length" class="r-empty">还没有记录</div>
-          <div v-for="r in receiptsByOrder[o.id] || []" :key="r.id" class="r-row">
-            <StatusBadge :status="r.action" />
-            <div class="r-body">{{ receiptSummary(r) }}</div>
-            <span class="r-ts">{{ r.created_at_local }}</span>
+          <div v-if="loadingReceipts === o.id && !receiptsByOrder[o.id]" class="r-empty">正在加载记录…</div>
+          <div v-else>
+            <div v-if="auditByOrder[o.id]" class="audit-chip" :class="{ bad: auditByOrder[o.id].valid === false }">
+              <template v-if="auditByOrder[o.id].valid">审计链完整 ✓ · 已核验 {{ auditByOrder[o.id].checked_count }} 条回执</template>
+              <template v-else>审计链异常 ⚠ · 第 #{{ auditByOrder[o.id].broken_at }} 条回执校验失败</template>
+            </div>
+            <div v-if="!(receiptsByOrder[o.id] || []).length" class="r-empty">还没有记录</div>
+            <div v-for="r in receiptsByOrder[o.id] || []" :key="r.id" class="r-row">
+              <StatusBadge :status="r.action" />
+              <div class="r-body">{{ receiptSummary(r) }}</div>
+              <span class="r-ts">{{ r.created_at_local }}</span>
+            </div>
           </div>
         </div>
       </div>
@@ -756,12 +829,18 @@ onUnmounted(() => {
           <PriceTrendChart v-else :trend="trendsByOrder[o.id]" />
         </div>
         <div v-if="expandedOrder === o.id" class="receipts">
-          <div v-if="loadingReceipts === o.id" class="r-empty">正在加载记录…</div>
-          <div v-else-if="!(receiptsByOrder[o.id] || []).length" class="r-empty">还没有记录</div>
-          <div v-for="r in receiptsByOrder[o.id] || []" :key="r.id" class="r-row">
-            <StatusBadge :status="r.action" />
-            <div class="r-body">{{ receiptSummary(r) }}</div>
-            <span class="r-ts">{{ r.created_at_local }}</span>
+          <div v-if="loadingReceipts === o.id && !receiptsByOrder[o.id]" class="r-empty">正在加载记录…</div>
+          <div v-else>
+            <div v-if="auditByOrder[o.id]" class="audit-chip" :class="{ bad: auditByOrder[o.id].valid === false }">
+              <template v-if="auditByOrder[o.id].valid">审计链完整 ✓ · 已核验 {{ auditByOrder[o.id].checked_count }} 条回执</template>
+              <template v-else>审计链异常 ⚠ · 第 #{{ auditByOrder[o.id].broken_at }} 条回执校验失败</template>
+            </div>
+            <div v-if="!(receiptsByOrder[o.id] || []).length" class="r-empty">还没有记录</div>
+            <div v-for="r in receiptsByOrder[o.id] || []" :key="r.id" class="r-row">
+              <StatusBadge :status="r.action" />
+              <div class="r-body">{{ receiptSummary(r) }}</div>
+              <span class="r-ts">{{ r.created_at_local }}</span>
+            </div>
           </div>
         </div>
       </div>
@@ -927,6 +1006,40 @@ onUnmounted(() => {
           </div>
         </template>
         <p v-else class="r-empty">暂时拿不到提醒清单，请稍后再试</p>
+      </div>
+    </div>
+
+    <!-- 我的数据：导出 JSON 审计包 / 彻底删除 -->
+    <div v-if="dataSheetOpen" class="sheet-mask" @click.self="closeDataSheet">
+      <div class="sheet">
+        <div class="sheet-head">
+          <h2>我的数据</h2>
+          <button class="x" @click="closeDataSheet">✕</button>
+        </div>
+        <p class="data-tip">你的委托、回执、决策卡与提醒只属于这个匿名身份。你可以随时带走，也可以彻底删除。</p>
+        <div class="data-block">
+          <b>导出 JSON 审计包</b>
+          <p>含全部委托、回执、决策卡、提醒与回执审计链，并附 sha256 摘要，可离线校验完整性。</p>
+          <button class="btn ghost block" :disabled="!!dataBusy" @click="exportMyData">
+            {{ dataBusy === 'export' ? '正在打包…' : '导出我的数据' }}
+          </button>
+        </div>
+        <div class="data-block danger-zone">
+          <b>删除我的全部数据</b>
+          <p>将清理你的委托、提醒、回执与匿名身份，不可恢复；只保留一条不含原始身份标识的匿名清理审计。</p>
+          <button v-if="!deleteArmed" class="btn danger-outline block" :disabled="!!dataBusy" @click="deleteArmed = true">
+            删除我的全部数据
+          </button>
+          <div v-else class="data-confirm">
+            <span>真的要删除吗？此操作不可恢复。</span>
+            <div class="sheet-actions">
+              <button class="btn ghost" :disabled="!!dataBusy" @click="deleteArmed = false">再想想</button>
+              <button class="btn danger grow" :disabled="!!dataBusy" @click="deleteMyData">
+                {{ dataBusy === 'delete' ? '正在删除…' : '确认删除' }}
+              </button>
+            </div>
+          </div>
+        </div>
       </div>
     </div>
 
@@ -1292,4 +1405,41 @@ textarea:focus { border-color: var(--primary); background: #fff; }
 .sheet-actions { display: flex; gap: 10px; margin-top: 12px; }
 .sheet-actions .btn { padding: 12px 16px; }
 .grow { flex: 1; }
+
+.m-head-right { display: flex; align-items: center; gap: 10px; }
+.data-link {
+  font-size: 12.5px;
+  color: var(--text-2);
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 4px 10px;
+}
+.data-link:hover { color: var(--primary); border-color: var(--primary); }
+.audit-chip {
+  font-size: 12px;
+  color: var(--green);
+  background: var(--green-soft);
+  border-radius: 8px;
+  padding: 6px 9px;
+  margin-bottom: 8px;
+  line-height: 1.45;
+}
+.audit-chip.bad { color: var(--red); background: var(--red-soft); }
+.data-tip { font-size: 13px; color: var(--text-2); line-height: 1.6; margin-bottom: 12px; }
+.data-block {
+  background: var(--bg);
+  border-radius: 12px;
+  padding: 12px;
+  margin-bottom: 10px;
+}
+.data-block b { font-size: 14px; }
+.data-block p { font-size: 12.5px; color: var(--text-3); line-height: 1.55; margin: 5px 0 10px; }
+.data-block.danger-zone { background: var(--red-soft); }
+.data-block.danger-zone b { color: var(--red); }
+.data-confirm { font-size: 13px; color: var(--red); font-weight: 600; line-height: 1.5; }
+.btn.danger { background: var(--red); color: #fff; }
+.btn.danger:hover:not(:disabled) { background: #b91c1c; }
+.btn.danger-outline { background: #fff; color: var(--red); border: 1px solid #f3b5b5; }
+.btn.danger-outline:hover:not(:disabled) { background: var(--red-soft); }
 </style>

@@ -248,6 +248,18 @@ def order_receipts(
         return {"receipts": [receipt_out(r) for r in receipts]}
 
 
+@router.get("/{order_id}/receipts/verify")
+def verify_order_receipts(
+    order_id: int, auth: AuthContext = Depends(get_auth), rt: Runtime = Depends(get_runtime)
+) -> dict:
+    """核验单张委托单的回执审计链：返回 valid / broken_at / checked_count。"""
+    load_owned_order(rt, order_id, auth)
+    try:
+        return rt.audit_chain.verify_order(order_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
 @router.get("/{order_id}/price-trend")
 def order_price_trend(
     order_id: int,

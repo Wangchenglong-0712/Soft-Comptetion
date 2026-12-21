@@ -20,6 +20,8 @@ from app.models import (
     FlightReminder,
     MonitorEvent,
     Receipt,
+    ReceiptAuditChain,
+    ReceiptAuditState,
     TripReminderDispatch,
 )
 from app.runtime import Runtime
@@ -101,6 +103,8 @@ def _reset_demo_locked(rt: Runtime) -> None:
     with rt.session_factory.begin() as session:
         for model in (
             DecisionCard,
+            ReceiptAuditChain,
+            ReceiptAuditState,
             Receipt,
             MonitorEvent,
             FlightReminder,

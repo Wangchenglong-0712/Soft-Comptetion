@@ -25,6 +25,7 @@ from app.mock import (
     MockScalperSource,
     MockTicketService,
 )
+from app.services.audit_chain import AuditChainService
 from app.services.event_bus import EventBus
 from app.services.llm_client import DeepSeekClient
 from app.services.notifier import MultiNotifier
@@ -50,6 +51,7 @@ class Runtime:
     ws_notifier: WSNotifier
     parser: OrderParser
     order_service: OrderService
+    audit_chain: AuditChainService
     user_service: UserService
     rate_limiter: RateLimiter
     notifier: Any  # WSNotifier 或 MultiNotifier（WS + 可选 Webhook）
@@ -82,6 +84,7 @@ def build_runtime(
     llm = DeepSeekClient(settings) if (with_llm and settings.deepseek_api_key) else None
     parser = OrderParser(llm)
     order_service = OrderService(session_factory)
+    audit_chain = AuditChainService(session_factory)
     user_service = UserService(session_factory)
     rate_limiter = RateLimiter()
 
@@ -154,6 +157,7 @@ def build_runtime(
         ws_notifier=ws_notifier,
         parser=parser,
         order_service=order_service,
+        audit_chain=audit_chain,
         user_service=user_service,
         rate_limiter=rate_limiter,
         notifier=notifier,

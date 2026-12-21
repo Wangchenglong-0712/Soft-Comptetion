@@ -53,6 +53,11 @@ export function getUserCreds() {
   return userCreds
 }
 
+/** 清除本机匿名身份（「我的数据」删除后由服务端注销，前端重新注册新身份）。 */
+export function resetUserIdentity() {
+  clearUserCreds()
+}
+
 /** 确保已有匿名用户身份（没有则注册一个并落 localStorage）。 */
 export async function ensureUser() {
   const existing = getUserCreds()
@@ -140,6 +145,35 @@ async function downloadCalendar(orderId) {
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
+/** 下载「我的数据」JSON 审计包（需用户凭证）。 */
+async function downloadMyData() {
+  await ensureUser()
+  const res = await fetch(`${BASE}/me/export`, { headers: authHeaders() })
+  if (!res.ok) {
+    let detail = res.statusText
+    try {
+      const data = await res.json()
+      if (data && data.detail) detail = data.detail
+    } catch {
+      /* ignore */
+    }
+    const err = new Error(typeof detail === 'string' ? detail : JSON.stringify(detail))
+    err.status = res.status
+    throw err
+  }
+  const pkg = await res.json()
+  const blob = new Blob([JSON.stringify(pkg, null, 2)], { type: 'application/json' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = `wait4you-audit-${(pkg.user_id || 'me').slice(0, 12)}.json`
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+  return pkg
+}
+
 const q = encodeURIComponent
 const userOpt = (extra = {}) => ({ ...extra, user: true })
 
@@ -158,7 +192,10 @@ export const api = {
   confirmPayment: (id) => request(`/orders/${id}/payment/confirm`, userOpt({ method: 'POST' })),
   abandonPayment: (id) => request(`/orders/${id}/payment/abandon`, userOpt({ method: 'POST' })),
   orderReceipts: (id) => request(`/orders/${id}/receipts`, userOpt()),
+  verifyOrderReceipts: (id) => request(`/orders/${id}/receipts/verify`, userOpt()),
   priceTrend: (id) => request(`/orders/${id}/price-trend`, userOpt()),
+  downloadMyData,
+  deleteMyData: () => request('/me/data', userOpt({ method: 'DELETE', body: { confirm: true } })),
   // 出行提醒助手（已成交机票单：乘机必备清单 + 定时提醒）
   getReminders: (id) => request(`/orders/${id}/reminders`, userOpt()),
   addReminderItem: (id, title, note = '') =>
@@ -180,6 +217,7 @@ export const api = {
       userId ? userOpt() : {},
     ),
   listPolls: (limit = 20) => request(`/flight/polls?limit=${limit}`),
+  verifyAllReceipts: () => request('/receipts/verify'),
   // 管理员端：演示工具（需口令）
   inject: (scenario) => request(`/demo/inject/${scenario}`, { method: 'POST' }),
   resetDemo: () => request('/demo/reset', { method: 'POST' }),
