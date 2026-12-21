@@ -25,17 +25,25 @@ from app.mock import (
     MockScalperSource,
     MockTicketService,
 )
+from app.services.ai_assistant import AIAssistantService
+from app.services.ai_audit import AIAuditService
 from app.services.audit_chain import AuditChainService
+from app.services.channel_bot import ChannelBotService, FeishuClient
 from app.services.event_bus import EventBus
 from app.services.flight_fees import PRICE_BASIS_FINAL, PRICE_BASIS_TICKET, FlightFeeRule
-from app.services.llm_client import DeepSeekClient
+from app.services.llm_client import DeepSeekClient, VisionClient
+from app.services.local_ai import LocalAIEngine
 from app.services.notifier import MultiNotifier
 from app.services.order_service import OrderService
+from app.services.preference_memory import PreferenceMemoryService
+from app.services.price_forecast import PriceForecastService
 from app.services.rate_limit import RateLimiter
 from app.services.real_flight import FlyAISource, RealFlightPoller
 from app.services.reminder_assistant import ReminderAssistant
+from app.services.shared_delegation import SharedDelegationService
 from app.services.source_health import SourceHealthTracker
 from app.services.sweeper import Sweeper
+from app.services.trip_planning import TripPlanningService
 from app.services.user_service import UserService
 from app.services.wait_insight import WaitInsightService
 from app.services.weather import AmapWeatherClient
@@ -71,6 +79,18 @@ class Runtime:
     mock_flight: MockFlightService
     scalper: MockScalperSource
     injector: DemoInjector
+    # ---- AI+ 能力服务（P1/P2） ----
+    ai_audit: AIAuditService
+    local_ai: LocalAIEngine
+    assistant: AIAssistantService
+    preferences: PreferenceMemoryService
+    forecast: PriceForecastService
+    trip_planning: TripPlanningService
+    shared_delegation: SharedDelegationService
+    channel_bot: ChannelBotService
+    feishu_client: FeishuClient
+    llm: DeepSeekClient | None
+    vision: VisionClient | None
 
 
 def build_runtime(
@@ -208,6 +228,53 @@ def build_runtime(
     # 看板时间线：所有原始事件（含黄牛）都广播给前端
     bus.subscribe(ws_notifier.push_event)
 
+    # ---------- AI+ 能力装配（P1/P2）：云端不可用时自动降级本地模型/规则 ----------
+    local_ai = LocalAIEngine(enabled=settings.local_ai_enabled)
+    ai_audit = AIAuditService(session_factory, enabled=settings.ai_audit_enabled)
+    preferences = PreferenceMemoryService(session_factory, enabled=settings.ai_preference_enabled)
+    vision = VisionClient(settings) if settings.ai_vision_api_key else None
+    assistant = AIAssistantService(
+        settings,
+        parser=parser,
+        llm=llm,
+        vision=vision,
+        local_engine=local_ai,
+        preferences=preferences,
+        audit=ai_audit,
+    )
+    forecast = PriceForecastService(
+        session_factory,
+        enabled=settings.ai_forecast_enabled,
+        history_days=settings.ai_forecast_history_days,
+        price_basis=price_basis,
+        local_engine=local_ai,
+    )
+    trip_planning = TripPlanningService(
+        session_factory,
+        settings,
+        weather_client=weather_client,
+        llm=llm,
+        vision=vision,
+        local_engine=local_ai,
+        audit=ai_audit,
+    )
+    shared_delegation = SharedDelegationService(
+        session_factory,
+        order_service=order_service,
+        local_engine=local_ai,
+        enabled=settings.ai_shared_delegation_enabled,
+        code_ttl_hours=settings.share_code_ttl_hours,
+    )
+    feishu_client = FeishuClient(settings)
+    channel_bot = ChannelBotService(
+        session_factory,
+        settings,
+        order_service=order_service,
+        assistant=assistant,
+        audit=ai_audit,
+        feishu=feishu_client,
+    )
+
     return Runtime(
         settings=settings,
         session_factory=session_factory,
@@ -233,4 +300,15 @@ def build_runtime(
         mock_flight=mock_flight,
         scalper=scalper,
         injector=injector,
+        ai_audit=ai_audit,
+        local_ai=local_ai,
+        assistant=assistant,
+        preferences=preferences,
+        forecast=forecast,
+        trip_planning=trip_planning,
+        shared_delegation=shared_delegation,
+        channel_bot=channel_bot,
+        feishu_client=feishu_client,
+        llm=llm,
+        vision=vision,
     )

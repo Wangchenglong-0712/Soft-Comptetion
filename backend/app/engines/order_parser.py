@@ -161,6 +161,18 @@ def _extract_route(text: str) -> str | None:
         return None
     origin, dest = m.group(1), m.group(2)
     origin = re.sub(r"^(从|由)", "", origin)
+
+    def _clean_city(value: str) -> str:
+        # 规则正则可能把“晚班/直飞/的”等修饰词吞进城市名（如“成都的晚班”）
+        cleaned = value
+        for _ in range(3):
+            cleaned = re.sub(
+                r"的?(?:特价|直飞|中转|晚班|早班|午班|往返|双程|来回|的)+$", "", cleaned
+            )
+        return cleaned
+
+    origin = _clean_city(origin)
+    dest = _clean_city(dest)
     if origin == dest or not origin or not dest:
         return None
     return f"{origin}-{dest}"

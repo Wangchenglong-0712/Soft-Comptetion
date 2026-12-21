@@ -23,7 +23,22 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
 
 from app import __version__
-from app.api import cards, demo, flight, health, me, orders, receipts, reminders, status, users, ws
+from app.api import (
+    ai,
+    bots,
+    cards,
+    demo,
+    flight,
+    health,
+    me,
+    orders,
+    receipts,
+    reminders,
+    shares,
+    status,
+    users,
+    ws,
+)
 from app.api.deps import require_admin
 from app.db import build_engine, init_db, make_session_factory
 from app.diagnostics import collect_config_warnings, sanitize_database_url
@@ -96,6 +111,9 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
     app.include_router(cards.router, prefix="/api")
     app.include_router(receipts.router, prefix="/api")
     app.include_router(me.router, prefix="/api")
+    app.include_router(ai.router, prefix="/api")
+    app.include_router(shares.router, prefix="/api")
+    app.include_router(bots.router, prefix="/api")
     app.include_router(status.router, prefix="/api")
     # 管理员端专用：演示工具、真实巡检查询（需 X-Admin-Token）
     app.include_router(demo.router, prefix="/api", dependencies=[Depends(require_admin)])
@@ -118,6 +136,7 @@ def _mount_spa(app: FastAPI) -> None:
     pwa_files = {
         "manifest.webmanifest": "application/manifest+json",
         "icon.svg": "image/svg+xml",
+        "sw.js": "application/javascript; charset=utf-8",
     }
     for filename, media_type in pwa_files.items():
         file_path = FRONTEND_DIST / filename

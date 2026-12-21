@@ -1,0 +1,288 @@
+"""AI 价格预测 / 最佳蹲守时机评分（P1-5）。
+
+纯本地统计学习（线性趋势回归 + 历史分位 + 波动率），零外部依赖、零网络：
+- 只读取同航线/同日期集合/同价格口径（默认含税估算 final）的历史巡检快照；
+- 输出可解释因子（当前分位、趋势斜率、样本置信度）与 0-100 时机评分；
+- 明确声明「基于历史估算，不构成保证」，绝不自动下单或改单。
+"""
+
+from __future__ import annotations
+
+import logging
+import statistics
+from collections import defaultdict
+from datetime import timedelta
+
+from sqlalchemy import select
+from sqlalchemy.orm import sessionmaker
+
+from app.models import DelegationOrder, FlightPriceSnapshot
+from app.services.clock import now_utc, utc_to_local
+from app.services.flight_fees import PRICE_BASIS_FINAL
+from app.services.local_ai import LocalAIEngine
+from app.services.price_trend import _order_dates
+
+logger = logging.getLogger(__name__)
+
+DISCLAIMER = "基于历史报价统计估算，不构成价格保证；实际价格与余票以飞猪官方页面为准"
+
+
+class PriceForecastError(ValueError):
+    """委托单不支持价格预测（如非机票）。"""
+
+
+def _clamp(value: float, low: float, high: float) -> float:
+    return max(low, min(high, value))
+
+
+def _linear_fit(points: list[tuple[float, float]]) -> tuple[float, float]:
+    """最小二乘拟合 y = intercept + slope * x；样本不足返回 (最后值, 0)。"""
+    if not points:
+        return 0.0, 0.0
+    if len(points) == 1:
+        return points[0][1], 0.0
+    n = len(points)
+    mean_x = sum(x for x, _ in points) / n
+    mean_y = sum(y for _, y in points) / n
+    denom = sum((x - mean_x) ** 2 for x, _ in points)
+    if denom == 0:
+        return mean_y, 0.0
+    slope = sum((x - mean_x) * (y - mean_y) for x, y in points) / denom
+    intercept = mean_y - slope * mean_x
+    return intercept, slope
+
+
+class PriceForecastService:
+    def __init__(
+        self,
+        session_factory: sessionmaker,
+        *,
+        enabled: bool = True,
+        history_days: int = 30,
+        price_basis: str = PRICE_BASIS_FINAL,
+        local_engine: LocalAIEngine | None = None,
+        now_fn=None,
+    ) -> None:
+        self._session_factory = session_factory
+        self._enabled = enabled
+        self._history_days = max(7, int(history_days))
+        self._price_basis = price_basis
+        self._local = local_engine or LocalAIEngine()
+        self._now_fn = now_fn or now_utc
+
+    def _empty_report(self, order: DelegationOrder, reason: str = "暂无足够历史报价") -> dict:
+        return {
+            "order_id": order.id,
+            "route": (order.conditions or {}).get("route"),
+            "price_basis": self._price_basis,
+            "enabled": self._enabled,
+            "sufficient_data": False,
+            "sample_count": 0,
+            "current_price": None,
+            "history_low": None,
+            "history_high": None,
+            "history_median": None,
+            "deal_score": None,
+            "buy_score": None,
+            "recommendation": "insufficient_data",
+            "recommendation_label": "样本不足",
+            "confidence": "low",
+            "trend": {"direction": "flat", "slope_per_day": 0.0, "change_pct": 0.0},
+            "forecast_next_days": [],
+            "factors": [],
+            "narrative": reason,
+            "disclaimer": DISCLAIMER,
+            "model": "local-linear-v1",
+            "source": "local_model",
+        }
+
+    def build_forecast(self, order_id: int) -> dict:
+        with self._session_factory() as session:
+            order = session.get(DelegationOrder, order_id)
+            if order is None:
+                raise LookupError(f"委托单不存在: #{order_id}")
+            if order.category.value != "flight":
+                raise PriceForecastError("仅机票委托支持 AI 价格预测")
+            cond = order.conditions or {}
+            route = cond.get("route")
+            if not route:
+                return self._empty_report(order, "委托单缺少航线信息，无法做价格预测")
+            cutoff = self._now_fn() - timedelta(days=self._history_days)
+            stmt = (
+                select(FlightPriceSnapshot)
+                .where(
+                    FlightPriceSnapshot.route == route,
+                    FlightPriceSnapshot.checked_at >= cutoff,
+                    FlightPriceSnapshot.price_basis == self._price_basis,
+                )
+                .order_by(FlightPriceSnapshot.checked_at.asc(), FlightPriceSnapshot.id.asc())
+            )
+            wanted_dates = _order_dates(cond)
+            if wanted_dates:
+                stmt = stmt.where(FlightPriceSnapshot.date.in_(sorted(wanted_dates)))
+            rows = list(session.scalars(stmt).all())
+
+        if not rows:
+            return self._empty_report(order)
+
+        # 按本地自然日聚合当日最低价，得到日级价格序列（更稳健、可解释）
+        daily: dict[str, int] = {}
+        latest_row = rows[-1]
+        for row in rows:
+            day_key = utc_to_local(row.checked_at).date().isoformat()
+            price = int(row.min_price)
+            if day_key not in daily or price < daily[day_key]:
+                daily[day_key] = price
+        days_sorted = sorted(daily.items())
+        prices = [price for _, price in days_sorted]
+        current = int(latest_row.min_price)
+        history_low = min(min(prices), current)
+        history_high = max(max(prices), current)
+        history_median = int(round(statistics.median(prices + [current])))
+
+        first_date = days_sorted[0][0]
+        from datetime import date as date_cls
+
+        first_day = date_cls.fromisoformat(first_date)
+        points: list[tuple[float, float]] = [
+            (float((date_cls.fromisoformat(day) - first_day).days), float(price))
+            for day, price in days_sorted
+        ]
+        intercept, slope = _linear_fit(points)
+        last_x = points[-1][0]
+        slope_pct = (slope / history_median * 100.0) if history_median else 0.0
+        if slope_pct <= -1.0:
+            direction = "down"
+        elif slope_pct >= 1.0:
+            direction = "up"
+        else:
+            direction = "flat"
+
+        # 价格分位分（越低越好）
+        if history_high > history_low:
+            price_score = _clamp(
+                (history_high - current) / (history_high - history_low) * 100.0, 0.0, 100.0
+            )
+        else:
+            price_score = 60.0
+        # 趋势紧迫度：上涨表示现在买更有利；下跌可再等
+        if direction == "up":
+            trend_score = 82.0
+        elif direction == "down":
+            trend_score = 28.0
+        else:
+            trend_score = 50.0
+        # 创新低动量加分
+        momentum_score = 100.0 if current <= history_low else 0.0
+        buy_score = int(round(_clamp(0.65 * price_score + 0.2 * trend_score + 0.15 * momentum_score, 0, 100)))
+        buy_score = int(_clamp(buy_score, 1, 99))  # 避免极端 0/100 的过度确定感
+        if buy_score >= 70:
+            recommendation, label = "buy_now", "可考虑尽早锁定"
+        elif buy_score >= 45:
+            recommendation, label = "watch", "继续观察，保持预算提醒"
+        else:
+            recommendation, label = "wait", "可再等降价或放宽日期/时段"
+
+        sample_count = len(rows)
+        span_days = len(days_sorted)
+        if sample_count >= 10 and span_days >= 3:
+            confidence = "high"
+        elif sample_count >= 4:
+            confidence = "medium"
+        else:
+            confidence = "low"
+        sufficient = sample_count >= 3
+
+        # 未来 5 天线性外推（封顶在历史区间合理范围内，仅作趋势参考）
+        forecast_days: list[dict] = []
+        last_day = date_cls.fromisoformat(days_sorted[-1][0])
+        for offset in range(1, 6):
+            predicted = intercept + slope * (last_x + offset)
+            if history_high > history_low:
+                predicted = _clamp(predicted, history_low * 0.9, history_high * 1.1)
+            predicted = max(0.0, predicted)
+            forecast_days.append(
+                {
+                    "date": (last_day + timedelta(days=offset)).isoformat(),
+                    "predicted_price": int(round(predicted)),
+                }
+            )
+
+        vs_low = current - history_low
+        factors = [
+            {
+                "key": "price_position",
+                "label": "历史价格位置",
+                "value": f"¥{current} / 区间 ¥{history_low}–¥{history_high}",
+                "impact": round(price_score, 1),
+                "detail": "越接近历史低位，价格分位分越高",
+            },
+            {
+                "key": "trend",
+                "label": "近期趋势",
+                "value": {"up": "上行", "down": "下行", "flat": "平稳"}[direction]
+                + f"（约 {slope_pct:+.1f}%/日）",
+                "impact": round(trend_score, 1),
+                "detail": "上行趋势提升现在锁定的紧迫度；下行趋势可继续等待",
+            },
+            {
+                "key": "momentum",
+                "label": "是否创新低",
+                "value": "已追平/低于历史最低" if vs_low <= 0 else f"高于历史最低 ¥{vs_low}",
+                "impact": momentum_score,
+                "detail": "创新低时给出动量加分",
+            },
+            {
+                "key": "sample",
+                "label": "样本置信度",
+                "value": f"{sample_count} 条报价 / {span_days} 天",
+                "impact": {"high": 100, "medium": 60, "low": 30}[confidence],
+                "detail": "样本越多、跨度越长，参考价值越高",
+            },
+        ]
+        facts = {
+            "current_price": current,
+            "history_low": history_low,
+            "history_high": history_high,
+            "history_median": history_median,
+            "buy_score": buy_score,
+            "recommendation": recommendation,
+            "direction": direction,
+        }
+        narrative = self._local.narrate_forecast(facts)
+        if not sufficient:
+            narrative = "历史报价样本较少，" + narrative
+        return {
+            "order_id": order.id,
+            "route": route,
+            "price_basis": self._price_basis,
+            "enabled": self._enabled,
+            "sufficient_data": sufficient,
+            "sample_count": sample_count,
+            "days_span": span_days,
+            "history_days": self._history_days,
+            "current_price": current,
+            "latest_checked_at_local": utc_to_local(latest_row.checked_at).strftime("%m-%d %H:%M"),
+            "history_low": history_low,
+            "history_high": history_high,
+            "history_median": history_median,
+            "deal_score": int(round(price_score)),
+            "buy_score": buy_score,
+            "recommendation": recommendation,
+            "recommendation_label": label,
+            "confidence": confidence,
+            "trend": {
+                "direction": direction,
+                "slope_per_day": round(slope, 2),
+                "change_pct": round(slope_pct, 2),
+            },
+            "forecast_next_days": forecast_days,
+            "factors": factors,
+            "narrative": narrative,
+            "disclaimer": DISCLAIMER,
+            "model": "local-linear-v1",
+            "source": "local_model",
+        }
+
+
+__all__ = ["PriceForecastService", "PriceForecastError", "DISCLAIMER"]

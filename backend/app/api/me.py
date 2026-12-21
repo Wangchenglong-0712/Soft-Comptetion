@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.api.deps import AuthContext, get_auth, get_runtime
 from app.runtime import Runtime
+from app.services.preference_memory import PreferenceError
 
 router = APIRouter(prefix="/me", tags=["me"])
 
@@ -63,5 +64,109 @@ def delete_my_data(
         )
     try:
         return rt.audit_chain.delete_user_data(target)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+# ---------- 长期偏好记忆（P1-6）：显式查看 / 编辑 / 清空 / 重新学习 ----------
+
+
+class PreferenceUpdateRequest(BaseModel):
+    entries: dict = Field(default_factory=dict)
+
+
+@router.get("/preferences")
+def get_preferences(
+    user_id: str | None = None,
+    auth: AuthContext = Depends(get_auth),
+    rt: Runtime = Depends(get_runtime),
+) -> dict:
+    target = _resolve_target_user(auth, user_id)
+    return {"preferences": rt.preferences.get_profile(target)}
+
+
+@router.put("/preferences")
+def update_preferences(
+    body: PreferenceUpdateRequest,
+    user_id: str | None = None,
+    auth: AuthContext = Depends(get_auth),
+    rt: Runtime = Depends(get_runtime),
+) -> dict:
+    target = _resolve_target_user(auth, user_id)
+    try:
+        profile = rt.preferences.update_manual(target, body.entries)
+    except PreferenceError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"preferences": profile}
+
+
+@router.delete("/preferences")
+def clear_preferences(
+    user_id: str | None = None,
+    pause_learning: bool = True,
+    auth: AuthContext = Depends(get_auth),
+    rt: Runtime = Depends(get_runtime),
+) -> dict:
+    target = _resolve_target_user(auth, user_id)
+    profile = rt.preferences.clear(target, pause_learning=pause_learning)
+    return {"preferences": profile}
+
+
+@router.post("/preferences/refresh")
+def refresh_preferences(
+    user_id: str | None = None,
+    auth: AuthContext = Depends(get_auth),
+    rt: Runtime = Depends(get_runtime),
+) -> dict:
+    target = _resolve_target_user(auth, user_id)
+    return {"preferences": rt.preferences.refresh(target)}
+
+
+@router.get("/preferences/defaults")
+def preference_defaults(
+    user_id: str | None = None,
+    auth: AuthContext = Depends(get_auth),
+    rt: Runtime = Depends(get_runtime),
+) -> dict:
+    target = _resolve_target_user(auth, user_id)
+    return rt.preferences.suggest_defaults(target)
+
+
+# ---------- 跨应用绑定（P1-7 飞书机器人） ----------
+
+
+@router.post("/channel-bindings/{channel}/code")
+def create_channel_bind_code(
+    channel: str,
+    auth: AuthContext = Depends(get_auth),
+    rt: Runtime = Depends(get_runtime),
+) -> dict:
+    if channel != "feishu":
+        raise HTTPException(status_code=404, detail="仅支持 feishu 渠道")
+    if not auth.authenticated or not auth.user_id:
+        raise HTTPException(status_code=401, detail="需要用户凭证")
+    return {"binding_code": rt.channel_bot.create_bind_code(auth.user_id, channel=channel)}
+
+
+@router.get("/channel-bindings")
+def list_channel_bindings(
+    auth: AuthContext = Depends(get_auth),
+    rt: Runtime = Depends(get_runtime),
+) -> dict:
+    if not auth.authenticated or not auth.user_id:
+        raise HTTPException(status_code=401, detail="需要用户凭证")
+    return rt.channel_bot.list_bindings(auth.user_id)
+
+
+@router.delete("/channel-bindings/{binding_id}")
+def delete_channel_binding(
+    binding_id: int,
+    auth: AuthContext = Depends(get_auth),
+    rt: Runtime = Depends(get_runtime),
+) -> dict:
+    if not auth.authenticated or not auth.user_id:
+        raise HTTPException(status_code=401, detail="需要用户凭证")
+    try:
+        return rt.channel_bot.delete_binding(auth.user_id, binding_id)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc

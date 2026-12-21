@@ -23,15 +23,23 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.enums import ReceiptAction
 from app.models import (
+    AIInvocation,
+    ChannelBindCode,
+    ChannelBinding,
     DecisionCard,
     DelegationOrder,
     FlightReminder,
     InsightReport,
+    OrderMember,
+    OrderMemberVote,
+    OrderShare,
     Receipt,
     ReceiptAuditChain,
     ReceiptAuditState,
+    TripPlan,
     TripReminderDispatch,
     User,
+    UserPreference,
 )
 from app.services.clock import now_utc
 
@@ -393,6 +401,43 @@ class AuditChainService:
                         .order_by(ReceiptAuditChain.id.asc())
                     ).all()
                 )
+            preference_row = session.get(UserPreference, user_id)
+            preferences = dict(preference_row.profile or {}) if preference_row else {}
+            trip_plans = list(
+                session.scalars(
+                    select(TripPlan)
+                    .where(or_(TripPlan.user_id == user_id, TripPlan.order_id.in_(order_ids)))
+                    .order_by(TripPlan.id.asc())
+                ).all()
+            ) if order_ids else list(
+                session.scalars(
+                    select(TripPlan).where(TripPlan.user_id == user_id).order_by(TripPlan.id.asc())
+                ).all()
+            )
+            bindings = list(
+                session.scalars(
+                    select(ChannelBinding).where(ChannelBinding.user_id == user_id)
+                ).all()
+            )
+            ai_invocations = list(
+                session.scalars(
+                    select(AIInvocation)
+                    .where(
+                        or_(
+                            AIInvocation.user_id == user_id,
+                            AIInvocation.order_id.in_(order_ids) if order_ids else False,
+                        )
+                    )
+                    .order_by(AIInvocation.id.asc())
+                ).all()
+            )
+            shared_memberships = list(
+                session.scalars(
+                    select(OrderMember).where(
+                        OrderMember.user_id == user_id, OrderMember.role == "member"
+                    )
+                ).all()
+            )
             for order_id in order_ids:
                 verifications.append(_verify_in_session(session, order_id, backfill=False))
 
@@ -492,6 +537,55 @@ class AuditChainService:
                     }
                     for report in insight_reports
                 ],
+                "preferences": preferences,
+                "trip_plans": [
+                    {
+                        "id": plan.id,
+                        "order_id": plan.order_id,
+                        "source": plan.source,
+                        "payload": plan.payload or {},
+                        "created_at": _dt(plan.created_at),
+                    }
+                    for plan in trip_plans
+                ],
+                "channel_bindings": [
+                    {
+                        "id": binding.id,
+                        "channel": binding.channel,
+                        "external_id": binding.external_id,
+                        "created_at": _dt(binding.created_at),
+                    }
+                    for binding in bindings
+                ],
+                "shared_memberships": [
+                    {
+                        "id": member.id,
+                        "order_id": member.order_id,
+                        "role": member.role,
+                        "display_name": member.display_name,
+                        "status": member.status,
+                        "budget_max": member.budget_max,
+                        "time_pref": member.time_pref,
+                        "direct_only": member.direct_only,
+                        "joined_at": _dt(member.joined_at),
+                    }
+                    for member in shared_memberships
+                ],
+                "ai_invocations": [
+                    {
+                        "id": inv.id,
+                        "order_id": inv.order_id,
+                        "purpose": inv.purpose,
+                        "provider": inv.provider,
+                        "model": inv.model,
+                        "mode": inv.mode,
+                        "status": inv.status,
+                        "checks_passed": inv.checks_passed,
+                        "adopted": inv.adopted,
+                        "created_at": _dt(inv.created_at),
+                    }
+                    for inv in ai_invocations
+                ],
             }
             verification = {
                 "valid": all(item["valid"] for item in verifications),
@@ -543,7 +637,121 @@ class AuditChainService:
                 "reminders": 0,
                 "trip_reminder_dispatches": 0,
                 "insight_reports": 0,
+                "preferences": 0,
+                "trip_plans": 0,
+                "channel_bindings": 0,
+                "shared_memberships": 0,
+                "ai_invocations": 0,
             }
+            member_ids = list(
+                session.scalars(
+                    select(OrderMember.id).where(
+                        or_(
+                            OrderMember.user_id == user_id,
+                            OrderMember.order_id.in_(order_ids) if order_ids else False,
+                        )
+                    )
+                ).all()
+            )
+            if member_ids:
+                counts["shared_memberships"] = int(
+                    session.scalar(
+                        select(func.count())
+                        .select_from(OrderMember)
+                        .where(OrderMember.id.in_(member_ids))
+                    )
+                    or 0
+                )
+                session.execute(
+                    delete(OrderMemberVote)
+                    .where(OrderMemberVote.member_id.in_(member_ids))
+                    .execution_options(synchronize_session=False)
+                )
+                session.execute(
+                    delete(OrderMember)
+                    .where(OrderMember.id.in_(member_ids))
+                    .execution_options(synchronize_session=False)
+                )
+            if order_ids:
+                card_ids = list(
+                    session.scalars(
+                        select(DecisionCard.id).where(DecisionCard.order_id.in_(order_ids))
+                    ).all()
+                )
+                if card_ids:
+                    session.execute(
+                        delete(OrderMemberVote)
+                        .where(OrderMemberVote.card_id.in_(card_ids))
+                        .execution_options(synchronize_session=False)
+                    )
+                session.execute(
+                    delete(OrderShare)
+                    .where(OrderShare.order_id.in_(order_ids))
+                    .execution_options(synchronize_session=False)
+                )
+                counts["trip_plans"] = int(
+                    session.scalar(
+                        select(func.count())
+                        .select_from(TripPlan)
+                        .where(or_(TripPlan.order_id.in_(order_ids), TripPlan.user_id == user_id))
+                    )
+                    or 0
+                )
+                session.execute(
+                    delete(TripPlan)
+                    .where(or_(TripPlan.order_id.in_(order_ids), TripPlan.user_id == user_id))
+                    .execution_options(synchronize_session=False)
+                )
+            else:
+                counts["trip_plans"] = int(
+                    session.scalar(
+                        select(func.count())
+                        .select_from(TripPlan)
+                        .where(TripPlan.user_id == user_id)
+                    )
+                    or 0
+                )
+                session.execute(
+                    delete(TripPlan)
+                    .where(TripPlan.user_id == user_id)
+                    .execution_options(synchronize_session=False)
+                )
+            preference_row = session.get(UserPreference, user_id)
+            if preference_row is not None:
+                counts["preferences"] = 1
+                session.delete(preference_row)
+            counts["channel_bindings"] = int(
+                session.scalar(
+                    select(func.count())
+                    .select_from(ChannelBinding)
+                    .where(ChannelBinding.user_id == user_id)
+                )
+                or 0
+            )
+            session.execute(
+                delete(ChannelBinding)
+                .where(ChannelBinding.user_id == user_id)
+                .execution_options(synchronize_session=False)
+            )
+            session.execute(
+                delete(ChannelBindCode)
+                .where(ChannelBindCode.user_id == user_id)
+                .execution_options(synchronize_session=False)
+            )
+            ai_conditions = [AIInvocation.user_id == user_id]
+            if order_ids:
+                ai_conditions.append(AIInvocation.order_id.in_(order_ids))
+            counts["ai_invocations"] = int(
+                session.scalar(
+                    select(func.count()).select_from(AIInvocation).where(or_(*ai_conditions))
+                )
+                or 0
+            )
+            session.execute(
+                delete(AIInvocation)
+                .where(or_(*ai_conditions))
+                .execution_options(synchronize_session=False)
+            )
             if order_ids:
                 counts["cards"] = int(
                     session.scalar(

@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import base64 as _b64
+import binascii as _binascii
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -29,7 +31,9 @@ from app.runtime import Runtime
 from app.services.calendar import build_order_ics
 from app.services.clock import now_utc
 from app.services.order_service import DuplicateActiveOrderError, OrderEditError
+from app.services.price_forecast import PriceForecastError
 from app.services.price_trend import build_price_trend
+from app.services.trip_planning import TripPlanningError
 from app.services.wait_insight import WaitInsightError
 
 router = APIRouter(prefix="/orders", tags=["orders"])
@@ -428,3 +432,93 @@ def order_calendar(
             "Content-Disposition": f'attachment; filename="wingwatch-order-{order_id}.ics"'
         },
     )
+
+
+@router.get("/{order_id}/forecast")
+def order_price_forecast(
+    order_id: int,
+    auth: AuthContext = Depends(get_auth),
+    rt: Runtime = Depends(get_runtime),
+) -> dict:
+    """AI 价格预测 / 最佳蹲守时机评分（本地统计学习，只读建议）。"""
+    load_owned_order(rt, order_id, auth)
+    try:
+        report = rt.forecast.build_forecast(order_id)
+    except PriceForecastError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    order = load_owned_order(rt, order_id, auth)
+    user_id = order.user_id if auth.is_admin else (auth.user_id or order.user_id)
+    rt.ai_audit.record(
+        purpose="price_forecast",
+        provider="local",
+        model=report.get("model") or "local-linear-v1",
+        mode="local",
+        status="ok",
+        user_id=user_id,
+        order_id=order_id,
+        input_summary=f"订单 #{order_id} {report.get('route')}",
+        output_summary=f"{report.get('recommendation_label')} · 评分 {report.get('buy_score')}",
+        checks_passed=bool(report.get("sufficient_data")),
+        detail={
+            "recommendation": report.get("recommendation"),
+            "buy_score": report.get("buy_score"),
+            "sample_count": report.get("sample_count"),
+        },
+    )
+    return {"forecast": report}
+
+
+class TripPlanRequest(BaseModel):
+    """AI 行程规划入参：可选文字备注与截图（base64，≤2MB 解码后）。"""
+
+    notes: str = Field(default="", max_length=500)
+    image_base64: str | None = Field(default=None, max_length=6_000_000)
+    image_media_type: str = Field(default="image/png", max_length=40)
+
+
+@router.post("/{order_id}/trip-plan")
+def create_trip_plan(
+    order_id: int,
+    body: TripPlanRequest | None = None,
+    auth: AuthContext = Depends(get_auth),
+    rt: Runtime = Depends(get_runtime),
+) -> dict:
+    """多模态 AI 行程规划：订单事实 + 天气 + 地图距离 + 可选截图/备注。"""
+    load_owned_order(rt, order_id, auth)
+    body = body or TripPlanRequest()
+    image_b64 = body.image_base64.strip() if body.image_base64 else None
+    media_type = body.image_media_type.strip().lower()
+    if image_b64:
+        if media_type not in ("image/png", "image/jpeg", "image/jpg", "image/webp", "image/gif"):
+            raise HTTPException(status_code=422, detail="仅支持 PNG/JPEG/WEBP/GIF 图片")
+        if image_b64.startswith("data:") and "," in image_b64:
+            header, image_b64 = image_b64.split(",", 1)
+            if "image/" in header:
+                media_type = header.split(";", 1)[0].replace("data:", "").strip().lower()
+        try:
+            decoded = _b64.b64decode(image_b64, validate=True)
+        except (_binascii.Error, ValueError) as exc:
+            raise HTTPException(status_code=422, detail="图片 base64 格式不正确") from exc
+        if len(decoded) > rt.settings.ai_max_image_bytes:
+            raise HTTPException(status_code=413, detail="图片过大，请压缩后再试")
+    try:
+        plan = rt.trip_planning.build_plan(
+            order_id, notes=body.notes, image_b64=image_b64, image_media_type=media_type
+        )
+    except TripPlanningError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {"trip_plan": plan}
+
+
+@router.get("/{order_id}/trip-plan")
+def get_trip_plan(
+    order_id: int,
+    auth: AuthContext = Depends(get_auth),
+    rt: Runtime = Depends(get_runtime),
+) -> dict:
+    load_owned_order(rt, order_id, auth)
+    return {"trip_plan": rt.trip_planning.latest_plan(order_id)}

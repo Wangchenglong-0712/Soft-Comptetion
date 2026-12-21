@@ -1,0 +1,123 @@
+"""AI+ 路由：状态 / 一句话与多模态草稿 / AI 调用审计（管理端与用户端）。"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, Field
+
+from app.api.deps import (
+    AuthContext,
+    enforce_rate_limit,
+    get_auth,
+    get_runtime,
+    require_admin,
+)
+from app.runtime import Runtime
+
+router = APIRouter(prefix="/ai", tags=["ai"])
+
+_ALLOWED_IMAGE_TYPES = {"image/png", "image/jpeg", "image/jpg", "image/webp", "image/gif"}
+
+
+class DraftRequest(BaseModel):
+    text: str = Field(default="", max_length=500)
+    image_base64: str | None = Field(default=None, max_length=6_000_000)
+    image_media_type: str = Field(default="image/png", max_length=40)
+    use_preferences: bool = True
+
+
+@router.get("/status")
+def ai_status(rt: Runtime = Depends(get_runtime)) -> dict:
+    """公开 AI 能力状态（不泄露任何密钥）。"""
+    assistant = rt.assistant.status()
+    return {
+        **assistant,
+        "forecast_enabled": bool(rt.settings.ai_forecast_enabled),
+        "trip_plan_enabled": bool(rt.settings.ai_trip_plan_enabled),
+        "shared_delegation_enabled": bool(rt.settings.ai_shared_delegation_enabled),
+        "feishu_bot_configured": bool(rt.feishu_client.configured),
+        "feishu_inbound_enabled": True,
+        "features": [
+            "ai_draft",
+            "multimodal_intake",
+            "price_forecast",
+            "preference_memory",
+            "trip_planning",
+            "shared_delegation",
+            "feishu_bot",
+            "pwa_share_target",
+            "local_fallback_model",
+        ],
+    }
+
+
+@router.post("/draft")
+def ai_draft(
+    body: DraftRequest,
+    request: Request,
+    auth: AuthContext = Depends(get_auth),
+    rt: Runtime = Depends(get_runtime),
+) -> dict:
+    """AI 帮填：一句话/截图 → 结构化草稿（只回填预览，不落库、不直接下单）。"""
+    enforce_rate_limit(request, rt, "llm", limit=rt.settings.llm_rate_limit_per_minute)
+    text = body.text.strip()
+    image_b64 = body.image_base64.strip() if body.image_base64 else None
+    if not text and not image_b64:
+        raise HTTPException(status_code=422, detail="请提供 text 或 image_base64")
+    media_type = body.image_media_type.strip().lower()
+    if image_b64:
+        if media_type not in _ALLOWED_IMAGE_TYPES:
+            raise HTTPException(status_code=422, detail="仅支持 PNG/JPEG/WEBP/GIF 图片")
+        if image_b64.startswith("data:") and "," in image_b64:
+            header, image_b64 = image_b64.split(",", 1)
+            if "image/" in header:
+                media_type = header.split(";", 1)[0].replace("data:", "").strip().lower()
+        try:
+            decoded = base64.b64decode(image_b64, validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise HTTPException(status_code=422, detail="图片 base64 格式不正确") from exc
+        if len(decoded) > rt.settings.ai_max_image_bytes:
+            raise HTTPException(status_code=413, detail="图片过大，请压缩后再试")
+    user_id = auth.user_id if (auth.authenticated and not auth.is_admin) else None
+    result = rt.assistant.draft(
+        text=text,
+        image_b64=image_b64,
+        image_media_type=media_type,
+        user_id=user_id,
+        use_preferences=body.use_preferences,
+    )
+    return result
+
+
+@router.get("/invocations", dependencies=[Depends(require_admin)])
+def list_ai_invocations(
+    limit: int = 50,
+    user_id: str | None = None,
+    rt: Runtime = Depends(get_runtime),
+) -> dict:
+    """管理端：查看全部 AI 调用审计记录（用途/模型/模式/护栏/采纳）。"""
+    return rt.ai_audit.list_invocations(user_id=user_id, limit=limit)
+
+
+@router.get("/stats", dependencies=[Depends(require_admin)])
+def ai_stats(rt: Runtime = Depends(get_runtime)) -> dict:
+    """管理端：AI 调用统计（云端/本地/降级分布与采纳率）。"""
+    return rt.ai_audit.stats()
+
+
+@router.get("/me/invocations")
+def my_ai_invocations(
+    limit: int = 30,
+    auth: AuthContext = Depends(get_auth),
+    rt: Runtime = Depends(get_runtime),
+) -> dict:
+    """用户端：查看与自己相关的 AI 调用记录（透明可控）。"""
+    if not auth.authenticated or not auth.user_id:
+        raise HTTPException(status_code=401, detail="需要用户凭证")
+    return {
+        **rt.ai_audit.list_invocations(user_id=auth.user_id, limit=limit),
+        "stats": rt.ai_audit.stats(user_id=auth.user_id),
+    }

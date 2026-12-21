@@ -1,4 +1,4 @@
-"""DeepSeek LLM 客户端：OpenAI 兼容协议，httpx 直调（不引 SDK）。
+"""DeepSeek / 通用 OpenAI 兼容客户端：httpx 直调（不引 SDK），含可选视觉模型。
 
 测试通过注入 httpx.MockTransport 的 Client 完成，绝不依赖真实网络。
 """
@@ -20,29 +20,103 @@ class LLMError(RuntimeError):
 
 
 class DeepSeekClient:
-    def __init__(self, settings: Settings, http: httpx.Client | None = None) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        http: httpx.Client | None = None,
+        *,
+        api_key: str | None = None,
+        base_url: str | None = None,
+        model: str | None = None,
+        timeout: float | None = None,
+    ) -> None:
         self._settings = settings
-        self._http = http or httpx.Client(timeout=settings.deepseek_timeout_seconds)
+        self._api_key = api_key if api_key is not None else settings.deepseek_api_key
+        self._base_url = (base_url or settings.deepseek_base_url).rstrip("/")
+        self._model = model or settings.deepseek_model
+        self._timeout = timeout if timeout is not None else settings.deepseek_timeout_seconds
+        self._http = http or httpx.Client(timeout=self._timeout)
 
-    def parse_json(self, system_prompt: str, user_prompt: str) -> dict:
-        """调用 deepseek-chat（JSON mode）并把输出解析为 dict。"""
-        url = f"{self._settings.deepseek_base_url.rstrip('/')}/chat/completions"
+    @property
+    def model(self) -> str:
+        return self._model
+
+    def chat_json(self, system_prompt: str, user_prompt: str, *, temperature: float = 0.1) -> dict:
+        """调用兼容 chat/completions（JSON mode）并解析为 dict。"""
+        url = f"{self._base_url}/chat/completions"
         headers = {}
-        if self._settings.deepseek_api_key:
-            headers["Authorization"] = f"Bearer {self._settings.deepseek_api_key}"
+        if self._api_key:
+            headers["Authorization"] = f"Bearer {self._api_key}"
         payload = {
-            "model": self._settings.deepseek_model,
+            "model": self._model,
             "messages": [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},
             ],
             "response_format": {"type": "json_object"},
-            "temperature": 0.1,
+            "temperature": temperature,
         }
         try:
             response = self._http.post(url, json=payload, headers=headers)
             response.raise_for_status()
             content = response.json()["choices"][0]["message"]["content"]
             return json.loads(content)
-        except (httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
-            raise LLMError(f"DeepSeek 调用失败: {exc}") from exc
+        except (httpx.HTTPError, KeyError, TypeError, ValueError, IndexError) as exc:
+            raise LLMError(f"LLM 调用失败: {exc}") from exc
+
+    def parse_json(self, system_prompt: str, user_prompt: str) -> dict:
+        """向后兼容旧调用：同 chat_json。"""
+        return self.chat_json(system_prompt, user_prompt)
+
+
+class VisionClient:
+    """可选多模态客户端（OpenAI 兼容 chat/completions，image_url data URI）。"""
+
+    def __init__(self, settings: Settings, http: httpx.Client | None = None) -> None:
+        self._settings = settings
+        self._api_key = settings.ai_vision_api_key
+        self._base_url = settings.ai_vision_base_url.rstrip("/")
+        self._model = settings.ai_vision_model
+        self._http = http or httpx.Client(timeout=settings.ai_vision_timeout_seconds)
+
+    @property
+    def model(self) -> str:
+        return self._model
+
+    def extract_json(
+        self, system_prompt: str, user_prompt: str, image_b64: str, media_type: str = "image/png"
+    ) -> dict:
+        if not self._api_key:
+            raise LLMError("未配置多模态模型密钥")
+        data_uri = f"data:{media_type};base64,{image_b64}"
+        payload = {
+            "model": self._model,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": user_prompt},
+                        {"type": "image_url", "image_url": {"url": data_uri}},
+                    ],
+                },
+            ],
+            "temperature": 0.1,
+        }
+        headers = {"Authorization": f"Bearer {self._api_key}"}
+        try:
+            response = self._http.post(
+                f"{self._base_url}/chat/completions", json=payload, headers=headers
+            )
+            response.raise_for_status()
+            content = response.json()["choices"][0]["message"]["content"]
+            if isinstance(content, list):
+                content = "".join(
+                    item.get("text", "") for item in content if isinstance(item, dict)
+                )
+            return json.loads(content)
+        except (httpx.HTTPError, KeyError, TypeError, ValueError, IndexError) as exc:
+            raise LLMError(f"多模态模型调用失败: {exc}") from exc
+
+
+__all__ = ["DeepSeekClient", "VisionClient", "LLMError"]

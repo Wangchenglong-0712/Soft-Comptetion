@@ -1,7 +1,9 @@
 """数据模型包：import 本包即完成全部模型注册。"""
 
+from .ai_invocation import AIInvocation
 from .audit_chain import ReceiptAuditChain, ReceiptAuditState
 from .base import Base
+from .channel_binding import ChannelBindCode, ChannelBinding
 from .decision_card import DecisionCard
 from .delegation_order import DelegationOrder
 from .flight_poll_log import FlightPollLog
@@ -11,12 +13,16 @@ from .insight_report import InsightReport
 from .monitor_event import MonitorEvent
 from .price_snapshot import FlightPriceSnapshot
 from .receipt import Receipt
+from .share import OrderMember, OrderMemberVote, OrderShare
 from .source_health import SourceHealth
+from .trip_plan import TripPlan
 from .trip_reminder_dispatch import TripReminderDispatch
 from .user import User
+from .user_preference import UserPreference
 
 __all__ = [
     "Base",
+    "AIInvocation",
     "ReceiptAuditChain",
     "ReceiptAuditState",
     "SourceHealth",
@@ -29,6 +35,13 @@ __all__ = [
     "InsightReport",
     "FlightPollLog",
     "User",
+    "UserPreference",
+    "TripPlan",
+    "OrderShare",
+    "OrderMember",
+    "OrderMemberVote",
+    "ChannelBinding",
+    "ChannelBindCode",
     "FlightReminder",
     "TripReminderDispatch",
 ]

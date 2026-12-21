@@ -60,3 +60,11 @@ def client(runtime):
         app, headers={"X-Admin-Token": runtime.settings.admin_token}
     ) as test_client:
         yield test_client
+
+
+@pytest.fixture()
+def user_client(runtime):
+    """不带管理员口令头的 TestClient（普通用户凭证视角用例）。"""
+    app = create_app(runtime=runtime)
+    with TestClient(app) as test_client:
+        yield test_client

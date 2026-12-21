@@ -36,6 +36,34 @@ class Settings(BaseSettings):
     # 高德开放平台（W5 真实公共 API 点缀预留）
     gaode_api_key: str | None = None
 
+    # ---------- AI+ 能力（P1/P2：全部可选增强，失败自动降级到本地模型/规则） ----------
+    # AI 副驾：一句话/截图 → 结构化草稿（只回填表单，不直接下单）
+    ai_assistant_enabled: bool = True
+    ai_audit_enabled: bool = True
+    # 价格预测/最佳蹲守时机（本地统计学习，零网络）
+    ai_forecast_enabled: bool = True
+    ai_forecast_history_days: int = Field(default=30, ge=7, le=180)
+    # 长期偏好记忆（从本人委托/改单行为学习，显式可编辑/清空）
+    ai_preference_enabled: bool = True
+    # 多模态行程规划（可选 OpenAI 兼容视觉模型；未配置时仅用文本/订单事实）
+    ai_trip_plan_enabled: bool = True
+    ai_vision_base_url: str = "https://api.openai.com/v1"
+    ai_vision_api_key: str | None = None
+    ai_vision_model: str = "gpt-4o-mini"
+    ai_vision_timeout_seconds: float = Field(default=20.0, ge=0.1, le=120.0)
+    ai_max_image_bytes: int = Field(default=2_000_000, ge=1024, le=10_000_000)
+    # 共享委托/搭子偏好协调
+    ai_shared_delegation_enabled: bool = True
+    share_code_ttl_hours: int = Field(default=72, ge=1, le=720)
+    # 飞书应用机器人入站回调（可选；配置 token 后校验，未配置时按开发模式放行）
+    feishu_verification_token: str | None = None
+    feishu_app_id: str | None = None
+    feishu_app_secret: str | None = None
+    feishu_api_base_url: str = "https://open.feishu.cn"
+    feishu_timeout_seconds: float = Field(default=8.0, ge=0.1, le=60.0)
+    # 本地轻量意图模型（端侧降级推理，随仓库提供权重文件）
+    local_ai_enabled: bool = True
+
     # 真实盯票（飞猪 FlyAI CLI，dasai 环境内全局 npm 包）
     real_flight_enabled: bool = False
     real_flight_interval_seconds: float = Field(default=1800.0, gt=0, le=86400.0)
