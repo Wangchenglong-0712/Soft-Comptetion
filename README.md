@@ -45,7 +45,7 @@
 **手机通知与真实推送（可选）**
 - 页面内实时提醒通过 WebSocket 推送；点击「开启通知」可授权浏览器系统通知（局域网 `http://` 下多数手机浏览器不开放系统通知，HTTPS 或 localhost 才可用），WS 断开时页面每 15 秒轮询兜底。
 - 想在页面关闭时也收到真实推送：在 `backend/.env` 配置 `NOTIFY_WEBHOOK_URL`——填**飞书/Lark 群机器人**地址会自动转换消息格式（`{"msg_type":"text","content":{"text":"..."}}`）；也支持企业微信/钉钉群机器人或自建网关（`{"msgtype":"text","text":{"content":"..."},"wingwatch":{...}}`），决策卡与出行提醒都会推送；任何失败只记日志，不影响站内通知。
-- **交互界面没有局限（当前为 Demo）**：Demo 提供手机 H5/PWA、PC 管理端、飞书/Lark 群机器人 Webhook 推送（自动格式转换）三个代表性入口，以及 REST/WS、匿名身份与归属校验、`Notifier` 协议、`MultiNotifier`/`WebhookNotifier` 等适配器基础积木；**重点是交互适配器层的完善**，开发者拿到代码后可扩展到飞书应用机器人、邮件/日历、浏览器扩展、MCP/智能体插件、系统通知、手表等任意界面，详见 `docs/项目计划书.md`。飞书应用机器人交互卡片（确认/不要了/已准备）、对话式委托、`open_id` 绑定等为规划项，非已实现功能。
+- **交互界面没有局限（当前为 Demo）**：Demo 提供手机 H5/PWA、PC 管理端、飞书/Lark 群机器人 Webhook 推送（自动格式转换）三个代表性入口，以及 REST/WS、匿名身份与归属校验、`Notifier` 协议、`MultiNotifier`/`WebhookNotifier` 等适配器基础积木；**重点是交互适配器层的完善**，开发者拿到代码后可扩展到飞书应用机器人、邮件/日历、浏览器扩展、MCP/智能体插件、系统通知、手表等任意界面，详见 `docs/项目计划书.md` 与 `docs/设计方案.md`。飞书应用机器人交互卡片（确认/不要了/已准备）、对话式委托、`open_id` 绑定等为规划项，非已实现功能。
 - 已提供 PWA manifest 与图标，手机浏览器可「添加到主屏幕」。
 
 ## 日常真实使用（真实模式）
@@ -172,7 +172,7 @@ C:\miniconda3\envs\dasai\python.exe -X utf8 backend\scripts\smoke_demo.py
 ```
 backend/           FastAPI 后端（engines 五大引擎 / api 路由 / services 含 audit_chain·source_health·wait_insight / mock 演示集群 / scripts 自检 / tests）
 frontend/          Vue3 双端界面（src/views/UserView · AdminView，src/components/PriceTrendChart 等，public/ PWA 资源；含等待体检弹层、我的数据、审计链标记、来源健康面板）
-docs/项目计划书.md  项目计划书（项目概述/技术方案/项目计划）
+docs/项目计划书.md  国创赛风格项目计划书（执行摘要/背景与痛点/产品/市场/技术/商业模式/营销/团队/财务/风险/社会价值/路线图）
 docs/设计方案.md    系统设计（架构/状态机/演示脚本/评审对照）
 docs/工程化说明.md  工程化：质量门禁/迁移/可观测性/就绪探针/配置校验/运维建议
 scripts/quality.ps1  本地质量门禁（compileall + 迁移 + pytest + 前端构建）
