@@ -2,7 +2,7 @@
 // 覆盖：StatusBadge 状态文案、DecisionCardItem 决策卡核心信息、UserDataSheet 数据主权/Web Push/可访问性属性。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -21,8 +21,17 @@ async function loadComponent(relativeFile) {
   if (errors.length) throw new Error(`SFC parse error: ${errors[0].message}`)
   const id = relativeFile.replace(/[^a-zA-Z0-9]/g, '_')
   const compiled = compileScript(descriptor, { id, inlineTemplate: true })
+  // 组件编译产物在临时目录执行，需把相对导入改写为指向 src 目录的绝对 URL
+  const content = compiled.content.replace(
+    /(from\s+['"])(\.{1,2}\/[^'"]+)(['"])/g,
+    (_match, prefix, specifier, suffix) => {
+      const resolvedPath = path.resolve(COMPONENTS_DIR, specifier)
+      const filePath = existsSync(resolvedPath) ? resolvedPath : `${resolvedPath}.js`
+      return `${prefix}${pathToFileURL(filePath).href}${suffix}`
+    },
+  )
   const target = path.join(tempDir, `${id}.mjs`)
-  writeFileSync(target, compiled.content, 'utf8')
+  writeFileSync(target, content, 'utf8')
   const module = await import(pathToFileURL(target).href)
   return module.default
 }
@@ -95,4 +104,61 @@ test('UserDataSheet renders accessible dialog, Web Push block, recovery rotation
   assert.match(html, /重新生成恢复码/)
   assert.match(html, /仅本地 AI/)
   assert.match(html, /删除我的全部数据/)
+})
+
+test('NewOrderSheet renders the create-order dialog when mounted', async () => {
+  const noop = () => {}
+  const html = await renderComponent('NewOrderSheet.vue', {
+    form: {
+      tripType: 'oneway',
+      origin: '福州',
+      destination: '成都',
+      dateMode: 'single',
+      date: '2026-12-24',
+      dateStart: '2026-12-23',
+      dateEnd: '2026-12-29',
+      backDate: '2026-12-27',
+      roundtripWindow: false,
+      backDateStart: '2026-12-27',
+      backDateEnd: '2026-12-29',
+      legs: [{ origin: '', destination: '', date: '2026-12-24', budget: '', quantity: '' }],
+      budget: '800',
+      quantity: 1,
+      adults: 1,
+      children: 0,
+      infants: 0,
+      timePref: '',
+      directOnly: false,
+      cabin: '',
+      airline: '',
+      flightNo: '',
+      fareTier: '',
+      arriveBefore: '',
+      maxDurationHours: '',
+      minBaggageKg: '',
+      refundable: false,
+      changeable: false,
+      quietStart: '',
+      quietEnd: '',
+      notifyExternal: true,
+      priorityHigh: false,
+      validUntil: '2026-12-29',
+    },
+    createPassengerMix: { adults: 1, children: 0, infants: 0, seats: 1, active: false },
+    closeSheet: noop,
+    submitOrder: noop,
+    swapRoute: noop,
+    onAiDraftImageChange: noop,
+    clearAiDraftImage: noop,
+    runAiDraft: noop,
+    applyPreferenceDefaultsToForm: noop,
+    addCreateLeg: noop,
+    removeCreateLeg: noop,
+    setQuickBudget: noop,
+    toggleVoiceDraft: noop,
+  })
+  assert.match(html, /role="dialog"/)
+  assert.match(html, /aria-modal="true"/)
+  assert.match(html, /新建蹲守/)
+  assert.match(html, /就按这些条件，开始盯/)
 })

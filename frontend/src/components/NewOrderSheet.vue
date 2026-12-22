@@ -43,7 +43,7 @@ const createForm = computed(() => props.form)
 
 <template>
 <!-- 新建委托弹层：结构化条件选择 + 可选 AI 帮填草稿 -->
-<div v-if="sheetOpen" class="sheet-mask" @click.self="closeSheet">
+<div class="sheet-mask" @click.self="closeSheet">
   <div class="sheet form-sheet" role="dialog" aria-modal="true" aria-label="新建蹲守条件">
     <div class="sheet-head form-head">
       <h2>新建蹲守 · 自己选条件</h2>
