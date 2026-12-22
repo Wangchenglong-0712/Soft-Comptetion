@@ -33,6 +33,7 @@ from app.services.calendar import build_order_ics
 from app.services.itinerary import collect_bookings, order_has_booked_trip
 from app.services.clock import now_utc, shanghai_now
 from app.services.fare_probe_agent import FareProbeError
+from app.services.live_mode import is_demo_user_id
 from app.services.order_service import DuplicateActiveOrderError, OrderEditError
 from app.services.order_validation import validate_flight_conditions
 from app.services.trip_legs import passenger_seats_from_conditions
@@ -176,8 +177,12 @@ def create_order(
         if auth.user_id != body.user_id:
             raise HTTPException(status_code=403, detail="只能为自己创建委托")
     # 服务端强制真实模式隔离（T-01）：普通用户创建的机票委托只接受真实数据源事件，
-    # 不依赖前端自觉写入 live_only；管理员/演示路径保持原语义。
-    if not auth.is_admin and body.category is OrderCategory.FLIGHT:
+    # 不依赖前端自觉写入 live_only；管理员/演示沙箱身份（demo_*）保持原语义。
+    if (
+        not auth.is_admin
+        and body.category is OrderCategory.FLIGHT
+        and not is_demo_user_id(auth.user_id)
+    ):
         body.conditions = {**(body.conditions or {}), "live_only": "true"}
     try:
         order = rt.order_service.create_from_spec(body, user_id=body.user_id)

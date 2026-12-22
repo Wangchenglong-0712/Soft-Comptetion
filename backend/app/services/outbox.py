@@ -51,6 +51,7 @@ class OutboxService:
         attempts: int = 1,
         max_attempts: int | None = None,
         retry_base_seconds: float | None = None,
+        user_id: str | None = None,
     ) -> int:
         now = self._now_fn()
         limit = max(1, int(max_attempts or self._default_max_attempts))
@@ -60,6 +61,7 @@ class OutboxService:
         status = "dead" if attempts >= limit else "pending"
         with self._session_factory.begin() as session:
             row = NotificationDelivery(
+                user_id=(str(user_id)[:64] if user_id else None),
                 channel=channel,
                 kind=kind,
                 target=target,
@@ -103,6 +105,7 @@ class OutboxService:
                 return None
             return {
                 "id": row.id,
+                "user_id": row.user_id,
                 "channel": row.channel,
                 "kind": row.kind,
                 "target": row.target,

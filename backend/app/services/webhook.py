@@ -134,7 +134,9 @@ class WebhookNotifier:
         except (httpx.HTTPError, ValueError) as exc:
             return False, str(exc)[:500]
 
-    def _post(self, payload: dict, *, kind: str = "decision_card") -> bool:
+    def _post(
+        self, payload: dict, *, kind: str = "decision_card", user_id: str | None = None
+    ) -> bool:
         formatted = self._format_payload(payload)
         ok, error = self.send_raw(self._url, formatted)
         if ok:
@@ -151,16 +153,21 @@ class WebhookNotifier:
                     attempts=1,
                     max_attempts=self._max_attempts,
                     retry_base_seconds=self._retry_base_seconds,
+                    user_id=user_id,
                 )
             except Exception:  # noqa: BLE001  # outbox 异常也不影响主链路
                 logger.exception("Webhook 失败记录写入 outbox 异常（忽略）")
         return False
 
     def notify(self, order: DelegationOrder, card: DecisionCard) -> bool:
-        return self._post(build_card_message(order, card), kind="decision_card")
+        return self._post(
+            build_card_message(order, card), kind="decision_card", user_id=order.user_id
+        )
 
     def notify_reminder(self, order: DelegationOrder, reminder: dict) -> bool:
-        return self._post(build_reminder_message(order, reminder), kind="trip_reminder")
+        return self._post(
+            build_reminder_message(order, reminder), kind="trip_reminder", user_id=order.user_id
+        )
 
     def notify_payment_change(self, order: DelegationOrder, info: dict) -> bool:
         text = f"【望航 · 待付款提醒】{order.target}\n{info.get('message') or '报价状态有变化，请打开望航查看'}"
@@ -176,7 +183,7 @@ class WebhookNotifier:
                 "old_price": info.get("old_price"),
             },
         }
-        return self._post(payload, kind="payment_change")
+        return self._post(payload, kind="payment_change", user_id=order.user_id)
 
     is_in_app = False
 

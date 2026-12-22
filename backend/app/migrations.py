@@ -139,6 +139,13 @@ def _migrate_decision_card_fare_source(conn: Connection) -> None:
     )
 
 
+def _migrate_notification_delivery_user_id(conn: Connection) -> None:
+    """0013：通知 outbox 记录归属用户，用户删除/演示隔离时可彻底清理关联载荷。"""
+    _add_column_if_missing(
+        conn, "notification_deliveries", "user_id", "user_id VARCHAR(64)"
+    )
+
+
 def _migrate_agent_sessions_and_runs(conn: Connection) -> None:
     """0011：AI 智能体会话（多轮记忆/待确认方案）与运行轨迹表（新库已由模型建表，幂等）。"""
     conn.execute(
@@ -252,6 +259,11 @@ MIGRATIONS: tuple[Migration, ...] = (
         version="0012_decision_card_fare_source",
         name="decision card fare verification source",
         apply=_migrate_decision_card_fare_source,
+    ),
+    Migration(
+        version="0013_notification_delivery_user_id",
+        name="notification outbox owner user_id for data deletion/isolation",
+        apply=_migrate_notification_delivery_user_id,
     ),
 )
 

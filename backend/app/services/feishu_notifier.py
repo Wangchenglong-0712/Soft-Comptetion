@@ -68,6 +68,7 @@ class FeishuAppNotifier:
                     attempts=1,
                     max_attempts=self._max_attempts,
                     retry_base_seconds=self._retry_base_seconds,
+                    user_id=user_id,
                 )
             except Exception:  # noqa: BLE001
                 logger.exception("飞书应用失败记录写入 outbox 异常（忽略）")

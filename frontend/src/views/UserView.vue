@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
-import { api, ensureUser, getUserCreds, resetUserIdentity, setUserCreds, verifyUserCreds } from '../api'
+import { useRoute } from 'vue-router'
+import { api, ensureUser, getUserCreds, resetUserIdentity, setDemoMode, setUserCreds, verifyUserCreds } from '../api'
 import { connectWS, onWSMessage, onWSStatus } from '../ws'
 import StatusBadge from '../components/StatusBadge.vue'
 import DecisionCardItem from '../components/DecisionCardItem.vue'
@@ -14,6 +15,9 @@ const wsOk = ref(false)
 const orders = ref([])
 const cards = ref([])
 const toast = ref('')
+const route = useRoute()
+const demoMode = ref(route.path === '/demo')
+const resettingDemo = ref(false)
 const notifyPerm = ref('default') // default | granted | denied | unsupported
 let offMsg = null
 let offStatus = null
@@ -987,7 +991,8 @@ function buildCreateSpec() {
   const validUntil = validUntilToIso(f.validUntil)
   const mix = passengerMixOf(f)
   // live_only：真实模式标记——只接受真实飞猪数据源事件，绝不落到 Mock 演示订单
-  const conditions = { live_only: 'true' }
+  // 演示沙箱（/demo）由服务端识别 demo_ 身份，不写 live_only，用于 Mock 现场演示
+  const conditions = demoMode.value ? {} : { live_only: 'true' }
   let effectiveQuantity = quantity
   if (mix.active) {
     conditions.adults = String(mix.adults)
@@ -2163,8 +2168,25 @@ async function handleSharedPayload() {
   }
 }
 
+async function resetDemoSandbox() {
+  if (resettingDemo.value) return
+  resettingDemo.value = true
+  try {
+    await api.resetSandbox()
+    expandedOrder.value = null
+    receiptsByOrder.value = {}
+    showToast('演示数据已重置')
+    await refresh()
+  } catch (e) {
+    showToast(e.message || '重置演示数据失败')
+  } finally {
+    resettingDemo.value = false
+  }
+}
+
 onMounted(async () => {
   document.addEventListener('keydown', onManualKeydown)
+  setDemoMode(demoMode.value)
   loadServiceStatus()
   notifyPerm.value = detectNotifyPerm()
   try {
@@ -2287,8 +2309,8 @@ onUnmounted(() => {
       <div class="m-brand">
         <span class="logo">望</span>
         <div class="m-brand-text">
-          <h1>望航 <span class="role-tag">用户端</span></h1>
-          <p>真实机票盯守 · 你选条件，剩下的交给我</p>
+          <h1>望航 <span class="role-tag">{{ demoMode ? '演示沙箱' : '用户端' }}</span></h1>
+          <p>{{ demoMode ? 'Mock 演示数据 · 与真实委托完全隔离' : '真实机票盯守 · 你选条件，剩下的交给我' }}</p>
         </div>
       </div>
       <div class="m-head-right">
@@ -2306,6 +2328,18 @@ onUnmounted(() => {
         <span class="conn"><i class="dot" :class="{ on: wsOk }" />{{ wsOk ? '在线' : '连接中' }}</span>
       </div>
     </header>
+
+    <div v-if="demoMode" class="demo-banner" data-testid="demo-banner">
+      <div>
+        <b>演示沙箱</b> · 当前为 Mock 演示数据，不影响真实委托
+      </div>
+      <div class="demo-banner-actions">
+        <button :disabled="resettingDemo" data-testid="reset-demo-sandbox" @click="resetDemoSandbox">
+          {{ resettingDemo ? '重置中…' : '重置演示数据' }}
+        </button>
+        <a href="/u">进入真实模式</a>
+      </div>
+    </div>
 
     <div v-if="notifyPerm !== 'granted'" class="notify-bar" :class="notifyPerm">
       <span v-if="notifyPerm === 'default'">开启系统通知，蹲到票第一时间弹给你</span>
@@ -2435,7 +2469,7 @@ onUnmounted(() => {
     <p class="foot-note">只走官方渠道 · 一人一单 · 每一步都有记录</p>
 
     <div class="m-bottom">
-      <button class="btn primary block" @click="openSheet">＋ 选条件，盯真实机票</button>
+      <button class="btn primary block" @click="openSheet">{{ demoMode ? '＋ 新建演示委托（Mock 数据）' : '＋ 选条件，盯真实机票' }}</button>
     </div>
 
     <!-- 新建委托弹层：结构化条件选择 + 可选 AI 帮填草稿 -->
@@ -3689,6 +3723,35 @@ onUnmounted(() => {
   padding: 5px 10px;
   border-radius: 999px;
 }
+
+.demo-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  background: #fff7e6;
+  border: 1px solid #ffd591;
+  color: #ad4e00;
+  border-radius: 12px;
+  padding: 9px 12px;
+  margin-bottom: 12px;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.demo-banner-actions { display: flex; align-items: center; gap: 8px; flex: none; }
+.demo-banner-actions button,
+.demo-banner-actions a {
+  font-size: 12px;
+  font-weight: 600;
+  color: #ad4e00;
+  background: #fff;
+  border: 1px solid #ffd591;
+  border-radius: 999px;
+  padding: 4px 9px;
+  text-decoration: none;
+}
+.demo-banner-actions button:disabled { opacity: 0.6; }
 
 .trip-banner {
   display: flex;

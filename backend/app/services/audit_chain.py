@@ -33,6 +33,7 @@ from app.models import (
     DelegationOrder,
     FlightReminder,
     InsightReport,
+    NotificationDelivery,
     OrderMember,
     OrderMemberVote,
     OrderShare,
@@ -42,7 +43,9 @@ from app.models import (
     TripPlan,
     TripReminderDispatch,
     User,
+    UserDeviceToken,
     UserPreference,
+    UserTransferCode,
 )
 from app.services.clock import now_utc
 
@@ -726,6 +729,186 @@ class AuditChainService:
 
     # ---- 用户数据主权：删除 ----
 
+    def purge_demo_users(self, user_ids: list[str], *, delete_users: bool = True) -> dict:
+        """清理演示身份/历史演示身份（u_demo/u_seed/demo_*）的全部关联数据，不影响真实用户。"""
+        ids = sorted({str(uid) for uid in user_ids if str(uid).strip()})
+        counts: dict[str, int] = {"users": 0, "orders": 0, "receipts": 0}
+        if not ids:
+            return counts
+        with self._session_factory.begin() as session:
+            order_ids = list(
+                session.scalars(
+                    select(DelegationOrder.id).where(DelegationOrder.user_id.in_(ids))
+                ).all()
+            )
+            receipt_ids = (
+                list(
+                    session.scalars(
+                        select(Receipt.id).where(Receipt.order_id.in_(order_ids))
+                    ).all()
+                )
+                if order_ids
+                else []
+            )
+            card_ids = (
+                list(
+                    session.scalars(
+                        select(DecisionCard.id).where(DecisionCard.order_id.in_(order_ids))
+                    ).all()
+                )
+                if order_ids
+                else []
+            )
+            member_ids = list(
+                session.scalars(
+                    select(OrderMember.id).where(
+                        or_(
+                            OrderMember.user_id.in_(ids),
+                            OrderMember.order_id.in_(order_ids) if order_ids else False,
+                        )
+                    )
+                ).all()
+            )
+            counts.update(
+                {
+                    "users": len(ids) if delete_users else 0,
+                    "orders": len(order_ids),
+                    "receipts": len(receipt_ids),
+                    "cards": len(card_ids),
+                    "members": len(member_ids),
+                }
+            )
+            if member_ids:
+                session.execute(
+                    delete(OrderMemberVote)
+                    .where(OrderMemberVote.member_id.in_(member_ids))
+                    .execution_options(synchronize_session=False)
+                )
+                session.execute(
+                    delete(OrderMember)
+                    .where(OrderMember.id.in_(member_ids))
+                    .execution_options(synchronize_session=False)
+                )
+            if card_ids:
+                session.execute(
+                    delete(OrderMemberVote)
+                    .where(OrderMemberVote.card_id.in_(card_ids))
+                    .execution_options(synchronize_session=False)
+                )
+            if order_ids:
+                session.execute(
+                    delete(OrderShare)
+                    .where(OrderShare.order_id.in_(order_ids))
+                    .execution_options(synchronize_session=False)
+                )
+                session.execute(
+                    delete(TripPlan)
+                    .where(or_(TripPlan.order_id.in_(order_ids), TripPlan.user_id.in_(ids)))
+                    .execution_options(synchronize_session=False)
+                )
+                session.execute(
+                    delete(InsightReport)
+                    .where(InsightReport.order_id.in_(order_ids))
+                    .execution_options(synchronize_session=False)
+                )
+                session.execute(
+                    delete(FlightReminder)
+                    .where(FlightReminder.order_id.in_(order_ids))
+                    .execution_options(synchronize_session=False)
+                )
+                session.execute(
+                    delete(TripReminderDispatch)
+                    .where(TripReminderDispatch.order_id.in_(order_ids))
+                    .execution_options(synchronize_session=False)
+                )
+                session.execute(
+                    delete(DecisionCard)
+                    .where(DecisionCard.order_id.in_(order_ids))
+                    .execution_options(synchronize_session=False)
+                )
+                chain_conditions = [ReceiptAuditChain.order_id.in_(order_ids)]
+                if receipt_ids:
+                    chain_conditions.append(ReceiptAuditChain.receipt_id.in_(receipt_ids))
+                session.execute(
+                    delete(ReceiptAuditChain)
+                    .where(or_(*chain_conditions))
+                    .execution_options(synchronize_session=False)
+                )
+                for order_id in order_ids:
+                    state = session.get(ReceiptAuditState, _chain_key(order_id))
+                    if state is not None:
+                        session.delete(state)
+                session.execute(
+                    delete(Receipt)
+                    .where(Receipt.order_id.in_(order_ids))
+                    .execution_options(synchronize_session=False)
+                )
+                session.execute(
+                    delete(DelegationOrder)
+                    .where(DelegationOrder.id.in_(order_ids))
+                    .execution_options(synchronize_session=False)
+                )
+            session.execute(
+                delete(TripPlan)
+                .where(TripPlan.user_id.in_(ids))
+                .execution_options(synchronize_session=False)
+            )
+            session.execute(
+                delete(UserPreference)
+                .where(UserPreference.user_id.in_(ids))
+                .execution_options(synchronize_session=False)
+            )
+            session.execute(
+                delete(ChannelBinding)
+                .where(ChannelBinding.user_id.in_(ids))
+                .execution_options(synchronize_session=False)
+            )
+            session.execute(
+                delete(ChannelBindCode)
+                .where(ChannelBindCode.user_id.in_(ids))
+                .execution_options(synchronize_session=False)
+            )
+            ai_conditions = [AIInvocation.user_id.in_(ids)]
+            if order_ids:
+                ai_conditions.append(AIInvocation.order_id.in_(order_ids))
+            session.execute(
+                delete(AIInvocation)
+                .where(or_(*ai_conditions))
+                .execution_options(synchronize_session=False)
+            )
+            session.execute(
+                delete(AgentSession)
+                .where(AgentSession.user_id.in_(ids))
+                .execution_options(synchronize_session=False)
+            )
+            session.execute(
+                delete(AgentRun)
+                .where(AgentRun.user_id.in_(ids))
+                .execution_options(synchronize_session=False)
+            )
+            session.execute(
+                delete(NotificationDelivery)
+                .where(NotificationDelivery.user_id.in_(ids))
+                .execution_options(synchronize_session=False)
+            )
+            session.execute(
+                delete(UserDeviceToken)
+                .where(UserDeviceToken.user_id.in_(ids))
+                .execution_options(synchronize_session=False)
+            )
+            session.execute(
+                delete(UserTransferCode)
+                .where(UserTransferCode.user_id.in_(ids))
+                .execution_options(synchronize_session=False)
+            )
+            if delete_users:
+                session.execute(
+                    delete(User)
+                    .where(User.id.in_(ids))
+                    .execution_options(synchronize_session=False)
+                )
+        return counts
+
     def delete_user_data(self, user_id: str) -> dict:
         """清理用户全部业务数据并写一条匿名清理审计回执；用户身份随之注销。"""
         with self._session_factory.begin() as session:
@@ -762,6 +945,9 @@ class AuditChainService:
                 "ai_invocations": 0,
                 "agent_sessions": 0,
                 "agent_runs": 0,
+                "device_tokens": 0,
+                "transfer_codes": 0,
+                "outbox_deliveries": 0,
             }
             member_ids = list(
                 session.scalars(
@@ -973,6 +1159,45 @@ class AuditChainService:
                     .where(DelegationOrder.id.in_(order_ids))
                     .execution_options(synchronize_session=False)
                 )
+            counts["device_tokens"] = int(
+                session.scalar(
+                    select(func.count())
+                    .select_from(UserDeviceToken)
+                    .where(UserDeviceToken.user_id == user_id)
+                )
+                or 0
+            )
+            session.execute(
+                delete(UserDeviceToken)
+                .where(UserDeviceToken.user_id == user_id)
+                .execution_options(synchronize_session=False)
+            )
+            counts["transfer_codes"] = int(
+                session.scalar(
+                    select(func.count())
+                    .select_from(UserTransferCode)
+                    .where(UserTransferCode.user_id == user_id)
+                )
+                or 0
+            )
+            session.execute(
+                delete(UserTransferCode)
+                .where(UserTransferCode.user_id == user_id)
+                .execution_options(synchronize_session=False)
+            )
+            counts["outbox_deliveries"] = int(
+                session.scalar(
+                    select(func.count())
+                    .select_from(NotificationDelivery)
+                    .where(NotificationDelivery.user_id == user_id)
+                )
+                or 0
+            )
+            session.execute(
+                delete(NotificationDelivery)
+                .where(NotificationDelivery.user_id == user_id)
+                .execution_options(synchronize_session=False)
+            )
             session.delete(user)
             session.flush()
 

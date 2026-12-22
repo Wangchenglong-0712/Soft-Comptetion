@@ -17,6 +17,8 @@ class NotificationDelivery(Base):
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
+    # 归属用户（用于用户数据删除/演示数据隔离时一并清理；管理员告警等系统通知为空）
+    user_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     channel: Mapped[str] = mapped_column(String(32), default="webhook", nullable=False)
     kind: Mapped[str] = mapped_column(String(32), default="decision_card", nullable=False)
     # webhook URL 或飞书 open_id；对外展示时由 API 层脱敏

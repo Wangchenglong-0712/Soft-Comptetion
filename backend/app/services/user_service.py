@@ -33,6 +33,14 @@ class UserService:
             session.add(User(id=user_id, secret_hash=self._hash(secret)))
         return user_id, secret
 
+    def register_demo(self) -> tuple[str, str]:
+        """创建一次性演示沙箱身份（demo_ 前缀），其委托走 Mock 演示事件。"""
+        user_id = f"demo_{secrets.token_hex(6)}"
+        secret = secrets.token_urlsafe(24)
+        with self._session_factory.begin() as session:
+            session.add(User(id=user_id, secret_hash=self._hash(secret)))
+        return user_id, secret
+
     def verify(self, user_id: str | None, secret: str | None) -> bool:
         """校验用户口令（首个设备凭证或已登记的设备令牌）；失败统一返回 False。"""
         uid = (user_id or "").strip()

@@ -95,13 +95,29 @@ class MonitorEngine:
         with self._deferred_lock:
             return len(self._deferred)
 
-    def reset_deferred(self) -> None:
-        """清空暂存事件（演示重置时调用，避免旧现场的事件在之后误触发新委托单）。"""
+    def reset_deferred(self, *, keep_real: bool = False) -> None:
+        """清空暂存事件（演示重置时调用，避免旧现场的事件误触发新委托）。
+
+        ``keep_real=True`` 时只清非真实事件（保留真实用户免打扰暂存事件）。
+        """
         with self._deferred_lock:
-            self._deferred.clear()
+            if keep_real:
+                self._deferred = [
+                    e
+                    for e in self._deferred
+                    if str(((e or {}).get("payload") or {}).get("source_type") or "") == "real"
+                ]
+            else:
+                self._deferred.clear()
         try:
             with self._session_factory.begin() as session:
-                session.query(DeferredEvent).delete()
+                rows = session.scalars(select(DeferredEvent)).all()
+                for row in rows:
+                    payload = row.payload or {}
+                    source_type = str(((payload.get("payload") or {}).get("source_type")) or "")
+                    if keep_real and source_type == "real":
+                        continue
+                    session.delete(row)
         except Exception:  # noqa: BLE001
             logger.exception("清理持久化暂存事件失败（忽略）")
 

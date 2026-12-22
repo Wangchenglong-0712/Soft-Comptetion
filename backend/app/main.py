@@ -36,6 +36,7 @@ from app.api import (
     orders,
     receipts,
     reminders,
+    sandbox,
     shares,
     status,
     users,
@@ -119,6 +120,7 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
     app.include_router(agent.router, prefix="/api")
     app.include_router(shares.router, prefix="/api")
     app.include_router(bots.router, prefix="/api")
+    app.include_router(sandbox.router, prefix="/api")
     app.include_router(status.router, prefix="/api")
     # 管理员端专用：演示工具、真实巡检查询（需 X-Admin-Token）
     app.include_router(demo.router, prefix="/api", dependencies=[Depends(require_admin)])
