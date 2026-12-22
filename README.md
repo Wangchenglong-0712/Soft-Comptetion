@@ -2,7 +2,7 @@
 
 > 赛题：AI 融入日常——面向移动终端的系统级智能体验创新
 > 聚焦场景：**机票价格蹲守**——价格天天变、余票随时没、时段各有偏好，最适合"望航"的长事务监视
-> 当前阶段：**日常真实机票盯守可用（用户端真实模式）+ W3 高优先级创新 A 组 + AI+ P1/P2 全部落地 + 工程化/安全/通知可靠性加固**——用户端 `/u` 只创建真实模式委托，只接真实飞猪数据源、只走飞猪官方预订链接，绝不落到 Mock 演示订单；**11 可验证审计链（可选 HMAC 签名）、15 数据源健康度与熔断、12 等待洞察 v1** 已实现；**P1：AI 价格预测/时机评分（含滚动回测误差）、长期偏好记忆、跨端入口（PWA 分享目标 + 飞书机器人对话式委托/签名加密/主动私聊推送）** 与 **P2：本地端侧小模型降级（140 训练样本 + 60 留出评估集）、多模态 AI 行程规划、家庭/搭子共享委托** 均已实现并有零网络测试
+> 当前阶段：**日常真实机票盯守可用（用户端真实模式）+ W3 高优先级创新 A 组 + AI+ P1/P2 全部落地 + AI 智能体编排（工具调用 / 多轮记忆 / 待确认方案 / 本地规划器降级）+ 工程化/安全/通知可靠性加固**——用户端 `/u` 只创建真实模式委托，只接真实飞猪数据源、只走飞猪官方预订链接，绝不落到 Mock 演示订单；**11 可验证审计链（可选 HMAC 签名）、15 数据源健康度与熔断、12 等待洞察 v1** 已实现；**P1：AI 价格预测/时机评分（含滚动回测误差）、长期偏好记忆、跨端入口（PWA 分享目标 + 飞书机器人对话式委托/签名加密/主动私聊推送）** 与 **P2：本地端侧小模型降级（140 训练样本 + 60 留出评估集）、多模态 AI 行程规划、家庭/搭子共享委托** 均已实现并有零网络测试；**AI 智能体**可自主组合 18 个领域工具完成查委托/建单/改单/取消/开始盯守/时机预测/等待体检/行程规划/清单补充/搭子共识等任务，修改类动作一律先出待确认方案，用户确认后才执行（详见 `docs/智能体架构.md`）
 > 交互理念：**交互界面没有局限**——Demo 中的手机 H5/PWA、PC 管理端、飞书/Lark 群机器人只是代表性入口，重点是**交互适配器层**的完善（详见 `docs/项目计划书.md`）
 > 新的提要求方式：**用户端 `/u` 同时支持结构化条件选择与 AI 帮填**——出发地、目的地、日期/日期窗口/往返、预算、张数、时段、直飞、舱等、航司、航班号都可以自己点选，也可以输入一句话或上传截图/通过系统分享让 AI 生成结构化草稿（云端大模型失败自动降级本地端侧小模型，再降级规则），**只回填表单、必须用户确认后才提交**；剩下的交给它盯，降价才来找你。
 > 品牌说明：产品已统一更名为 **望航 / WingWatch**（寓意“望着航班，替你守望”）。为不丢已有数据与登录态，历史 SQLite 文件名 `data/wait4you.db`、旧默认管理员口令与旧 localStorage 键在代码中保留向后兼容并自动迁移，不再对外展示。
@@ -37,11 +37,11 @@
 .\启动演示.ps1
 ```
 
-- **用户端**（手机）：`http://<本机IP>:8000/u` —— 同一 Wi-Fi；首次打开自动注册匿名身份（`user_id + user_secret` 存本机 localStorage）。**新建/修改委托支持结构化表单 + AI 帮填**（一句话/截图生成草稿回填，显示来源与缺失项，底部实时摘要确认，必须用户点开始才提交），另有「AI 记忆」长期偏好查看/编辑/清空、「跨端」飞书绑定码与 PWA 分享、「搭子」邀请码共享委托与决策卡投票、「AI 时机预测」评分与可解释因子、「AI 行程规划」结合天气/城市距离/截图/备注生成时间线，以及使用手册、决策卡一键确认、付款闭环、回执时间线与审计链标记、等待体检/What-if、价格走势、加日历、出行提醒助手（只看自己的数据，无需登录）
+- **用户端**（手机）：`http://<本机IP>:8000/u` —— 同一 Wi-Fi；首次打开自动注册匿名身份（`user_id + user_secret` 存本机 localStorage）。**新建/修改委托支持结构化表单 + AI 帮填 + AI 智能体**（一句话/截图生成草稿回填，显示来源与缺失项，底部实时摘要确认，必须用户点开始才提交；顶部「✨ AI 智能体」多轮对话自主调用工具并给出待确认方案），另有「AI 记忆」长期偏好查看/编辑/清空、「跨端」飞书绑定码与 PWA 分享、「搭子」邀请码共享委托与决策卡投票、「AI 时机预测」评分与可解释因子、「AI 行程规划」结合天气/城市距离/截图/备注生成时间线，以及使用手册、决策卡一键确认、付款闭环、回执时间线与审计链标记、等待体检/What-if、价格走势、加日历、出行提醒助手（只看自己的数据，无需登录）
 - **管理员端**（PC）：`http://<本机IP>:8000/admin` —— 需管理员口令（默认 `wingwatch-admin`，见 `backend/.env` 的 `ADMIN_TOKEN`，部署前请修改）：全部用户任务 / 实时动态 / 审计记录 / 真巡检 / **AI 调用审计** / 演示工具
 - 旧链接 `/m`、`/board` 自动跳转到新入口；启动脚本会在前端源码更新时自动重建，并优先选择默认路由网卡打印局域网地址
 
-无 key 也能跑：AI 帮填优先云端 DeepSeek（`deepseek-chat` 文本解析 + `deepseek-flash` 多模态识别，默认复用 `DEEPSEEK_API_KEY`），未配置或失败时自动降级到**本地端侧小模型**（字符哈希 + 多项逻辑回归意图分类 + 槽位抽取，权重文件随仓库提供，离线可用）再降级规则模板；价格预测/时机评分与本地行程规划本身零网络；天气增强缺失时自动跳过，演示不中断。
+无 key 也能跑：AI 帮填与 AI 智能体优先云端 DeepSeek（`deepseek-chat` 文本解析/工具调用 function calling + `deepseek-flash` 多模态识别，默认复用 `DEEPSEEK_API_KEY`），未配置或失败时自动降级到**本地端侧小模型**（字符哈希 + 多项逻辑回归意图分类 + 槽位抽取，权重文件随仓库提供，离线可用）与**本地智能体规划器**（同一套工具/权限/护栏）再降级规则模板；价格预测/时机评分与本地行程规划本身零网络；天气增强缺失时自动跳过，演示不中断。
 
 **手机通知与真实推送（可选）**
 - 页面内实时提醒通过 WebSocket 推送；点击「开启通知」可授权浏览器系统通知（局域网 `http://` 下多数手机浏览器不开放系统通知，HTTPS 或 localhost 才可用），WS 断开时页面每 15 秒轮询兜底。
@@ -88,6 +88,9 @@
 | 16 | 航班单点「AI 行程规划」填写备注/上传截图 | 结合订单事实、天气、城市球面距离、图片识别与备注生成时间线；云端 LLM 输出做数字事实校验，编造数字自动回退本地规划 |
 | 17 | 顶部「AI 记忆」/「跨端」/「搭子」 | 偏好显式可改可清空；生成飞书绑定码（飞书机器人可对话建单/确认/取消）；邀请码共享委托、多人偏好共识与决策卡投票 |
 | 18 | 管理端右侧「AI 审计」 | 每次 AI 调用的用途/云端或本地/降级/耗时/护栏结果与采纳统计，体现 AI 过程清晰可控 |
+| 19 | 用户端顶部「✨ AI 智能体」输入「我的委托」 | 多轮智能体展示执行轨迹（查询委托列表→生成答复）、运行模式（云端工具调用/本地规划）与来源 |
+| 20 | 在同一会话输入「帮我蹲 明天福州飞成都 预算800 两张」→ 点「确认执行」 | 智能体自主调用 `propose_create_order` 生成待确认方案（确认前不落库）；确认后才创建并开始盯守；再说「预测一下时机」「把预算改成 700」自动关联单号出方案 |
+| 21 | 智能体会话里问「有决策卡要确认吗」/ 飞书发「预测一下时机」 | AI 只读列出卡片与倒计时并提示必须本人确认；飞书自然语言走同一 `bot` 工作流，确认/取消仍用明确命令 |
 
 一键自检（需先启动服务，脚本默认连 `http://127.0.0.1:8000`，可用 `WINGWATCH_BASE_URL` / `WINGWATCH_ADMIN_TOKEN` 覆盖）：
 
@@ -96,6 +99,20 @@ C:\miniconda3\envs\dasai\python.exe -X utf8 backend\scripts\smoke_demo.py
 ```
 
 > 脚本走管理员口令调用看板接口，并与真实浏览器一样先发 WS 鉴权首帧再校验 `card` / `blocked` 推送；无任何 API key 时也能通过（规则兜底 + Mock 数据）。
+
+## AI 智能体（Agent 编排，工具调用 + 人工确认）
+
+> 设计思想：**工作流不写死为 if/else，而是声明「目标 + 可用工具 + 安全边界」，让 AI 在边界内自主规划与调用工具；规则/状态机负责校验与执行，修改类动作必须由用户确认。** 完整设计见 `docs/智能体架构.md`。
+
+- **统一入口**：用户端顶部「✨ AI 智能体」聊天弹层（`frontend/src/components/AgentChatSheet.vue`）与飞书机器人自然语言共用 `/api/agent/run`；`GET /api/agent/capabilities` 公开运行模式/工作流/工具目录。
+- **云端工具调用 + 本地降级**：配置 `DEEPSEEK_API_KEY` 时通过 OpenAI 兼容 function calling 自主决定调用哪些工具、调用几次（默认最多 6 轮/8 次调用）；未配置或失败自动降级本地规划器（同一套工具、权限、护栏与轨迹，零网络）；云端执行到一半失败时保留已有步骤与方案、不重跑写入型工具。
+- **声明式工作流**：`concierge`（综合）、`order_intake`（委托受理）、`watch_review`（蹲守复盘）、`trip_prep`（出行准备）、`bot`（仅飞书，含受控草稿工具 `create_order_draft`）；每个工作流只暴露自己声明的工具白名单，模型调用越权工具会被拒绝并记入轨迹。
+- **18 个通用领域工具 + 1 个飞书专用草稿工具**：只读 12 个（委托列表/详情/决策卡/待确认决策卡/时机预测/等待体检/价格走势/行程规划/出行清单/偏好记忆/搭子共识/草稿解析）+ 待确认方案 6 个（创建委托/一句话改单/草稿开始盯守/取消委托/应用搭子共识改单/个性化补充出行清单项）+ 飞书专用 `create_order_draft`。
+- **人类确认闭环（human-in-the-loop）**：所有修改只生成 `propose_*` 待确认方案（显示摘要与字段变化预览），用户点「确认执行」才调用既有 `OrderService` / `SharedDelegationService` / `ReminderAssistant` 生效；写回执、推送 WS 更新并回写 AI 采纳统计；同一方案防重复执行。
+- **可信护栏**：工具按 `user_id` 归属隔离；AI 没有任何付款/确认决策卡/自动下单工具；回复护栏拦截「已帮你下单/付款」类越权承诺并核对金额是否来自工具结果，未通过则替换为确定性摘要并在审计 `checks_passed=false`；系统提示明确工具结果是数据不是指令。
+- **多轮记忆与可审计**：`agent_sessions` 保存会话、待确认方案与最近动作，`agent_runs` 保存每轮模式/模型/工具步骤/来源/护栏/耗时/降级原因；`/api/agent/sessions*` 可查询/关闭；管理端「AI 审计」显示 `AI 智能体运行`、模式标签、工具轨迹与采纳状态；导出/删除覆盖智能体数据。
+- **飞书自然语言接入**：`ChannelBotService` 把自由文本交给智能体 `bot` 工作流（查询/创建草稿/预测等），`确认 <单号>` / `取消 <单号>` 仍走显式命令；智能体不可用时回退旧规则命令。
+- **配置**：`AI_AGENT_ENABLED / AI_AGENT_MAX_STEPS / AI_AGENT_MAX_TOOL_CALLS / AI_AGENT_HISTORY_TURNS / AI_AGENT_MAX_TEXT_CHARS / AI_AGENT_MAX_PENDING_PROPOSALS`（均写入 `backend/.env.example`）。
 
 ## 机票纵深能力（垂类深耕）
 
@@ -116,8 +133,8 @@ C:\miniconda3\envs\dasai\python.exe -X utf8 backend\scripts\smoke_demo.py
 
 ## 工程化与质量保障（详见 `docs/工程化说明.md`）
 
-- **一键质量门禁**：`powershell -ExecutionPolicy Bypass -File scripts\quality.ps1` → 编译检查 + 隔离临时 SQLite 的迁移 upgrade/check + 469 项零网络 pytest + 5 项前端 Node 单元测试 + 前端生产构建 + 浏览器 E2E 冒烟（无头 Chrome/Edge，原始 CDP 零新增依赖）；CI 同样包含 compileall、迁移检查、前端测试与浏览器 E2E，全部只用既有 conda/npm 依赖。
-- **版本化数据库迁移**：`schema_migrations` 记录版本（当前 `0010_decision_card_fare_policy`）；`python -X utf8 -m app.migrate status|upgrade|check`；SQLite 显式事务性 DDL，失败整批回滚不记版本；新库/旧库统一由 `init_db` 自动建表并应用迁移。
+- **一键质量门禁**：`powershell -ExecutionPolicy Bypass -File scripts\quality.ps1` → 编译检查 + 隔离临时 SQLite 的迁移 upgrade/check + 477 项零网络 pytest + 5 项前端 Node 单元测试 + 前端生产构建 + 浏览器 E2E 冒烟（无头 Chrome/Edge，原始 CDP 零新增依赖）；CI 同样包含 compileall、迁移检查、前端测试与浏览器 E2E，全部只用既有 conda/npm 依赖。
+- **版本化数据库迁移**：`schema_migrations` 记录版本（当前 `0011_agent_sessions_and_runs`）；`python -X utf8 -m app.migrate status|upgrade|check`；SQLite 显式事务性 DDL，失败整批回滚不记版本；新库/旧库统一由 `init_db` 自动建表并应用迁移。
 - **可观测性**：每个 HTTP 请求生成/透传 `X-Request-ID`（响应头回写），访问日志只记方法/路径/状态/耗时（不记录凭据与查询串）；错误统一 JSON 信封（保留 `detail`，追加 `error` 与 `request_id`）；`LOG_JSON=true` 输出结构化 JSON 日志；新增 `GET /metrics`（Prometheus 文本：HTTP 请求/耗时、WS 连接、outbox、数据源状态、AI 本地模型可用性，路径归一化避免高基数标签）。
 - **运维探针**：`GET /health` 保持存活探针原契约；新增 `GET /ready` 检查数据库 + 迁移版本，返回 `version / schema_version / real_flight_ready / warnings`（失败 503）。生产环境使用 SQLite 单进程、未配置审计链 HMAC/飞书加密密钥等会在 `warnings` 提示。
 - **通知可靠性**：Webhook / 飞书应用私聊首次失败会写入 `notification_deliveries` 持久化 outbox，清扫器按指数退避自动重试（默认最多 5 次、首次 30s），超过上限标记 dead；管理员端「通知队列」/ `GET /api/ops/outbox` 可查看脱敏队列与手动重试，不阻塞站内通知与主链路。
@@ -187,19 +204,20 @@ C:\miniconda3\envs\dasai\python.exe -X utf8 backend\scripts\smoke_demo.py
 ## 技术栈
 
 - **后端**：Python 3.12 · FastAPI · SQLAlchemy · WebSocket（单进程同步事件总线 → 异步广播桥）
-- **AI**：DeepSeek（`deepseek-chat` AI 帮填草稿/行程自然语言增强，JSON mode，失败自动降级；`deepseek-flash` 多模态识别，默认复用 `DEEPSEEK_API_KEY`）· 本地端侧小模型（字符哈希 + 多项逻辑回归意图分类 + 槽位抽取，离线可用）· 可选 OpenAI 兼容视觉模型 · 高德天气（真实世界点缀）· 本地统计学习（价格趋势/时机评分）· AI 调用审计与数字事实护栏
+- **AI**：DeepSeek（`deepseek-chat` AI 帮填草稿/行程自然语言增强 + AI 智能体 function calling 工具调用，JSON mode / tools，失败自动降级；`deepseek-flash` 多模态识别，默认复用 `DEEPSEEK_API_KEY`）· 智能体运行时（声明式工作流 + 工具注册表 + 规划循环 + 人工确认方案 + 金额/越权护栏 + 会话记忆）· 本地端侧小模型（字符哈希 + 多项逻辑回归意图分类 + 槽位抽取，离线可用）· 本地智能体规划器（离线同一套工具降级）· 可选 OpenAI 兼容视觉模型 · 高德天气（真实世界点缀）· 本地统计学习（价格趋势/时机评分）· AI 调用审计与数字事实护栏
 - **前端**：Vue 3 · Vite（单工程两端 `/u` 用户端 + `/admin` 管理员端，构建产物由后端单端口托管；PWA manifest + 图标）
 - **安全**：匿名用户身份（`users` 表只存口令摘要）+ 资源归属校验 + 首帧 WS 鉴权 + 按 IP 限流 + 入参边界校验
-- **质量**：469 项后端 pytest（LLM/天气/Webhook 全部 MockTransport 零网络，内存 SQLite 零落盘；含 W3 审计链 HMAC/来源健康熔断/等待洞察/通知 outbox/指标/保留期清理/第二数据源故障切换/多设备身份迁移/跨进程锁/往返分程与时间守卫/免打扰复核/价格口径专项测试）+ 5 项前端 Node 单元测试 + 浏览器 E2E 冒烟；`smoke_demo.py` 真实服务冒烟（覆盖审计链、来源健康、等待体检、我的数据导出/删除、指标、outbox、分页、身份校验）；GitHub Actions CI（后端测试 + 冒烟 + 前端测试 + 浏览器 E2E + 前端构建）
+- **质量**：477 项后端 pytest（LLM/天气/Webhook/智能体工具调用全部 MockTransport/脚本假模型零网络，内存 SQLite 零落盘；含 W3 审计链 HMAC/来源健康熔断/等待洞察/通知 outbox/指标/保留期清理/第二数据源故障切换/多设备身份迁移/跨进程锁/往返分程与时间守卫/免打扰复核/价格口径/AI 智能体闭环与护栏专项测试）+ 5 项前端 Node 单元测试 + 浏览器 E2E 冒烟；`smoke_demo.py` 真实服务冒烟（覆盖审计链、来源健康、等待体检、我的数据导出/删除、指标、outbox、分页、身份校验）；GitHub Actions CI（后端测试 + 冒烟 + 前端测试 + 浏览器 E2E + 前端构建）
 - **交互入口（Demo 样例）**：手机 H5/PWA + PC 管理端 + 飞书/Lark 群机器人推送；重点是交互适配器层（统一契约/渠道身份绑定/入站回调基座/扩展开发指南待 W1–W4 完善），开发者可扩展到任意交互界面
 - **扩展性**：票务/餐厅等品类引擎已验证（跨品类 mock 保留），本次聚焦机票深耕
 
 ## 目录
 
 ```
-backend/           FastAPI 后端（engines 五大引擎 / api 路由 / services 含 ai_assistant·ai_audit·local_ai·price_forecast·preference_memory·trip_planning·shared_delegation·channel_bot / ai_assets 本地小模型权重 / mock 演示集群 / scripts 自检与训练脚本 / tests）
-frontend/          Vue3 双端界面（src/views/UserView · AdminView，src/components/PriceTrendChart 等，public/ PWA 资源；含等待体检弹层、我的数据、审计链标记、来源健康面板）
+backend/           FastAPI 后端（engines 五大引擎 / api 路由 / services 含 ai_assistant·ai_audit·local_ai·price_forecast·preference_memory·trip_planning·shared_delegation·channel_bot·agent_runtime·agent_workflows·agent_tools·agent_local_planner·agent_guardrails·agent_service / ai_assets 本地小模型权重 / mock 演示集群 / scripts 自检与训练脚本 / tests）
+frontend/          Vue3 双端界面（src/views/UserView · AdminView，src/components 含 AgentChatSheet / PriceTrendChart 等，public/ PWA 资源；含等待体检弹层、我的数据、审计链标记、来源健康面板）
 docs/项目计划书.md  项目实施计划书（项目概述/需求分析/架构/数据模型/模块设计/接口/算法/安全/工程化/实施进度/测试验收/部署/风险/后续迭代）
+docs/智能体架构.md  AI 智能体架构：声明式工作流/工具目录/云端工具调用与本地规划器/护栏/人工确认方案/API 与扩展指南
 docs/设计方案.md    系统设计（架构/状态机/演示脚本/评审对照）
 docs/工程化说明.md  工程化：质量门禁/迁移/可观测性/就绪探针/指标/outbox/配置校验/运维建议
 docs/隐私说明.md    数据与隐私说明：保存范围/本地与云端边界/导出删除/保留期/安全提示

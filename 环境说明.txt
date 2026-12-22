@@ -1,6 +1,6 @@
 「望航」(WingWatch) 项目环境说明
 ====================================================
-更新日期: 2026-12-22（第二数据源故障切换/多设备身份迁移/跨进程锁/浏览器 E2E 加固，无新增 pip/npm 依赖；飞书加密事件复用环境已有 cryptography）
+更新日期: 2026-12-22（新增 AI 智能体编排：云端 LLM 工具调用 + 本地规划器降级 + 多轮会话记忆 + 待确认方案人工确认 + 飞书自然语言接入；无新增 pip/npm 依赖）
 操作系统: Windows (用户终端为 PowerShell 环境)
 品牌说明: 产品名称为「望航」WingWatch；历史 SQLite 文件名 data\wait4you.db 与旧 localStorage 键保留向后兼容
 
@@ -20,13 +20,13 @@ Python   : 3.12.16
   - sqlalchemy 2.1.10        ORM (SQLite 存储)
   - httpx 0.29.0             异步/同步 HTTP 客户端 (DeepSeek / 高德 / Webhook)
   - requests 2.34.2          同步 HTTP 客户端
-  - pytest 9.2.0             单元测试 (当前 395 项后端 + 5 项前端 node:test + 浏览器 E2E，零网络)
+  - pytest 9.2.0             单元测试 (当前 477 项后端 + 5 项前端 node:test + 浏览器 E2E，零网络)
   - cryptography 51.0.1      可选：飞书加密事件 AES-256-CBC 解密（环境已有，不新增安装）
   - python-dotenv 1.2.4       .env 密钥管理 (API Key 不入库)
   - beautifulsoup4 4.15.0    页面监控 (二期预留)
   - nodejs 22.24.0 (conda-forge)  前端构建工具链
 
-二、已安装依赖 (2026-12-21 AI+ P1/P2 更新)
+二、已安装依赖 (2026-12-22 AI 智能体编排更新，无新增 pip/npm 依赖)
 ----------------------------------------------------
 1. 后端: 无新增 pip 包 (DeepSeek 文本/多模态 deepseek-flash 均用 httpx 直调 OpenAI 兼容 REST，
    默认复用 DEEPSEEK_API_KEY；本地端侧小模型
@@ -125,11 +125,16 @@ Python   : 3.12.16
     也可改成其他 OpenAI 兼容视觉模型；未配置视觉能力时明确提示图片未识别
   * AI_SHARED_DELEGATION_ENABLED / SHARE_CODE_TTL_HOURS：搭子共享委托（邀请码/共识/投票）
   * LOCAL_AI_ENABLED：本地端侧小模型（权重随仓库提供，可离线运行）
+  * AI_AGENT_ENABLED / AI_AGENT_MAX_STEPS / AI_AGENT_MAX_TOOL_CALLS / AI_AGENT_HISTORY_TURNS /
+    AI_AGENT_MAX_TEXT_CHARS / AI_AGENT_MAX_PENDING_PROPOSALS：AI 智能体编排（工具调用循环、
+    多轮记忆、待确认方案上限；未配云端 Key 时自动使用本地规划器；入口 /api/agent/* 与用户端
+    「✨ AI 智能体」；飞书机器人自然语言也走同一智能体，详见 docs/智能体架构.md）
   * FEISHU_VERIFICATION_TOKEN / FEISHU_APP_ID / FEISHU_APP_SECRET / FEISHU_API_BASE_URL /
     FEISHU_TIMEOUT_SECONDS：飞书应用机器人入站回调（跨应用对话式委托；未配应用凭证时
     回复文本仅在接口返回，便于本地联调/测试）
   * 新表：ai_invocations / user_preferences / trip_plans / order_shares / order_members /
-    order_member_votes / channel_bindings / channel_bind_codes，启动时自动建表（无新迁移）
+    order_member_votes / channel_bindings / channel_bind_codes / agent_sessions / agent_runs，
+    启动时自动建表并应用迁移（当前最新 0011_agent_sessions_and_runs）
 
 五、环境使用约束
 ----------------------------------------------------
