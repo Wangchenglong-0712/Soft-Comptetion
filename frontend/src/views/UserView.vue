@@ -1826,7 +1826,7 @@ onUnmounted(() => {
           <span class="pay-pill">已帮你锁价</span>
           <span class="pay-amt">¥{{ po.payment.total }}<span class="pay-unit">（{{ po.payment.quantity }} 张）</span></span>
         </div>
-        <p class="pay-tip">{{ po.target }} · 请到飞猪官方页面完成付款（AI 不会替你付钱）</p>
+        <p class="pay-tip">{{ po.target }} · 请到飞猪官方页面完成下单并付款（在官方页面提交订单后平台通常会短暂保留座位/价格，以页面为准；AI 不会替你付钱）</p>
         <a class="btn green block" :href="po.payment.url" target="_blank" rel="noopener">去飞猪官方付款 →</a>
         <input
           v-model.trim="payOrderNos[po.id]"

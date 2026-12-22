@@ -197,7 +197,8 @@ backend/           FastAPI 后端（engines 五大引擎 / api 路由 / services
 frontend/          Vue3 双端界面（src/views/UserView · AdminView，src/components/PriceTrendChart 等，public/ PWA 资源；含等待体检弹层、我的数据、审计链标记、来源健康面板）
 docs/项目计划书.md  项目实施计划书（项目概述/需求分析/架构/数据模型/模块设计/接口/算法/安全/工程化/实施进度/测试验收/部署/风险/后续迭代）
 docs/设计方案.md    系统设计（架构/状态机/演示脚本/评审对照）
-docs/工程化说明.md  工程化：质量门禁/迁移/可观测性/就绪探针/配置校验/运维建议
+docs/工程化说明.md  工程化：质量门禁/迁移/可观测性/就绪探针/指标/outbox/配置校验/运维建议
+docs/隐私说明.md    数据与隐私说明：保存范围/本地与云端边界/导出删除/保留期/安全提示
 scripts/quality.ps1  本地质量门禁（compileall + 迁移 + pytest + 前端构建）
 .github/workflows/ci.yml   CI：compileall + 迁移检查 + pytest + 冒烟 + 前端构建
 环境说明.txt        conda 环境（dasai）与全部命令

@@ -194,6 +194,12 @@ def main() -> int:
             "X-User-Secret": reg["user_secret"],
         }
         with httpx.Client(base_url=BASE, timeout=30, headers=user_headers) as uclient:
+            me = uclient.get("/api/users/me")
+            if me.status_code != 200 or me.json().get("user_id") != reg["user_id"]:
+                print(f"!! 失败：用户身份校验异常 status={me.status_code}")
+                ok = False
+            else:
+                print(f"[14a] 身份校验: user_id={me.json()['user_id']} ✓")
             exported = uclient.get("/api/me/export")
             pkg = exported.json() if exported.status_code == 200 else {}
             if exported.status_code != 200 or len(str(pkg.get("sha256") or "")) != 64:
@@ -207,6 +213,30 @@ def main() -> int:
                 ok = False
             else:
                 print(f"     数据删除与匿名清理审计: receipt #{removed.json().get('audit_receipt_id')} ✓")
+
+        # 15) 工程化加固：Prometheus 指标 / 通知 outbox / 订单分页过滤
+        metrics = client.get("/metrics")
+        if metrics.status_code != 200 or "wingwatch_up 1" not in metrics.text:
+            print(f"!! 失败：/metrics 指标异常 status={metrics.status_code}")
+            ok = False
+        else:
+            print("[15] 运维指标: /metrics Prometheus 文本 ✓")
+        outbox = client.get("/api/ops/outbox")
+        if outbox.status_code != 200 or "stats" not in outbox.json():
+            print(f"!! 失败：/api/ops/outbox 异常 status={outbox.status_code}")
+            ok = False
+        else:
+            stats = outbox.json()["stats"]
+            print(
+                f"[16] 通知 outbox: pending={stats.get('pending')} sent={stats.get('sent')} "
+                f"dead={stats.get('dead')} ✓"
+            )
+        paged = client.get("/api/orders", params={"limit": 2, "offset": 0})
+        if paged.status_code != 200 or "total" not in paged.json() or len(paged.json().get("orders", [])) > 2:
+            print(f"!! 失败：订单分页异常 status={paged.status_code}")
+            ok = False
+        else:
+            print(f"[17] 订单分页: total={paged.json()['total']} limit=2 ✓")
 
         # 收尾：现场清空，方便下次彩排
         client.post("/api/demo/reset")
