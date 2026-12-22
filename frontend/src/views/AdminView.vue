@@ -41,6 +41,7 @@ const authed = ref(false)
 const tokenInput = ref('')
 const loginBusy = ref(false)
 const loginError = ref('')
+const rememberToken = ref(false)
 
 // 演示工具：现场注入事件（讲故事用）
 const SCENARIOS = [
@@ -398,8 +399,15 @@ async function submitLogin() {
   try {
     await enter()
     try {
-      localStorage.setItem('ww_admin_token', token)
-      localStorage.removeItem('w4u_admin_token')
+      if (rememberToken.value) {
+        localStorage.setItem('ww_admin_token', token)
+        localStorage.removeItem('w4u_admin_token')
+      } else {
+        // 默认只保存在当前标签页会话，避免公共电脑长期留存管理员口令
+        sessionStorage.setItem('ww_admin_token', token)
+        localStorage.removeItem('ww_admin_token')
+        localStorage.removeItem('w4u_admin_token')
+      }
     } catch {
       /* 隐私模式可能不可写，忽略 */
     }
@@ -420,6 +428,7 @@ function logout() {
   try {
     localStorage.removeItem('ww_admin_token')
     localStorage.removeItem('w4u_admin_token')
+    sessionStorage.removeItem('ww_admin_token')
   } catch {
     /* ignore */
   }
@@ -440,7 +449,11 @@ function logout() {
 onMounted(async () => {
   let saved = ''
   try {
-    saved = localStorage.getItem('ww_admin_token') || localStorage.getItem('w4u_admin_token') || ''
+    saved =
+      sessionStorage.getItem('ww_admin_token') ||
+      localStorage.getItem('ww_admin_token') ||
+      localStorage.getItem('w4u_admin_token') ||
+      ''
   } catch {
     saved = ''
   }
@@ -481,6 +494,10 @@ onUnmounted(() => {
         @keyup.enter="submitLogin"
       />
       <p v-if="loginError" class="login-error">{{ loginError }}</p>
+      <label class="remember-row">
+        <input v-model="rememberToken" type="checkbox" />
+        <span>在本机记住口令（仅私人电脑勾选）</span>
+      </label>
       <button class="btn primary block" :disabled="loginBusy || !tokenInput.trim()" @click="submitLogin">
         {{ loginBusy ? '正在验证…' : '进入管理员端' }}
       </button>
@@ -742,6 +759,16 @@ onUnmounted(() => {
 }
 .login-card input:focus { border-color: var(--primary); background: #fff; }
 .login-error { color: var(--red); font-size: 13px; margin: -4px 0 10px; }
+.remember-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--text-3);
+  margin: -2px 0 12px;
+  cursor: pointer;
+}
+.remember-row input { width: auto; margin: 0; padding: 0; }
 .login-hint { font-size: 12px; color: var(--text-3); margin-top: 12px; text-align: center; }
 
 .role-tag {

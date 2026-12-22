@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
-import { api, ensureUser, getUserCreds, resetUserIdentity } from '../api'
+import { api, ensureUser, getUserCreds, resetUserIdentity, setUserCreds, verifyUserCreds } from '../api'
 import { connectWS, onWSMessage, onWSStatus } from '../ws'
 import StatusBadge from '../components/StatusBadge.vue'
 import DecisionCardItem from '../components/DecisionCardItem.vue'
@@ -191,10 +191,13 @@ const loadingTrend = ref(null)
 // 用户使用手册弹窗
 const manualOpen = ref(false)
 
-// 「我的数据」：导出 JSON 审计包 / 彻底删除（二次确认）
+// 「我的数据」：导出 JSON 审计包 / 彻底删除（二次确认）/ 身份恢复码
 const dataSheetOpen = ref(false)
 const dataBusy = ref('')
 const deleteArmed = ref(false)
+const recoveryCodeInput = ref('')
+const recoveryBusy = ref(false)
+const recoveryCopied = ref(false)
 
 // 等待体检 / What-if（机票单：未命中归因 + 条件松弛模拟；确认后才调用改单接口）
 const insightOrder = ref(null)
@@ -548,6 +551,75 @@ async function exportMyData() {
     showToast(e.message || '导出失败')
   } finally {
     dataBusy.value = ''
+  }
+}
+
+function encodeRecoveryCode(creds) {
+  return 'WW1:' + btoa(JSON.stringify({ u: creds.userId, s: creds.userSecret }))
+}
+
+function decodeRecoveryCode(raw) {
+  const text = String(raw || '').trim()
+  if (!text.startsWith('WW1:')) throw new Error('恢复码格式不正确（应以 WW1: 开头）')
+  let data
+  try {
+    data = JSON.parse(atob(text.slice(4)))
+  } catch {
+    throw new Error('恢复码内容损坏或不是合法编码')
+  }
+  const userId = String((data && data.u) || '').trim()
+  const userSecret = String((data && data.s) || '').trim()
+  if (!userId || !userSecret) throw new Error('恢复码缺少身份信息')
+  return { userId, userSecret }
+}
+
+async function copyRecoveryCode() {
+  const creds = getUserCreds()
+  if (!creds) {
+    showToast('当前没有可备份的匿名身份')
+    return
+  }
+  const code = encodeRecoveryCode(creds)
+  try {
+    await navigator.clipboard.writeText(code)
+    recoveryCopied.value = true
+    setTimeout(() => (recoveryCopied.value = false), 3000)
+    showToast('身份恢复码已复制，请妥善保管（等同于登录凭证）')
+  } catch {
+    window.prompt('复制身份恢复码（等同于登录凭证，请勿泄露）', code)
+  }
+}
+
+async function restoreIdentity() {
+  if (recoveryBusy.value) return
+  let creds
+  try {
+    creds = decodeRecoveryCode(recoveryCodeInput.value)
+  } catch (e) {
+    showToast(e.message || '恢复码格式不正确')
+    return
+  }
+  recoveryBusy.value = true
+  try {
+    const me = await verifyUserCreds(creds.userId, creds.userSecret)
+    setUserCreds(creds.userId, creds.userSecret)
+    userId.value = me.user_id
+    receiptsByOrder.value = {}
+    auditByOrder.value = {}
+    remindersByOrder.value = {}
+    trendsByOrder.value = {}
+    expandedOrder.value = null
+    expandedTrend.value = null
+    recoveryCodeInput.value = ''
+    deleteArmed.value = false
+    dataSheetOpen.value = false
+    connectWS({ userId: creds.userId, userSecret: creds.userSecret })
+    showToast(`已恢复匿名身份 ${me.user_id}`)
+    await refresh()
+  } catch (e) {
+    showToast(e.status === 401 ? '恢复码无效或身份已不存在' : e.message || '身份恢复失败')
+  } finally {
+    recoveryBusy.value = false
   }
 }
 
@@ -2473,6 +2545,26 @@ onUnmounted(() => {
             {{ dataBusy === 'export' ? '正在打包…' : '导出我的数据' }}
           </button>
         </div>
+        <div class="data-block">
+          <b>身份恢复码（换设备 / 清缓存前备份）</b>
+          <p>匿名身份保存在本机浏览器；复制恢复码可在其他设备恢复同一身份和全部委托数据。恢复码等同于登录凭证，请勿泄露。</p>
+          <button class="btn ghost block" :disabled="!!dataBusy" @click="copyRecoveryCode">
+            {{ recoveryCopied ? '已复制 ✓' : '复制身份恢复码' }}
+          </button>
+          <div class="recovery-row">
+            <input
+              v-model.trim="recoveryCodeInput"
+              class="recovery-input"
+              type="text"
+              placeholder="粘贴 WW1:... 恢复码"
+            />
+            <button
+              class="btn ghost small"
+              :disabled="recoveryBusy || !recoveryCodeInput"
+              @click="restoreIdentity"
+            >{{ recoveryBusy ? '验证中…' : '恢复身份' }}</button>
+          </div>
+        </div>
         <div class="data-block danger-zone">
           <b>删除我的全部数据</b>
           <p>将清理你的委托、提醒、回执与匿名身份，不可恢复；只保留一条不含原始身份标识的匿名清理审计。</p>
@@ -3272,6 +3364,18 @@ textarea:focus { border-color: var(--primary); background: #fff; }
 }
 .data-block b { font-size: 14px; }
 .data-block p { font-size: 12.5px; color: var(--text-3); line-height: 1.55; margin: 5px 0 10px; }
+.recovery-row { display: flex; gap: 6px; margin-top: 8px; }
+.recovery-input {
+  flex: 1;
+  min-width: 0;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 7px 9px;
+  font-size: 12px;
+  outline: none;
+}
+.recovery-input:focus { border-color: var(--primary); background: #fff; }
 .data-block.danger-zone { background: var(--red-soft); }
 .data-block.danger-zone b { color: var(--red); }
 .data-confirm { font-size: 13px; color: var(--red); font-weight: 600; line-height: 1.5; }

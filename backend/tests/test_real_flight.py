@@ -215,6 +215,48 @@ def test_flyai_search_returns_none_after_all_retries_fail(monkeypatch):
     assert FlyAISource("flyai").search_flights("福州", "成都", "2027-02-14") is None
 
 
+def test_flyai_contract_malformed_output_timeout_and_bad_items(monkeypatch):
+    """数据源契约：非法 JSON / 超时 / 缺字段 item 不应抛出未捕获异常。"""
+    from app.services import real_flight
+
+    # 非法 JSON → None
+    monkeypatch.setattr(
+        real_flight.subprocess,
+        "run",
+        lambda args, **kwargs: subprocess.CompletedProcess(args, 0, "not-json", ""),
+    )
+    assert FlyAISource("flyai").search_flights("福州", "成都", "2027-02-14") is None
+
+    # 超时 → _run_cli 返回 None，不向外抛异常
+    def timeout_run(args, **kwargs):
+        raise subprocess.TimeoutExpired(cmd=args, timeout=kwargs.get("timeout", 1))
+
+    monkeypatch.setattr(real_flight.subprocess, "run", timeout_run)
+    assert FlyAISource("flyai").search_flights("福州", "成都", "2027-02-14") is None
+
+    # 缺字段/脏数据 item 被跳过，不影响其他正常航班
+    sample = {
+        "status": 0,
+        "data": {
+            "itemList": [
+                {"journeys": []},
+                {"ticketPrice": "abc", "journeys": [{"segments": []}]},
+                FLYAI_SAMPLE["data"]["itemList"][0],
+            ]
+        },
+    }
+    monkeypatch.setattr(
+        real_flight.subprocess,
+        "run",
+        lambda args, **kwargs: subprocess.CompletedProcess(
+            args, 0, json.dumps(sample, ensure_ascii=False), ""
+        ),
+    )
+    flights = FlyAISource("flyai").search_flights("福州", "成都", "2027-02-14")
+    assert flights is not None and len(flights) == 1
+    assert flights[0]["flight_no"] == "ZH9494"
+
+
 # ---------- 轮询触发语义（含防重、趋势、日志） ----------
 
 

@@ -65,6 +65,20 @@ def test_orders_and_receipts_support_filter_and_pagination(client):
     assert len(receipts["receipts"]) == 1 and receipts["offset"] == 1
 
 
+def test_users_me_verifies_credentials_for_identity_recovery(user_client):
+    reg = user_client.post("/api/users/register").json()
+    headers = {"X-User-Id": reg["user_id"], "X-User-Secret": reg["user_secret"]}
+    me = user_client.get("/api/users/me", headers=headers)
+    assert me.status_code == 200
+    assert me.json()["user_id"] == reg["user_id"]
+    assert me.json()["created_at_local"]
+    assert user_client.get("/api/users/me").status_code == 401
+    bad = user_client.get(
+        "/api/users/me", headers={"X-User-Id": reg["user_id"], "X-User-Secret": "wrong"}
+    )
+    assert bad.status_code == 401
+
+
 def test_retention_prune_dry_run_then_delete(session_factory):
     now = datetime(2026, 12, 22, 12, 0, 0)
     old = now - timedelta(days=100)

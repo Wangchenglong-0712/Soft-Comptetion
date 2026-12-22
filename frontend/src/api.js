@@ -58,6 +58,33 @@ export function getUserCreds() {
   return userCreds
 }
 
+/** 写入用户身份凭证（用于「身份恢复码」恢复同一匿名身份）。 */
+export function setUserCreds(userId, userSecret) {
+  if (!userId || !userSecret) throw new Error('身份凭证不完整')
+  storeCreds({ userId, userSecret })
+}
+
+/** 校验一组用户凭证是否有效（不触发自动重新注册，用于恢复身份前验证）。 */
+export async function verifyUserCreds(userId, userSecret) {
+  const res = await fetch(`${BASE}/users/me`, {
+    headers: { 'X-User-Id': userId, 'X-User-Secret': userSecret },
+  })
+  const text = await res.text()
+  let data = null
+  try {
+    data = text ? JSON.parse(text) : null
+  } catch {
+    data = null
+  }
+  if (!res.ok) {
+    const detail = data && data.detail ? data.detail : res.statusText
+    const err = new Error(typeof detail === 'string' ? detail : JSON.stringify(detail))
+    err.status = res.status
+    throw err
+  }
+  return data
+}
+
 /** 清除本机匿名身份（「我的数据」删除后由服务端注销，前端重新注册新身份）。 */
 export function resetUserIdentity() {
   clearUserCreds()
