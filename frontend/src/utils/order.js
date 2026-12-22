@@ -1,0 +1,214 @@
+// 订单展示与文案工具：纯函数，供用户端/管理员端与 Node 单元测试共用。
+
+export const CATEGORY_LABEL = {
+  flight: '机票',
+  ticket: '票务',
+  restaurant: '餐厅',
+  other: '其他',
+}
+
+export const ORDER_STATUS_LABEL = {
+  draft: '待确认',
+  watching: '盯着中',
+  triggered: '等你确认',
+  executing: '处理中',
+  awaiting_payment: '待付款',
+  executed: '已订好',
+  expired: '已到期',
+  cancelled: '已取消',
+}
+
+export const TIME_LABEL = { 早: '早班', 午: '中午', 晚: '晚班' }
+export const CABIN_LABEL = { economy: '经济舱', business: '商务舱', first: '头等舱' }
+
+export const CONDITION_ORDER = [
+  'route', 'round_trip', 'date', 'date_start', 'date_end',
+  'back_route', 'back_date', 'time_pref', 'direct_only', 'cabin',
+  'airline', 'flight_no', 'live_only',
+]
+
+export const CONDITION_LABEL = {
+  route: '航线',
+  round_trip: '往返',
+  date: '出发日期',
+  date_start: '日期窗口起',
+  date_end: '日期窗口止',
+  back_route: '回程航线',
+  back_date: '回程日期',
+  time_pref: '时段偏好',
+  direct_only: '只看直飞',
+  cabin: '舱等',
+  airline: '航司',
+  flight_no: '航班号',
+  live_only: '仅真实数据',
+}
+
+export function formatDate(dateStr, fallback = '') {
+  if (!dateStr) return fallback
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(dateStr))
+  return m ? `${Number(m[2])}月${Number(m[3])}日` : String(dateStr)
+}
+
+export function formatConditionValue(key, raw) {
+  if (raw === null || raw === undefined || raw === '') return '—'
+  const value = String(raw)
+  if (key === 'time_pref') return TIME_LABEL[value] || value
+  if (key === 'cabin') return CABIN_LABEL[value] || value
+  if (key === 'direct_only') return value === 'true' ? '只看直飞' : '不限'
+  if (key === 'round_trip') return value === '1' || value === 'true' ? '往返' : value
+  if (key === 'live_only') return value === 'true' ? '是（真实飞猪数据）' : value
+  if (key === 'date' || key === 'date_start' || key === 'date_end' || key === 'back_date') {
+    return formatDate(value, '—')
+  }
+  if (key === 'flight_no') return value.replace(/,/g, '、')
+  return value
+}
+
+export function conditionRows(order) {
+  const c = (order && order.conditions) || {}
+  const keys = [
+    ...CONDITION_ORDER.filter((k) => Object.prototype.hasOwnProperty.call(c, k)),
+    ...Object.keys(c).filter((k) => !CONDITION_ORDER.includes(k)),
+  ]
+  return keys.map((key) => [
+    CONDITION_LABEL[key] || key,
+    formatConditionValue(key, typeof c[key] === 'object' ? JSON.stringify(c[key]) : c[key]),
+  ])
+}
+
+export function prefParts(c) {
+  const parts = []
+  if (c.time_pref) parts.push(TIME_LABEL[c.time_pref] || c.time_pref)
+  if (c.direct_only === 'true') parts.push('只看直飞')
+  if (c.cabin) parts.push(CABIN_LABEL[c.cabin] || c.cabin)
+  if (c.airline) parts.push(c.airline)
+  if (c.flight_no) parts.push(String(c.flight_no).replace(/,/g, '、'))
+  return parts
+}
+
+export function orderMeta(o) {
+  const c = (o && o.conditions) || {}
+  const parts = []
+  if (c.round_trip === '1') {
+    parts.push(`去 ${formatDate(c.date, '—')}`)
+    parts.push(`回 ${formatDate(c.back_date, '—')}`)
+  } else if (c.date_start && c.date_end) {
+    parts.push(`${formatDate(c.date_start)}–${formatDate(c.date_end)} 任一天`)
+  } else if (c.date) {
+    parts.push(formatDate(c.date))
+  }
+  parts.push(...prefParts(c))
+  if (o.quantity != null) parts.push(`${o.quantity} 张`)
+  if (o.budget_max != null) parts.push(`预算 ¥${o.budget_max}`)
+  if (o.valid_until_local) parts.push(`至 ${o.valid_until_local}`)
+  return parts.join(' · ')
+}
+
+function fmtChange(key, value) {
+  if (value === null || value === undefined) return '不限'
+  if (key === 'direct_only') return value === 'true' ? '只看直飞' : String(value)
+  if (key === 'budget_max') return `¥${value}`
+  return String(value)
+}
+
+export function formatChanges(changes) {
+  const label = {
+    budget_max: '预算', quantity: '数量', date: '出发日', date_start: '起始日', date_end: '结束日',
+    time_pref: '时段', direct_only: '直飞', cabin: '舱等', airline: '航司', flight_no: '航班号', valid_until: '有效期',
+  }
+  return Object.entries(changes || {})
+    .map(([k, pair]) => `${label[k] || k} ${fmtChange(k, pair[0])} → ${fmtChange(k, pair[1])}`)
+    .join('；')
+}
+
+export function receiptSummary(r, mode = 'user') {
+  const d = (r && r.detail) || {}
+  const admin = mode === 'admin'
+  switch (r.action) {
+    case 'created': {
+      const input = String(d.input || '')
+      if (admin) {
+        return input.length > 22 ? `「${input.slice(0, 22)}…」` : `「${input}」`
+      }
+      return `创建委托：「${input}」`
+    }
+    case 'activated':
+      return admin ? '已开始盯守' : '已开始帮你盯'
+    case 'matched':
+      if (admin) return (d.reasons || []).join('；')
+      return `蹲到了${(d.reasons || []).length ? '：' + d.reasons.join('；') : ''}`
+    case 'confirmed':
+      return admin ? '用户确认了这次提醒' : '你确认了这次提醒'
+    case 'price_locked':
+      return admin
+        ? `已锁价 ¥${d.price} × ${d.quantity}，等用户去官方页面付款（AI 不代付）`
+        : `已锁价 ¥${d.price} × ${d.quantity}，请到飞猪官方页面付款（AI 不代付）`
+    case 'payment_confirmed':
+      return admin
+        ? `用户已付款 · ${d.quantity} 张 · 共 ¥${d.total_price}${d.order_no ? ` · 飞猪订单 ${d.order_no}` : ''}`
+        : `已确认付款 · ${d.quantity} 张 · 共 ¥${d.total_price}${d.order_no ? ` · 飞猪订单 ${d.order_no}` : ''}`
+    case 'payment_abandoned':
+      return admin ? '用户没付款，回蹲守继续盯' : '这次没付款，继续帮你盯'
+    case 'executed':
+      if (d.mode === 'booking_link') {
+        return admin
+          ? `¥${d.price} × ${d.quantity} · 已锁价，等用户到官方页面付款`
+          : `已锁价 ¥${d.price} × ${d.quantity}，等你到官方页面付款`
+      }
+      return admin
+        ? `订单 ${d.order_no} · 总价 ¥${d.total_price}`
+        : `官方渠道已下单：${d.order_no} · 总价 ¥${d.total_price}`
+    case 'updated':
+      if (d.source === 'user_edit') {
+        return admin ? `用户改单：${formatChanges(d.changes)}` : '按你说的改了委托条件'
+      }
+      return `数量 ${d.quantity_before} → ${d.quantity_after}（${d.reason || '自动更新'}）`
+    case 'rejected':
+      return admin ? '用户不要了，继续蹲守' : '这次不要，继续蹲守'
+    case 'expired':
+      return admin ? '有效期到，自动结束' : '有效期到，自动结束'
+    case 'blocked':
+      return admin ? (d.violations || []).join('；') : '已替你拦下不合规报价'
+    case 'cancelled':
+      return admin ? '委托已取消' : '已取消委托'
+    case 'card_expired':
+      return '确认超时，已自动释放继续蹲守'
+    case 'execution_failed':
+      return admin ? d.reason : `下单没成功，已回蹲守：${d.reason || ''}`
+    case 'trip_reminder': {
+      if (admin) {
+        const stageLabel = { booked: '订票成功', eve: '出发前一天', day: '出发当天' }[d.stage] || ''
+        return `${stageLabel ? stageLabel + ' · ' : ''}${d.title || '出行提醒已推送'}`
+      }
+      return d.title ? `出行提醒已推送：${d.title}` : '出行提醒已推送'
+    }
+    case 'data_deleted': {
+      const c = d.deleted || {}
+      if (admin) {
+        return `用户行使数据主权：清理 ${c.orders ?? 0} 条委托 / ${c.receipts ?? 0} 条回执（匿名审计 ${d.user_ref || ''}）`
+      }
+      return '已按你的要求清理全部数据'
+    }
+    default:
+      return ''
+  }
+}
+
+export function filterOrders(orders, { search = '', status = '' } = {}) {
+  const q = String(search || '').trim().toLowerCase().replace(/^#/, '')
+  return (orders || []).filter((order) => {
+    if (status && order.status !== status) return false
+    if (!q) return true
+    const haystack = [
+      order.id,
+      order.target,
+      order.user_id,
+      (order.conditions || {}).route,
+      (order.conditions || {}).flight_no,
+    ]
+      .filter((item) => item !== null && item !== undefined)
+      .join(' ')
+      .toLowerCase()
+    return haystack.includes(q)
+  })
+}

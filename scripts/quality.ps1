@@ -20,18 +20,18 @@ Push-Location "$root\backend"
 $tmpDb = Join-Path $env:TEMP ("ww_quality_" + $PID + ".db")
 $oldDb = $env:DATABASE_URL
 try {
-    Write-Host "[1/4] Compile check (app / tests / scripts)"
+    Write-Host "[1/5] Compile check (app / tests / scripts)"
     & $py -X utf8 -m compileall -q app tests scripts
     Assert-LastExit "compileall"
 
-    Write-Host "[2/4] DB migration upgrade + check (isolated temp SQLite)"
+    Write-Host "[2/5] DB migration upgrade + check (isolated temp SQLite)"
     $env:DATABASE_URL = "sqlite:///" + ($tmpDb -replace "\\", "/")
     & $py -X utf8 -m app.migrate upgrade | Out-Host
     Assert-LastExit "migrate upgrade"
     & $py -X utf8 -m app.migrate check | Out-Host
     Assert-LastExit "migrate check"
 
-    Write-Host "[3/4] Backend pytest (zero-network)"
+    Write-Host "[3/5] Backend pytest (zero-network)"
     & $py -X utf8 -m pytest -q
     Assert-LastExit "pytest"
 }
@@ -49,7 +49,10 @@ finally {
 if (-not $SkipFrontend) {
     Push-Location "$root\frontend"
     try {
-        Write-Host "[4/4] Frontend production build"
+        Write-Host "[4/5] Frontend unit tests (node:test)"
+        & $npm test
+        Assert-LastExit "frontend test"
+        Write-Host "[5/5] Frontend production build"
         & $npm run build
         Assert-LastExit "frontend build"
     }

@@ -1,10 +1,16 @@
 <script setup>
-import { onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { api, getAdminToken, setAdminToken } from '../api'
 import { closeWS, connectWS, onWSMessage, onWSStatus } from '../ws'
 import StatusBadge from '../components/StatusBadge.vue'
+import AdminOrderCard from '../components/AdminOrderCard.vue'
+import { filterOrders, receiptSummary } from '../utils/order'
 
 const orders = ref([])
+const ordersTotal = ref(0)
+const orderSearch = ref('')
+const orderStatusFilter = ref('')
+const orderLoadingMore = ref(false)
 const receipts = ref([])
 const polls = ref([])
 const health = ref(null)
@@ -13,6 +19,9 @@ const auditResult = ref(null)
 const auditBusy = ref(false)
 const aiInvocations = ref([])
 const aiStats = ref(null)
+const outboxDeliveries = ref([])
+const outboxStats = ref(null)
+const outboxBusy = ref(false)
 const wsOk = ref(false)
 const feed = reactive([])
 // 单条任务详情：展开后按需加载该委托的回执时间线
@@ -21,6 +30,11 @@ const receiptsByOrder = ref({})
 const loadingReceipts = ref(null)
 let offMsg = null
 let offStatus = null
+
+const ORDER_PAGE_SIZE = 100
+const filteredOrders = computed(() =>
+  filterOrders(orders.value, { search: orderSearch.value, status: orderStatusFilter.value })
+)
 
 // 管理员端登录态：口令存 localStorage（刷新免重登）；管理员接口自动带 X-Admin-Token
 const authed = ref(false)
@@ -39,76 +53,27 @@ const SCENARIOS = [
 ]
 
 async function refreshOrders() {
-  orders.value = (await api.listOrders()).orders
+  const res = await api.adminListOrders({ limit: ORDER_PAGE_SIZE, offset: 0 })
+  orders.value = res.orders || []
+  ordersTotal.value = res.total ?? orders.value.length
   if (expandedOrder.value && !orders.value.some((o) => o.id === expandedOrder.value)) {
     expandedOrder.value = null
   }
 }
-const CATEGORY_LABEL = { flight: '机票', ticket: '票务', restaurant: '餐厅', other: '其他' }
-const ORDER_STATUS_LABEL = {
-  draft: '待确认',
-  watching: '盯着中',
-  triggered: '等你确认',
-  executing: '处理中',
-  awaiting_payment: '待付款',
-  executed: '已订好',
-  expired: '已到期',
-  cancelled: '已取消',
-}
-const TIME_LABEL = { 早: '早班', 午: '中午', 晚: '晚班' }
-const CABIN_LABEL = { economy: '经济舱', business: '商务舱', first: '头等舱' }
-const CONDITION_ORDER = [
-  'route', 'round_trip', 'date', 'date_start', 'date_end',
-  'back_route', 'back_date', 'time_pref', 'direct_only', 'cabin',
-  'airline', 'flight_no', 'live_only',
-]
-const CONDITION_LABEL = {
-  route: '航线',
-  round_trip: '往返',
-  date: '出发日期',
-  date_start: '日期窗口起',
-  date_end: '日期窗口止',
-  back_route: '回程航线',
-  back_date: '回程日期',
-  time_pref: '时段偏好',
-  direct_only: '只看直飞',
-  cabin: '舱等',
-  airline: '航司',
-  flight_no: '航班号',
-  live_only: '仅真实数据',
-}
 
-function formatDate(dateStr) {
-  if (!dateStr) return '—'
-  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(dateStr))
-  return m ? `${Number(m[2])}月${Number(m[3])}日` : String(dateStr)
-}
-
-function formatConditionValue(key, raw) {
-  if (raw === null || raw === undefined || raw === '') return '—'
-  const value = String(raw)
-  if (key === 'time_pref') return TIME_LABEL[value] || value
-  if (key === 'cabin') return CABIN_LABEL[value] || value
-  if (key === 'direct_only') return value === 'true' ? '只看直飞' : '不限'
-  if (key === 'round_trip') return value === '1' || value === 'true' ? '往返' : value
-  if (key === 'live_only') return value === 'true' ? '是（真实飞猪数据）' : value
-  if (key === 'date' || key === 'date_start' || key === 'date_end' || key === 'back_date') {
-    return formatDate(value)
+async function loadMoreOrders() {
+  if (orderLoadingMore.value || orders.value.length >= ordersTotal.value) return
+  orderLoadingMore.value = true
+  try {
+    const res = await api.adminListOrders({ limit: ORDER_PAGE_SIZE, offset: orders.value.length })
+    const known = new Set(orders.value.map((o) => o.id))
+    orders.value = [...orders.value, ...(res.orders || []).filter((o) => !known.has(o.id))]
+    ordersTotal.value = res.total ?? ordersTotal.value
+  } catch (e) {
+    pushFeed({ kind: 'error', title: `加载更多任务失败：${e.message}`, meta: '' })
+  } finally {
+    orderLoadingMore.value = false
   }
-  if (key === 'flight_no') return value.replace(/,/g, '、')
-  return value
-}
-
-function conditionRows(order) {
-  const c = order.conditions || {}
-  const keys = [
-    ...CONDITION_ORDER.filter((k) => Object.prototype.hasOwnProperty.call(c, k)),
-    ...Object.keys(c).filter((k) => !CONDITION_ORDER.includes(k)),
-  ]
-  return keys.map((key) => [
-    CONDITION_LABEL[key] || key,
-    formatConditionValue(key, typeof c[key] === 'object' ? JSON.stringify(c[key]) : c[key]),
-  ])
 }
 
 async function loadOrderReceipts(orderId) {
@@ -144,10 +109,37 @@ function clearOrderDetails() {
   loadingReceipts.value = null
 }
 async function refreshReceipts() {
-  receipts.value = (await api.listReceipts(30)).receipts
+  receipts.value = (await api.adminListReceipts(30)).receipts
 }
 async function refreshPolls() {
   polls.value = (await api.listPolls(20)).polls
+}
+async function refreshOutbox() {
+  try {
+    const res = await api.adminOutbox(50)
+    outboxDeliveries.value = res.deliveries || []
+    outboxStats.value = res.stats || null
+  } catch (e) {
+    pushFeed({ kind: 'error', title: `通知队列加载失败：${e.message}`, meta: '' })
+  }
+}
+async function retryOutbox() {
+  if (outboxBusy.value) return
+  outboxBusy.value = true
+  try {
+    const res = await api.adminOutboxRetry()
+    outboxStats.value = res.outbox || outboxStats.value
+    await refreshOutbox()
+    pushFeed({
+      kind: 'info',
+      title: `通知重试完成：成功 ${res.stats?.sent || 0}，失败 ${res.stats?.failed || 0}`,
+      meta: `检查 ${res.stats?.checked || 0} 条到期记录`,
+    })
+  } catch (e) {
+    pushFeed({ kind: 'error', title: `通知重试失败：${e.message}`, meta: '' })
+  } finally {
+    outboxBusy.value = false
+  }
 }
 async function refreshHealth() {
   try {
@@ -169,6 +161,7 @@ function rightTabTitle() {
   if (rightTab.value === 'receipts') return '操作记录'
   if (rightTab.value === 'polls') return '巡检记录'
   if (rightTab.value === 'ai') return 'AI 调用审计'
+  if (rightTab.value === 'outbox') return '通知重试队列'
   return '数据源健康'
 }
 function aiPurposeLabel(p) {
@@ -310,94 +303,6 @@ async function cancelOrder(id) {
   refreshExpandedReceipts()
 }
 
-function _fmtChange(k, v) {
-  if (v === null || v === undefined) return '不限'
-  if (k === 'direct_only') return v === 'true' ? '只看直飞' : String(v)
-  if (k === 'budget_max') return `¥${v}`
-  return String(v)
-}
-
-function formatChanges(changes) {
-  const label = {
-    budget_max: '预算', quantity: '数量', date: '出发日', date_start: '起始日', date_end: '结束日',
-    time_pref: '时段', direct_only: '直飞', cabin: '舱等', airline: '航司', flight_no: '航班号', valid_until: '有效期',
-  }
-  return Object.entries(changes || {})
-    .map(([k, pair]) => `${label[k] || k} ${_fmtChange(k, pair[0])} → ${_fmtChange(k, pair[1])}`)
-    .join('；')
-}
-
-function receiptSummary(r) {
-  const d = r.detail || {}
-  if (r.action === 'executed') {
-    if (d.mode === 'booking_link') {
-      return `¥${d.price} × ${d.quantity} · 已锁价，等用户到官方页面付款`
-    }
-    return `订单 ${d.order_no} · 总价 ¥${d.total_price}`
-  }
-  if (r.action === 'price_locked') {
-    return `已锁价 ¥${d.price} × ${d.quantity}，等用户去官方页面付款（AI 不代付）`
-  }
-  if (r.action === 'payment_confirmed') {
-    return `用户已付款 · ${d.quantity} 张 · 共 ¥${d.total_price}${d.order_no ? ` · 飞猪订单 ${d.order_no}` : ''}`
-  }
-  if (r.action === 'payment_abandoned') return '用户没付款，回蹲守继续盯'
-  if (r.action === 'blocked') return (d.violations || []).join('；')
-  if (r.action === 'updated') {
-    if (d.source === 'user_edit') return `用户改单：${formatChanges(d.changes)}`
-    return `数量 ${d.quantity_before} → ${d.quantity_after}（${d.reason}）`
-  }
-  if (r.action === 'execution_failed') return d.reason
-  if (r.action === 'trip_reminder') {
-    const stageLabel = { booked: '订票成功', eve: '出发前一天', day: '出发当天' }[d.stage] || ''
-    return `${stageLabel ? stageLabel + ' · ' : ''}${d.title || '出行提醒已推送'}`
-  }
-  if (r.action === 'data_deleted') {
-    const c = d.deleted || {}
-    return `用户行使数据主权：清理 ${c.orders ?? 0} 条委托 / ${c.receipts ?? 0} 条回执（匿名审计 ${d.user_ref || ''}）`
-  }
-  if (r.action === 'matched') return (d.reasons || []).join('；')
-  if (r.action === 'created') {
-    const input = String(d.input || '')
-    return input.length > 22 ? `「${input.slice(0, 22)}…」` : `「${input}」`
-  }
-  if (r.action === 'activated') return '已开始盯守'
-  if (r.action === 'confirmed') return '用户确认了这次提醒'
-  if (r.action === 'rejected') return '用户不要了，继续蹲守'
-  if (r.action === 'expired') return '有效期到，自动结束'
-  if (r.action === 'cancelled') return '委托已取消'
-  if (r.action === 'card_expired') return '确认超时，已自动释放继续蹲守'
-  return ''
-}
-
-function prefParts(c) {
-  const parts = []
-  if (c.time_pref) parts.push(TIME_LABEL[c.time_pref] || c.time_pref)
-  if (c.direct_only === 'true') parts.push('只看直飞')
-  if (c.cabin) parts.push(CABIN_LABEL[c.cabin] || c.cabin)
-  if (c.airline) parts.push(c.airline)
-  if (c.flight_no) parts.push(String(c.flight_no).replace(/,/g, '、'))
-  return parts
-}
-
-function orderMeta(o) {
-  const c = o.conditions || {}
-  const parts = []
-  if (c.round_trip === '1') {
-    parts.push(`去 ${formatDate(c.date)}`)
-    parts.push(`回 ${formatDate(c.back_date)}`)
-  } else if (c.date_start && c.date_end) {
-    parts.push(`${formatDate(c.date_start)}–${formatDate(c.date_end)} 任一天`)
-  } else if (c.date) {
-    parts.push(formatDate(c.date))
-  }
-  parts.push(...prefParts(c))
-  parts.push(`${o.quantity} 张`)
-  if (o.budget_max != null) parts.push(`预算 ¥${o.budget_max}`)
-  parts.push(`至 ${o.valid_until_local}`)
-  return parts.join(' · ')
-}
-
 function bindWS() {
   if (offMsg) return
   offMsg = onWSMessage(async (msg) => {
@@ -471,7 +376,14 @@ function bindWS() {
 }
 
 async function enter() {
-  await Promise.all([refreshOrders(), refreshReceipts(), refreshPolls(), refreshHealth(), refreshAI()])
+  await Promise.all([
+    refreshOrders(),
+    refreshReceipts(),
+    refreshPolls(),
+    refreshHealth(),
+    refreshAI(),
+    refreshOutbox(),
+  ])
   bindWS()
   authed.value = true
   connectWS({ adminToken: getAdminToken() })
@@ -517,6 +429,10 @@ function logout() {
   polls.value = []
   health.value = null
   auditResult.value = null
+  outboxDeliveries.value = []
+  outboxStats.value = null
+  orderSearch.value = ''
+  orderStatusFilter.value = ''
   clearOrderDetails()
   feed.splice(0)
 }
@@ -604,76 +520,44 @@ onUnmounted(() => {
       <section class="panel b-col">
         <div class="col-head">
           <h2>蹲守任务</h2>
-          <span class="count">{{ orders.length }}</span>
+          <span class="count">{{ filteredOrders.length }}/{{ ordersTotal || orders.length }}</span>
+        </div>
+        <div class="order-filters">
+          <input
+            v-model.trim="orderSearch"
+            class="filter-input"
+            type="search"
+            placeholder="搜索目标 / 用户 / 编号"
+          />
+          <select v-model="orderStatusFilter" class="filter-select">
+            <option value="">全部状态</option>
+            <option value="watching">盯着中</option>
+            <option value="triggered">等你确认</option>
+            <option value="awaiting_payment">待付款</option>
+            <option value="executed">已订好</option>
+            <option value="draft">待确认</option>
+            <option value="cancelled">已取消</option>
+            <option value="expired">已到期</option>
+          </select>
         </div>
         <div v-if="!orders.length" class="empty">还没有任务。点上面「预置示例」开场，或到手机端说一句。</div>
-        <div v-for="o in orders" :key="o.id" class="o-item">
-          <div class="o-card" :class="{ open: expandedOrder === o.id }">
-            <div class="o-main">
-              <div class="o-title">{{ o.target }}</div>
-              <div class="o-meta">{{ orderMeta(o) }}</div>
-            </div>
-            <div class="o-side">
-              <StatusBadge :status="o.status" />
-              <div class="o-actions">
-                <button class="link-btn" @click="toggleOrderDetail(o)">
-                  {{ expandedOrder === o.id ? '收起' : '详情' }}
-                </button>
-                <button
-                  v-if="['draft', 'watching', 'triggered', 'awaiting_payment'].includes(o.status)"
-                  class="link-btn danger"
-                  @click="cancelOrder(o.id)"
-                >取消</button>
-              </div>
-            </div>
-          </div>
-          <div v-if="expandedOrder === o.id" class="o-detail">
-            <div class="detail-head">
-              <b>委托 #{{ o.id }}</b>
-              <span class="detail-tag">{{ CATEGORY_LABEL[o.category] || o.category }}</span>
-              <span class="detail-tag">用户 {{ o.user_id }}</span>
-            </div>
-            <div class="detail-grid">
-              <div><span>蹲守目标</span><b>{{ o.target }}</b></div>
-              <div><span>数量</span><b>{{ o.quantity }} 张</b></div>
-              <div><span>单张预算</span><b>{{ o.budget_max != null ? `¥${o.budget_max} 以内` : '不限预算' }}</b></div>
-              <div><span>有效期至</span><b>{{ o.valid_until_local || '—' }}</b></div>
-              <div><span>创建时间</span><b>{{ o.created_at_local || '—' }}</b></div>
-              <div><span>状态</span><b>{{ ORDER_STATUS_LABEL[o.status] || o.status }}</b></div>
-            </div>
-            <div class="detail-sub">蹲守条件</div>
-            <div v-if="!conditionRows(o).length" class="detail-empty">未设置附加条件</div>
-            <div v-else class="detail-grid">
-              <div v-for="[label, value] in conditionRows(o)" :key="label">
-                <span>{{ label }}</span><b>{{ value }}</b>
-              </div>
-            </div>
-            <template v-if="o.alternatives && o.alternatives.length">
-              <div class="detail-sub">备选方案</div>
-              <div class="detail-tags">
-                <span v-for="a in o.alternatives" :key="a" class="detail-tag">{{ a }}</span>
-              </div>
-            </template>
-            <template v-if="o.payment">
-              <div class="detail-sub">待付款</div>
-              <div class="detail-pay">
-                <span>已锁价 ¥{{ o.payment.total }} × {{ o.payment.quantity }} 张（AI 不代付）</span>
-                <a v-if="o.payment.url" :href="o.payment.url" target="_blank" rel="noopener">打开官方付款链接 ↗</a>
-              </div>
-            </template>
-            <div class="detail-sub">
-              执行记录
-              <span class="count">{{ (receiptsByOrder[o.id] || []).length }}</span>
-            </div>
-            <div v-if="loadingReceipts === o.id && !receiptsByOrder[o.id]" class="detail-empty">正在加载记录…</div>
-            <div v-else-if="!(receiptsByOrder[o.id] || []).length" class="detail-empty">还没有执行记录</div>
-            <div v-for="r in receiptsByOrder[o.id] || []" :key="r.id" class="detail-receipt">
-              <StatusBadge :status="r.action" />
-              <div class="r-body">{{ receiptSummary(r) || r.action }}</div>
-              <span class="ts">{{ r.created_at_local }}</span>
-            </div>
-          </div>
-        </div>
+        <div v-else-if="!filteredOrders.length" class="empty">没有匹配当前搜索/状态的任务</div>
+        <AdminOrderCard
+          v-for="o in filteredOrders"
+          :key="o.id"
+          :order="o"
+          :expanded="expandedOrder === o.id"
+          :receipts="receiptsByOrder[o.id] || []"
+          :loading-receipts="loadingReceipts === o.id"
+          @toggle="toggleOrderDetail"
+          @cancel="cancelOrder"
+        />
+        <button
+          v-if="orders.length < ordersTotal"
+          class="more-btn"
+          :disabled="orderLoadingMore"
+          @click="loadMoreOrders"
+        >{{ orderLoadingMore ? '加载中…' : `加载更多（已显示 ${orders.length}/${ordersTotal}）` }}</button>
       </section>
 
       <section class="panel b-col">
@@ -696,6 +580,7 @@ onUnmounted(() => {
             <button class="tab-btn" :class="{ active: rightTab === 'receipts' }" @click="rightTab = 'receipts'">操作</button>
             <button class="tab-btn" :class="{ active: rightTab === 'polls' }" @click="rightTab = 'polls'">真巡检</button>
             <button class="tab-btn" :class="{ active: rightTab === 'ai' }" @click="rightTab = 'ai'; refreshAI()">AI 审计</button>
+            <button class="tab-btn" :class="{ active: rightTab === 'outbox' }" @click="rightTab = 'outbox'; refreshOutbox()">通知队列</button>
             <button class="tab-btn" :class="{ active: rightTab === 'health' }" @click="rightTab = 'health'; refreshHealth()">来源健康</button>
           </div>
         </div>
@@ -714,7 +599,7 @@ onUnmounted(() => {
             <StatusBadge :status="r.action" />
             <div class="r-body">
               <div v-if="r.order_id" class="muted">委托 #{{ r.order_id }}</div>
-              {{ receiptSummary(r) }}
+              {{ receiptSummary(r, 'admin') }}
             </div>
             <span class="ts">{{ r.created_at_local }}</span>
           </div>
@@ -758,6 +643,36 @@ onUnmounted(() => {
               <span v-else-if="inv.checks_passed === true" class="ok">护栏通过</span>
               <span v-if="inv.adopted === true" class="ok">已被采纳</span>
             </div>
+          </div>
+        </template>
+        <template v-else-if="rightTab === 'outbox'">
+          <div class="health-meta">
+            外部通知（Webhook / 飞书应用私聊）失败会持久化到 outbox 并按指数退避自动重试；超过最大次数标记 dead，不会阻塞站内通知与主链路。
+          </div>
+          <div v-if="outboxStats" class="ai-stats-grid">
+            <div><span>待重试</span><b>{{ outboxStats.pending }}</b></div>
+            <div><span>已送达</span><b>{{ outboxStats.sent }}</b></div>
+            <div><span>已放弃</span><b>{{ outboxStats.dead }}</b></div>
+          </div>
+          <div class="audit-bar">
+            <button class="chip-btn" :disabled="outboxBusy" @click="retryOutbox">
+              {{ outboxBusy ? '重试中…' : '立即重试到期通知' }}
+            </button>
+          </div>
+          <div v-if="!outboxDeliveries.length" class="empty">暂无失败通知，所有外部推送都正常。</div>
+          <div v-for="d in outboxDeliveries" :key="d.id" class="outbox-row">
+            <div class="ai-inv-top">
+              <b>#{{ d.id }} {{ d.channel === 'feishu_app' ? '飞书私聊' : 'Webhook' }} · {{ d.kind }}</b>
+              <span class="ai-mode-tag" :class="{ dead: d.status === 'dead' }">{{ d.status }}</span>
+              <span class="ts">{{ d.created_at_local }}</span>
+            </div>
+            <div class="ai-inv-line">目标：{{ d.target }}</div>
+            <div class="ai-inv-meta">
+              <span>尝试 {{ d.attempts }}/{{ d.max_attempts }}</span>
+              <span v-if="d.next_attempt_at_local">下次重试 {{ d.next_attempt_at_local }}</span>
+              <span v-if="d.sent_at_local">送达 {{ d.sent_at_local }}</span>
+            </div>
+            <div v-if="d.last_error" class="health-err">最近错误：{{ d.last_error }}</div>
           </div>
         </template>
         <template v-else>
@@ -900,7 +815,7 @@ onUnmounted(() => {
 .b-col { padding: 14px 14px 10px; max-height: calc(100vh - 230px); overflow: auto; }
 .col-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
 .col-head h2 { font-size: 15px; font-weight: 700; }
-.col-tabs { margin-left: auto; display: flex; gap: 4px; background: var(--bg-soft); padding: 2px; border-radius: 8px; }
+.col-tabs { margin-left: auto; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; background: var(--bg-soft); padding: 2px; border-radius: 8px; }
 .tab-btn { font-size: 12px; padding: 3px 9px; border-radius: 6px; color: var(--text-3); }
 .tab-btn.active { background: #fff; color: var(--text); font-weight: 600; box-shadow: 0 1px 2px rgba(16, 24, 40, 0.08); }
 .poll-route { font-size: 13px; font-weight: 600; color: var(--text); }
@@ -914,67 +829,40 @@ onUnmounted(() => {
   line-height: 1.7;
 }
 .empty { color: var(--text-3); font-size: 13.5px; text-align: center; padding: 26px 8px; }
-
-.o-item { margin-bottom: 10px; }
-.o-card {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 11px 10px;
-  border-radius: 12px;
+.order-filters { display: flex; gap: 6px; margin-bottom: 8px; }
+.filter-input {
+  flex: 1;
+  min-width: 0;
   background: var(--bg);
-}
-.o-card.open { border-radius: 12px 12px 0 0; background: var(--primary-soft); }
-.o-main { flex: 1; min-width: 0; }
-.o-title { font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.o-meta { font-size: 12px; color: var(--text-3); margin-top: 2px; word-break: break-word; }
-.o-side { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; flex: none; }
-.o-actions { display: flex; align-items: center; gap: 8px; }
-.link-btn { font-size: 12px; color: var(--text-3); }
-.link-btn:hover { color: var(--primary); }
-.link-btn.danger:hover { color: var(--red); }
-.o-detail {
   border: 1px solid var(--line);
-  border-top: none;
-  border-radius: 0 0 12px 12px;
-  background: #fff;
-  padding: 10px 11px 12px;
+  border-radius: 8px;
+  padding: 6px 8px;
+  font-size: 12px;
+  outline: none;
 }
-.detail-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
-.detail-head b { font-size: 12.5px; color: var(--text); }
-.detail-tag {
-  font-size: 11px;
+.filter-input:focus { border-color: var(--primary); background: #fff; }
+.filter-select {
+  max-width: 104px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 5px 6px;
+  font-size: 12px;
   color: var(--text-2);
-  background: var(--bg-soft);
-  border-radius: 999px;
-  padding: 1px 7px;
-  line-height: 1.6;
-  word-break: break-all;
+  outline: none;
 }
-.detail-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 7px 10px; }
-.detail-grid > div { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
-.detail-grid span { font-size: 11px; color: var(--text-3); }
-.detail-grid b { font-size: 12px; font-weight: 600; color: var(--text-2); word-break: break-word; }
-.detail-sub {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 11.5px;
-  font-weight: 700;
-  color: var(--text-3);
-  margin: 11px 0 6px;
+.more-btn {
+  width: 100%;
+  margin-top: 6px;
+  padding: 7px;
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text-2);
+  font-size: 12px;
 }
-.detail-empty { font-size: 12px; color: var(--text-3); padding: 2px 0; }
-.detail-tags { display: flex; flex-wrap: wrap; gap: 5px; }
-.detail-pay { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-2); word-break: break-word; }
-.detail-receipt {
-  display: flex;
-  align-items: flex-start;
-  gap: 7px;
-  padding: 6px 0;
-  border-top: 1px solid var(--line);
-}
-.detail-sub + .detail-receipt { border-top: none; }
+.more-btn:hover:not(:disabled) { background: var(--primary-soft); color: var(--primary); }
+.outbox-row { padding: 9px 2px; border-bottom: 1px solid var(--line); font-size: 12px; }
+.ai-mode-tag.dead { background: var(--red-soft); color: var(--red); }
 
 .feed-row {
   display: flex;

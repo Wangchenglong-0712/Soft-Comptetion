@@ -5,6 +5,13 @@ import { connectWS, onWSMessage, onWSStatus } from '../ws'
 import StatusBadge from '../components/StatusBadge.vue'
 import DecisionCardItem from '../components/DecisionCardItem.vue'
 import PriceTrendChart from '../components/PriceTrendChart.vue'
+import {
+  CABIN_LABEL,
+  TIME_LABEL,
+  formatDate,
+  orderMeta,
+  receiptSummary,
+} from '../utils/order'
 
 const wsOk = ref(false)
 const orders = ref([])
@@ -588,52 +595,6 @@ async function addToCalendar(order) {
   }
 }
 
-function receiptSummary(r) {
-  const d = r.detail || {}
-  switch (r.action) {
-    case 'created':
-      return `创建委托：「${d.input || ''}」`
-    case 'activated':
-      return '已开始帮你盯'
-    case 'matched':
-      return `蹲到了${(d.reasons || []).length ? '：' + d.reasons.join('；') : ''}`
-    case 'confirmed':
-      return '你确认了这次提醒'
-    case 'price_locked':
-      return `已锁价 ¥${d.price} × ${d.quantity}，请到飞猪官方页面付款（AI 不代付）`
-    case 'payment_confirmed':
-      return `已确认付款 · ${d.quantity} 张 · 共 ¥${d.total_price}${d.order_no ? ` · 飞猪订单 ${d.order_no}` : ''}`
-    case 'payment_abandoned':
-      return '这次没付款，继续帮你盯'
-    case 'executed':
-      if (d.mode === 'booking_link') {
-        return `已锁价 ¥${d.price} × ${d.quantity}，等你到官方页面付款`
-      }
-      return `官方渠道已下单：${d.order_no} · 总价 ¥${d.total_price}`
-    case 'updated':
-      if (d.source === 'user_edit') return '按你说的改了委托条件'
-      return `数量 ${d.quantity_before} → ${d.quantity_after}（${d.reason || '自动更新'}）`
-    case 'rejected':
-      return '这次不要，继续蹲守'
-    case 'expired':
-      return '有效期到，自动结束'
-    case 'blocked':
-      return '已替你拦下不合规报价'
-    case 'cancelled':
-      return '已取消委托'
-    case 'card_expired':
-      return '确认超时，已自动释放继续蹲守'
-    case 'execution_failed':
-      return `下单没成功，已回蹲守：${d.reason || ''}`
-    case 'trip_reminder':
-      return d.title ? `出行提醒已推送：${d.title}` : '出行提醒已推送'
-    case 'data_deleted':
-      return '已按你的要求清理全部数据'
-    default:
-      return ''
-  }
-}
-
 function showToast(text) {
   toast.value = text
   setTimeout(() => (toast.value = ''), 5000)
@@ -679,42 +640,6 @@ function notify(title, body) {
       /* 部分浏览器（如 iOS 主屏模式）限制构造 Notification，忽略 */
     }
   }
-}
-
-function formatDate(dateStr) {
-  if (!dateStr) return ''
-  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(dateStr))
-  return m ? `${Number(m[2])}月${Number(m[3])}日` : String(dateStr)
-}
-
-const TIME_LABEL = { 早: '早班', 午: '中午', 晚: '晚班' }
-const CABIN_LABEL = { economy: '经济舱', business: '商务舱', first: '头等舱' }
-
-function prefParts(c) {
-  const parts = []
-  if (c.time_pref) parts.push(TIME_LABEL[c.time_pref] || c.time_pref)
-  if (c.direct_only === 'true') parts.push('只看直飞')
-  if (c.cabin) parts.push(CABIN_LABEL[c.cabin] || c.cabin)
-  if (c.airline) parts.push(c.airline)
-  if (c.flight_no) parts.push(String(c.flight_no).replace(/,/g, '、'))
-  return parts
-}
-
-function orderMeta(o) {
-  const c = o.conditions || {}
-  const parts = []
-  if (c.round_trip === '1') {
-    parts.push(`去 ${formatDate(c.date)}`)
-    parts.push(`回 ${formatDate(c.back_date)}`)
-  } else if (c.date_start && c.date_end) {
-    parts.push(`${formatDate(c.date_start)}–${formatDate(c.date_end)} 任一天`)
-  } else if (c.date) {
-    parts.push(formatDate(c.date))
-  }
-  parts.push(...prefParts(c))
-  if (o.quantity != null) parts.push(`${o.quantity} 张`)
-  if (o.budget_max != null) parts.push(`预算 ¥${o.budget_max} 以内`)
-  return parts.join(' · ')
 }
 
 /* ---------- 结构化新建委托（可手动选择，也可用 AI 帮填草稿后确认） ---------- */

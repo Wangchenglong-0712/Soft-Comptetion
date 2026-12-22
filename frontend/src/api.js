@@ -189,6 +189,15 @@ export const api = {
   /** 带 userId：用户端只看自己的；不带：管理员端看全部 */
   listOrders: (userId) =>
     request(userId ? `/orders?user_id=${q(userId)}` : '/orders', userId ? userOpt() : {}),
+  /** 管理员端订单列表：支持分页与状态/类别过滤 */
+  adminListOrders: ({ limit = 100, offset = 0, status = '', category = '' } = {}) => {
+    const params = new URLSearchParams()
+    if (limit != null) params.set('limit', String(limit))
+    if (offset) params.set('offset', String(offset))
+    if (status) params.set('status', status)
+    if (category) params.set('category', category)
+    return request(`/orders?${params.toString()}`)
+  },
   getOrder: (id) => request(`/orders/${id}`, userOpt()),
   activateOrder: (id) => request(`/orders/${id}/activate`, userOpt({ method: 'POST' })),
   cancelOrder: (id) => request(`/orders/${id}/cancel`, userOpt({ method: 'POST' })),
@@ -237,6 +246,12 @@ export const api = {
     ),
   /** 管理员端查看单条委托的全部回执（不触发用户端匿名注册） */
   adminOrderReceipts: (id) => request(`/orders/${id}/receipts`),
+  adminListReceipts: (limit = 30, offset = 0) =>
+    request(`/receipts?limit=${limit}&offset=${offset}`),
+  // 管理员端：通知 outbox（失败持久化重试队列）
+  adminOutbox: (limit = 50, status = '') =>
+    request(`/ops/outbox?limit=${limit}${status ? `&status=${q(status)}` : ''}`),
+  adminOutboxRetry: () => request('/ops/outbox/retry', { method: 'POST' }),
   serviceStatus: () => request('/status'),
   listPolls: (limit = 20) => request(`/flight/polls?limit=${limit}`),
   flightHealth: () => request('/flight/health'),
