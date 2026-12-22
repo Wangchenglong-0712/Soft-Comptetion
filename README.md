@@ -116,7 +116,7 @@ C:\miniconda3\envs\dasai\python.exe -X utf8 backend\scripts\smoke_demo.py
 
 ## 工程化与质量保障（详见 `docs/工程化说明.md`）
 
-- **一键质量门禁**：`powershell -ExecutionPolicy Bypass -File scripts\quality.ps1` → 编译检查 + 隔离临时 SQLite 的迁移 upgrade/check + 388 项零网络 pytest + 5 项前端 Node 单元测试 + 前端生产构建；CI 同样增加 compileall、迁移检查与前端测试，全部只用既有 conda/npm 依赖。
+- **一键质量门禁**：`powershell -ExecutionPolicy Bypass -File scripts\quality.ps1` → 编译检查 + 隔离临时 SQLite 的迁移 upgrade/check + 395 项零网络 pytest + 5 项前端 Node 单元测试 + 前端生产构建 + 浏览器 E2E 冒烟（无头 Chrome/Edge，原始 CDP 零新增依赖）；CI 同样包含 compileall、迁移检查、前端测试与浏览器 E2E，全部只用既有 conda/npm 依赖。
 - **版本化数据库迁移**：`schema_migrations` 记录版本（当前 `0003_audit_chain_hmac_signature`）；`python -X utf8 -m app.migrate status|upgrade|check`；SQLite 显式事务性 DDL，失败整批回滚不记版本；新库/旧库统一由 `init_db` 自动建表并应用迁移。
 - **可观测性**：每个 HTTP 请求生成/透传 `X-Request-ID`（响应头回写），访问日志只记方法/路径/状态/耗时（不记录凭据与查询串）；错误统一 JSON 信封（保留 `detail`，追加 `error` 与 `request_id`）；`LOG_JSON=true` 输出结构化 JSON 日志；新增 `GET /metrics`（Prometheus 文本：HTTP 请求/耗时、WS 连接、outbox、数据源状态、AI 本地模型可用性，路径归一化避免高基数标签）。
 - **运维探针**：`GET /health` 保持存活探针原契约；新增 `GET /ready` 检查数据库 + 迁移版本，返回 `version / schema_version / real_flight_ready / warnings`（失败 503）。生产环境使用 SQLite 单进程、未配置审计链 HMAC/飞书加密密钥等会在 `warnings` 提示。
@@ -125,7 +125,10 @@ C:\miniconda3\envs\dasai\python.exe -X utf8 backend\scripts\smoke_demo.py
 - **审计链加固**：配置 `AUDIT_CHAIN_HMAC_KEY` 后每条链锚点附带 HMAC-SHA256 签名，数据库被整体重写并重算哈希链也会被 `signature_mismatch` 检出；旧链在校验通过后自动补签。
 - **身份与数据治理**：用户端「我的数据」新增 `WW1:` 身份恢复码（换设备/清缓存可恢复同一匿名身份）；管理员端口令默认只存 `sessionStorage`，勾选才写 `localStorage`；新增 `backend/scripts/prune_data.py --days 90 [--dry-run]` 手动清理过期巡检日志/快照/已结束 outbox。
 - **配置边界校验**：`config.py` 对巡检周期/阈值/窗口/限流/日志级别/免打扰时段/outbox/飞书时间窗口做启动即失败校验。
-- **前端可维护性**：订单展示/回执文案/筛选纯函数抽到 `frontend/src/utils/order.js` 并有 `node:test` 单元测试；管理员任务卡片与详情/回执面板拆为 `AdminOrderCard.vue`，用户端任务卡片拆为 `UserOrderCard.vue`；管理员端支持任务搜索、状态过滤、分页加载更多与「通知队列」面板。
+- **真实数据源故障切换**：`FlyAISource` 主源之外新增可插拔 `HttpFlightSource` 第二真实数据源适配器（通用 HTTP JSON 契约，`FLIGHT_SECONDARY_SOURCE_*` 配置），`FailoverFlightSource` 在主源失败/异常时自动切换，`/api/status` 与 `/api/flight/health` 返回 `source_chain`（源列表/最近使用/回退次数）；契约测试覆盖非法 JSON、超时、脏数据与故障切换。
+- **多设备身份迁移**：用户端「我的数据」在静态 `WW1:` 身份恢复码之外新增 6 位一次性设备迁移码（10 分钟有效）；新设备凭码换取独立设备令牌（只存 SHA-256 摘要），旧设备继续可用，支持同一匿名身份多设备访问与数据迁移。
+- **跨进程运行支持**：后台清扫/真实巡检使用 `runtime_locks` 租约锁避免多实例重复执行；`RATE_LIMIT_BACKEND=memory|database` 可选 SQLite 共享滑动窗口限流（`rate_limit_events`），跨进程计数一致；高并发生产仍建议 PostgreSQL/Redis。
+- **前端可维护性与 E2E**：订单展示/回执文案/筛选纯函数抽到 `frontend/src/utils/order.js` 并有 `node:test` 单元测试；管理员任务卡片与详情/回执面板拆为 `AdminOrderCard.vue`，用户端任务卡片拆为 `UserOrderCard.vue`，使用手册弹窗拆为 `UserManualSheet.vue`；新增零依赖浏览器 E2E 冒烟（临时后端 + 无头 Chrome/Edge + 原始 CDP：管理员登录/任务详情/搜索/通知队列 → 用户端生成设备迁移码 → 新设备清缓存 → 迁移码恢复同一身份与委托）；管理员端支持任务搜索、状态过滤、分页加载更多与「通知队列」面板。
 - **工程文档**：`docs/工程化说明.md`（迁移新增方式、错误信封、日志字段、就绪探针、指标、outbox、保留期清理、部署/备份建议、文件索引）。
 
 ## W3 高优先级创新 A 组（已实现，纯本地增量、零新依赖）
@@ -186,7 +189,7 @@ C:\miniconda3\envs\dasai\python.exe -X utf8 backend\scripts\smoke_demo.py
 - **AI**：DeepSeek（`deepseek-chat` AI 帮填草稿/行程自然语言增强，JSON mode，失败自动降级；`deepseek-flash` 多模态识别，默认复用 `DEEPSEEK_API_KEY`）· 本地端侧小模型（字符哈希 + 多项逻辑回归意图分类 + 槽位抽取，离线可用）· 可选 OpenAI 兼容视觉模型 · 高德天气（真实世界点缀）· 本地统计学习（价格趋势/时机评分）· AI 调用审计与数字事实护栏
 - **前端**：Vue 3 · Vite（单工程两端 `/u` 用户端 + `/admin` 管理员端，构建产物由后端单端口托管；PWA manifest + 图标）
 - **安全**：匿名用户身份（`users` 表只存口令摘要）+ 资源归属校验 + 首帧 WS 鉴权 + 按 IP 限流 + 入参边界校验
-- **质量**：388 项后端 pytest（LLM/天气/Webhook 全部 MockTransport 零网络，内存 SQLite 零落盘；含 W3 审计链 HMAC/来源健康熔断/等待洞察/通知 outbox/指标/保留期清理专项测试）+ 5 项前端 Node 单元测试；`smoke_demo.py` 真实服务冒烟（覆盖审计链、来源健康、等待体检、我的数据导出/删除）；GitHub Actions CI（后端测试 + 冒烟 + 前端测试 + 前端构建）
+- **质量**：395 项后端 pytest（LLM/天气/Webhook 全部 MockTransport 零网络，内存 SQLite 零落盘；含 W3 审计链 HMAC/来源健康熔断/等待洞察/通知 outbox/指标/保留期清理/第二数据源故障切换/多设备身份迁移/跨进程锁专项测试）+ 5 项前端 Node 单元测试 + 浏览器 E2E 冒烟；`smoke_demo.py` 真实服务冒烟（覆盖审计链、来源健康、等待体检、我的数据导出/删除、指标、outbox、分页、身份校验）；GitHub Actions CI（后端测试 + 冒烟 + 前端测试 + 浏览器 E2E + 前端构建）
 - **交互入口（Demo 样例）**：手机 H5/PWA + PC 管理端 + 飞书/Lark 群机器人推送；重点是交互适配器层（统一契约/渠道身份绑定/入站回调基座/扩展开发指南待 W1–W4 完善），开发者可扩展到任意交互界面
 - **扩展性**：票务/餐厅等品类引擎已验证（跨品类 mock 保留），本次聚焦机票深耕
 

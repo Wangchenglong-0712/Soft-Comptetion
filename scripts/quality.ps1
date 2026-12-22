@@ -20,18 +20,18 @@ Push-Location "$root\backend"
 $tmpDb = Join-Path $env:TEMP ("ww_quality_" + $PID + ".db")
 $oldDb = $env:DATABASE_URL
 try {
-    Write-Host "[1/5] Compile check (app / tests / scripts)"
+    Write-Host "[1/6] Compile check (app / tests / scripts)"
     & $py -X utf8 -m compileall -q app tests scripts
     Assert-LastExit "compileall"
 
-    Write-Host "[2/5] DB migration upgrade + check (isolated temp SQLite)"
+    Write-Host "[2/6] DB migration upgrade + check (isolated temp SQLite)"
     $env:DATABASE_URL = "sqlite:///" + ($tmpDb -replace "\\", "/")
     & $py -X utf8 -m app.migrate upgrade | Out-Host
     Assert-LastExit "migrate upgrade"
     & $py -X utf8 -m app.migrate check | Out-Host
     Assert-LastExit "migrate check"
 
-    Write-Host "[3/5] Backend pytest (zero-network)"
+    Write-Host "[3/6] Backend pytest (zero-network)"
     & $py -X utf8 -m pytest -q
     Assert-LastExit "pytest"
 }
@@ -49,12 +49,15 @@ finally {
 if (-not $SkipFrontend) {
     Push-Location "$root\frontend"
     try {
-        Write-Host "[4/5] Frontend unit tests (node:test)"
+        Write-Host "[4/6] Frontend unit tests (node:test)"
         & $npm test
         Assert-LastExit "frontend test"
-        Write-Host "[5/5] Frontend production build"
+        Write-Host "[5/6] Frontend production build"
         & $npm run build
         Assert-LastExit "frontend build"
+        Write-Host "[6/6] Browser E2E smoke (headless Chrome/Edge, auto-skip if unavailable)"
+        & $npm run e2e
+        Assert-LastExit "frontend e2e"
     }
     finally {
         Pop-Location

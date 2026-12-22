@@ -19,7 +19,12 @@ from app.models import (
     Receipt,
 )
 from app.services.clock import now_utc
-from app.services.real_flight import FlyAISource, RealFlightPoller
+from app.services.real_flight import (
+    FailoverFlightSource,
+    FlyAISource,
+    HttpFlightSource,
+    RealFlightPoller,
+)
 
 from factories import make_order
 
@@ -258,6 +263,115 @@ def test_flyai_contract_malformed_output_timeout_and_bad_items(monkeypatch):
 
 
 # ---------- 轮询触发语义（含防重、趋势、日志） ----------
+
+
+def test_http_secondary_source_and_failover_chain(monkeypatch):
+    """第二数据源 HTTP 适配器 + Failover：主源失败自动切到备源，主源成功不调用备源。"""
+    import httpx
+    from app.services.flight_fees import FlightFeeRule
+
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(
+            200,
+            json={
+                "flights": [
+                    {
+                        "flight_no": "MF8101",
+                        "airline": "厦航",
+                        "direct": True,
+                        "departTime": "2027-02-14 19:20:00",
+                        "ticket_price": 500,
+                        "seats": 3,
+                        "cabinClass": "经济舱",
+                        "booking_url": "https://example.com/book/MF8101",
+                    },
+                    {"flight_no": "", "price": 100},
+                    {"flight_no": "MF9999", "price": 0},
+                ]
+            },
+        )
+
+    http = httpx.Client(transport=httpx.MockTransport(handler))
+    secondary = HttpFlightSource(
+        "backup",
+        "http://backup.example/flights",
+        token="secret-token",
+        fee_rule=FlightFeeRule(include_fees=True, airport_fee=50, fuel_short=80, fuel_long=150),
+        http=http,
+    )
+
+    class Primary:
+        name = "primary"
+
+        def __init__(self, result):
+            self.result = result
+            self.calls = 0
+
+        def search_flights(self, origin, dest, date):
+            self.calls += 1
+            return self.result
+
+    # 主源失败 → 切到备源；备源解析并计算含税估算价
+    primary_fail = Primary(None)
+    chain = FailoverFlightSource([primary_fail, secondary])
+    flights = chain.search_flights("福州", "成都", "2027-02-14")
+    assert flights is not None and len(flights) == 1
+    flight = flights[0]
+    assert flight["flight_no"] == "MF8101"
+    assert flight["journey_type"] == "直达"
+    assert flight["depart_time"] == "19:20"
+    assert flight["ticket_price"] == 500
+    assert flight["airport_fee"] == 50
+    assert flight["fuel_surcharge"] == 150  # 福州-成都 > 800km
+    assert flight["price"] == 700
+    assert flight["booking_url"].endswith("MF8101")
+    assert chain.stats()["fallback_count"] == 1
+    assert chain.stats()["last_source"] == "backup"
+    assert requests[-1].headers["Authorization"] == "Bearer secret-token"
+    assert requests[-1].url.params["origin"] == "福州"
+
+    # 主源成功 → 不调用备源
+    primary_ok = Primary([{"flight_no": "ZH1", "price": 600, "journey_type": "直达"}])
+    chain2 = FailoverFlightSource([primary_ok, secondary])
+    calls_before = len(requests)
+    assert chain2.search_flights("福州", "成都", "2027-02-14")[0]["flight_no"] == "ZH1"
+    assert len(requests) == calls_before
+    assert chain2.stats()["fallback_count"] == 0
+    assert chain2.stats()["last_source"] == "primary"
+
+    # 全部失败 → None；备源 HTTP 异常也安全降级
+    def broken(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(503, text="down")
+
+    broken_secondary = HttpFlightSource(
+        "backup",
+        "http://backup.example/flights",
+        http=httpx.Client(transport=httpx.MockTransport(broken)),
+    )
+    all_fail = FailoverFlightSource([Primary(None), broken_secondary])
+    assert all_fail.search_flights("福州", "成都", "2027-02-14") is None
+
+
+def test_runtime_wires_secondary_source_chain(session_factory):
+    from app.config import Settings
+    from app.runtime import build_runtime
+
+    settings = Settings(
+        database_url="sqlite://",
+        background_sweeper_enabled=False,
+        real_flight_enabled=True,
+        flight_secondary_source_enabled=True,
+        flight_secondary_source_url="http://backup.example/flights",
+        flight_secondary_source_name="backup",
+    )
+    runtime = build_runtime(session_factory, settings=settings)
+    assert runtime.real_flight_poller is not None
+    source = runtime.real_flight_poller._source
+    assert isinstance(source, FailoverFlightSource)
+    assert source.stats()["sources"] == ["flyai", "backup"]
 
 
 def test_poll_emits_event_for_in_budget_flight(session_factory, bus):

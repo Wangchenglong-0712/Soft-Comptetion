@@ -21,6 +21,10 @@ def source_health(rt: Runtime = Depends(get_runtime)) -> dict:
         "real_flight_enabled": rt.settings.real_flight_enabled,
         "default_source": rt.source_health.source,
         "sources": rt.source_health.list_statuses(),
+        "source_chain": getattr(rt.real_flight_poller, "_source", None).stats()
+        if rt.real_flight_poller is not None
+        and hasattr(getattr(rt.real_flight_poller, "_source", None), "stats")
+        else None,
     }
 
 

@@ -27,6 +27,7 @@ from contextlib import contextmanager
 from datetime import date as date_cls
 from datetime import datetime, timedelta
 
+import httpx
 from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
@@ -64,6 +65,8 @@ def _to_int(value) -> int | None:
 
 class FlyAISource:
     """飞猪 FlyAI CLI 封装：search-flight → 结构化航班列表（price = 含税估算价，另附票面价与税费明细）。"""
+
+    name = "flyai"
 
     def __init__(
         self,
@@ -170,6 +173,182 @@ class FlyAISource:
         }
 
 
+class HttpFlightSource:
+    """通用 HTTP JSON 第二数据源适配器（可插拔；主源 FlyAI 失败时由 Failover 切换）。
+
+    契约：GET {url}?origin=福州&destination=成都&date=2027-02-14
+    - 可选 Authorization: Bearer {token}
+    - 响应 JSON 支持 {"flights": [...]} 或 {"data": {"flights": [...]}}
+    - 每个航班字段（兼容驼峰/下划线）：
+      flight_no, airline, journey_type/journeyType 或 direct(bool),
+      depart_time/departTime, date, ticket_price/ticketPrice 或 price,
+      seats/quantity, cabin_class/cabinClass, duration_min,
+      dep_airport, arr_airport, booking_url/jumpUrl
+    价格口径与 FlyAI 保持一致：若提供 ticket_price 则按 FlightFeeRule 计算含税估算价；
+    若只提供 price 则视为已含税最终价（ticket_price 置空）。
+    """
+
+    def __init__(
+        self,
+        name: str,
+        url: str,
+        *,
+        token: str | None = None,
+        timeout_seconds: float = 8.0,
+        fee_rule: FlightFeeRule | None = None,
+        http: httpx.Client | None = None,
+    ) -> None:
+        self.name = name or "secondary"
+        self._url = url
+        self._token = token
+        self._fee_rule = fee_rule or FlightFeeRule()
+        self._http = http or httpx.Client(timeout=timeout_seconds)
+
+    @staticmethod
+    def _first(data: dict, *keys: str):
+        for key in keys:
+            if key in data and data[key] is not None:
+                return data[key]
+        return None
+
+    def _parse_flight(self, item: dict, fallback_date: str) -> dict | None:
+        if not isinstance(item, dict):
+            return None
+        flight_no = str(self._first(item, "flight_no", "flightNo") or "").strip()
+        if not flight_no:
+            return None
+        raw_time = str(self._first(item, "depart_time", "departTime") or "").strip()
+        depart_time = raw_time[11:16] if len(raw_time) >= 16 else raw_time[:5]
+        date_value = str(self._first(item, "date", "depDate") or (raw_time[:10] if raw_time else "") or fallback_date)
+        direct = self._first(item, "direct")
+        journey_raw = self._first(item, "journey_type", "journeyType")
+        if journey_raw:
+            journey_type = "直达" if str(journey_raw) in ("直达", "direct", "直飞") else str(journey_raw)
+        elif direct is not None:
+            journey_type = "直达" if bool(direct) else "中转"
+        else:
+            journey_type = ""
+        seats = _to_int(self._first(item, "seats", "quantity")) or 0
+        cabin = str(self._first(item, "cabin_class", "cabinClass") or "")
+        ticket_price = _to_int(self._first(item, "ticket_price", "ticketPrice"))
+        final_price = _to_int(self._first(item, "price", "final_price", "finalPrice"))
+        if ticket_price is None and final_price is None:
+            return None
+        origin = str(self._first(item, "dep_airport", "depCityName", "origin") or "")
+        dest = str(self._first(item, "arr_airport", "arrCityName", "destination") or "")
+        if ticket_price is not None and ticket_price > 0:
+            fees = compute_flight_fees(ticket_price, [(origin, dest)], self._fee_rule)
+            price = fees.final_price
+            breakdown = self._fee_rule.include_fees
+            ticket_out = fees.ticket_price if breakdown else None
+            airport_fee = fees.airport_fee if breakdown else None
+            fuel = fees.fuel_surcharge if breakdown else None
+        else:
+            price = int(final_price or 0)
+            ticket_out = airport_fee = fuel = None
+        if price <= 0:
+            return None
+        return {
+            "flight_no": flight_no,
+            "airline": str(self._first(item, "airline", "marketingTransportName") or "").replace("|", "/"),
+            "journey_type": journey_type,
+            "depart_time": depart_time,
+            "date": date_value,
+            "price": price,
+            "ticket_price": ticket_out,
+            "airport_fee": airport_fee,
+            "fuel_surcharge": fuel,
+            "seats": seats,
+            "cabin_class": cabin,
+            "duration_min": _to_int(self._first(item, "duration_min", "duration", "totalDuration")) or 0,
+            "dep_airport": origin,
+            "arr_airport": dest,
+            "booking_url": str(self._first(item, "booking_url", "bookingUrl", "jumpUrl") or ""),
+        }
+
+    def search_flights(self, origin: str, dest: str, date: str) -> list[dict] | None:
+        headers = {"Accept": "application/json"}
+        if self._token:
+            headers["Authorization"] = f"Bearer {self._token}"
+        try:
+            response = self._http.get(
+                self._url,
+                params={"origin": origin, "destination": dest, "date": date},
+                headers=headers,
+            )
+            response.raise_for_status()
+            data = response.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            logger.warning("第二数据源 %s 查询失败（%s→%s %s）: %s", self.name, origin, dest, date, exc)
+            return None
+        if not isinstance(data, dict):
+            return None
+        raw_items = data.get("flights")
+        if raw_items is None:
+            inner = data.get("data")
+            if isinstance(inner, dict):
+                raw_items = inner.get("flights") or inner.get("itemList")
+            elif isinstance(inner, list):
+                raw_items = inner
+        if raw_items is None:
+            return []
+        if not isinstance(raw_items, list):
+            return None
+        flights = []
+        for item in raw_items:
+            parsed = self._parse_flight(item, date)
+            if parsed:
+                flights.append(parsed)
+        return flights
+
+
+class FailoverFlightSource:
+    """按顺序尝试多个真实数据源：主源失败/异常时自动切到下一个；全部失败返回 None。"""
+
+    def __init__(self, sources: list) -> None:
+        self._sources = [source for source in sources if source is not None]
+        if not self._sources:
+            raise ValueError("FailoverFlightSource 至少需要一个数据源")
+        self.name = "+".join(str(getattr(source, "name", "source")) for source in self._sources)
+        self._lock = threading.Lock()
+        self.fallback_count = 0
+        self.last_source: str | None = None
+
+    @property
+    def sources(self) -> list:
+        return list(self._sources)
+
+    def stats(self) -> dict:
+        with self._lock:
+            return {
+                "sources": [str(getattr(source, "name", "source")) for source in self._sources],
+                "fallback_count": self.fallback_count,
+                "last_source": self.last_source,
+            }
+
+    def search_flights(self, origin: str, dest: str, date: str) -> list[dict] | None:
+        for index, source in enumerate(self._sources):
+            try:
+                flights = source.search_flights(origin, dest, date)
+            except Exception:  # noqa: BLE001  # 单数据源异常继续尝试下一个
+                logger.warning(
+                    "数据源 %s 查询异常，尝试下一个: %s→%s %s",
+                    getattr(source, "name", source),
+                    origin,
+                    dest,
+                    date,
+                    exc_info=True,
+                )
+                flights = None
+            if flights is not None:
+                with self._lock:
+                    self.last_source = str(getattr(source, "name", "source"))
+                    if index > 0:
+                        self.fallback_count += 1
+                return flights
+        return None
+
+
 class RealFlightPoller:
     """真实盯票循环：轮询飞猪现价 → 预算内降价事件走同一条总线。"""
 
@@ -183,11 +362,17 @@ class RealFlightPoller:
         source_name: str = "flyai",
         health_enabled: bool = True,
         price_basis: str = PRICE_BASIS_FINAL,
+        scheduler_lock=None,
+        lock_ttl_seconds: float = 300.0,
+        lock_name: str = "background:real_flight",
     ) -> None:
         self._session_factory = session_factory
         self._bus = bus
         self._source = source
         self._source_name = source_name
+        self._scheduler_lock = scheduler_lock
+        self._lock_ttl_seconds = max(10.0, float(lock_ttl_seconds))
+        self._lock_name = lock_name
         # 快照价格口径：final=含税估算价（默认）；ticket=仅票面价（关闭含税开关时与旧数据一致）
         self._price_basis = (
             price_basis if price_basis in (PRICE_BASIS_FINAL, PRICE_BASIS_TICKET) else PRICE_BASIS_FINAL
@@ -213,6 +398,19 @@ class RealFlightPoller:
     def poll_once(self) -> dict[str, int]:
         """巡检入口：同一实例上的并发调用（定时 + 手动）会排队串行执行。"""
         with self._lock:
+            if self._scheduler_lock is not None:
+                with self._scheduler_lock.hold(
+                    self._lock_name, ttl_seconds=self._lock_ttl_seconds
+                ) as acquired:
+                    if not acquired:
+                        return {
+                            "queries": 0,
+                            "events": 0,
+                            "failed": 0,
+                            "directs": 0,
+                            "skipped_locked": True,
+                        }
+                    return self._poll_once_locked()
             return self._poll_once_locked()
 
     def _poll_once_locked(self) -> dict[str, int]:

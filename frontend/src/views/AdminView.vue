@@ -543,6 +543,7 @@ onUnmounted(() => {
           <input
             v-model.trim="orderSearch"
             class="filter-input"
+            data-testid="order-search"
             type="search"
             placeholder="搜索目标 / 用户 / 编号"
           />

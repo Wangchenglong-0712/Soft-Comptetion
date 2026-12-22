@@ -81,6 +81,14 @@ class Settings(BaseSettings):
     real_flight_enabled: bool = False
     real_flight_interval_seconds: float = Field(default=1800.0, gt=0, le=86400.0)
     flyai_cli_path: str = "C:/miniconda3/envs/dasai/flyai.cmd"
+    # 可选第二真实数据源（通用 HTTP JSON 适配器；主源失败时自动故障切换）
+    flight_secondary_source_enabled: bool = False
+    flight_secondary_source_name: str = Field(default="secondary", min_length=1, max_length=32)
+    flight_secondary_source_url: str | None = None
+    flight_secondary_source_token: str | None = None
+    flight_secondary_source_timeout_seconds: float = Field(default=8.0, ge=0.1, le=60.0)
+    # 限流存储后端：memory（单进程默认）或 database（SQLite 共享，支持多进程/多实例）
+    rate_limit_backend: str = Field(default="memory", pattern="^(memory|database)$")
 
     # 真实机票含税估算（FlyAI 只返回票面价 ticketPrice；默认按国内航线成人标准累加）
     # 机场建设费（民航发展基金）默认 50 元/人/航段；燃油附加费默认 800 公里(含)以下 80 元、

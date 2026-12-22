@@ -40,7 +40,13 @@ from app.services.outbox import OutboxService
 from app.services.preference_memory import PreferenceMemoryService
 from app.services.price_forecast import PriceForecastService
 from app.services.rate_limit import RateLimiter
-from app.services.real_flight import FlyAISource, RealFlightPoller
+from app.services.scheduler_lock import SchedulerLock
+from app.services.real_flight import (
+    FailoverFlightSource,
+    FlyAISource,
+    HttpFlightSource,
+    RealFlightPoller,
+)
 from app.services.reminder_assistant import ReminderAssistant
 from app.services.shared_delegation import SharedDelegationService
 from app.services.source_health import SourceHealthTracker
@@ -68,6 +74,7 @@ class Runtime:
     source_health: SourceHealthTracker
     user_service: UserService
     rate_limiter: RateLimiter
+    scheduler_lock: SchedulerLock
     notifier: Any  # WSNotifier 或 MultiNotifier（WS + 可选 Webhook）
     monitor_engine: MonitorEngine
     card_generator: Any  # CardGenerator（避免循环导入用 Any 注解）
@@ -139,7 +146,10 @@ def build_runtime(
     configure_audit_hmac_key(settings.audit_chain_hmac_key)
     audit_chain = AuditChainService(session_factory, hmac_key=settings.audit_chain_hmac_key)
     user_service = UserService(session_factory)
-    rate_limiter = RateLimiter()
+    rate_limiter = RateLimiter(
+        session_factory=session_factory, backend=settings.rate_limit_backend
+    )
+    scheduler_lock = SchedulerLock(session_factory)
 
     # 监视引擎订阅事件总线，触发决策卡时实时广播
     # 天气客户端只在配置了高德 key 时启用（无 key 优雅降级）
@@ -263,18 +273,42 @@ def build_runtime(
         except Exception:  # noqa: BLE001  # 通知重试失败不影响清扫结果
             logger.exception("通知 outbox 重试异常（忽略）")
 
-    sweeper = Sweeper(session_factory, ws_notifier, after_sweep=_after_sweep)
+    sweeper = Sweeper(
+        session_factory,
+        ws_notifier,
+        after_sweep=_after_sweep,
+        scheduler_lock=scheduler_lock,
+        lock_ttl_seconds=max(60.0, min(600.0, float(settings.real_flight_interval_seconds) * 2)),
+    )
 
-    # 真实盯票（飞猪 FlyAI）：开关启用时装配，事件走同一条总线
+    # 真实盯票（飞猪 FlyAI + 可选第二真实数据源故障切换）：开关启用时装配，事件走同一条总线
     real_flight_poller = None
     if settings.real_flight_enabled:
+        flight_sources: list = [
+            FlyAISource(settings.flyai_cli_path, fee_rule=fee_rule)
+        ]
+        if settings.flight_secondary_source_enabled and settings.flight_secondary_source_url:
+            flight_sources.append(
+                HttpFlightSource(
+                    settings.flight_secondary_source_name,
+                    settings.flight_secondary_source_url,
+                    token=settings.flight_secondary_source_token,
+                    timeout_seconds=settings.flight_secondary_source_timeout_seconds,
+                    fee_rule=fee_rule,
+                )
+            )
+        flight_source = (
+            FailoverFlightSource(flight_sources) if len(flight_sources) > 1 else flight_sources[0]
+        )
         real_flight_poller = RealFlightPoller(
             session_factory,
             bus,
-            FlyAISource(settings.flyai_cli_path, fee_rule=fee_rule),
+            flight_source,
             health_tracker=source_health,
             health_enabled=settings.source_health_enabled,
             price_basis=price_basis,
+            scheduler_lock=scheduler_lock,
+            lock_ttl_seconds=max(60.0, min(600.0, float(settings.real_flight_interval_seconds) * 2)),
         )
 
     # 看板时间线：所有原始事件（含黄牛）都广播给前端
@@ -337,6 +371,7 @@ def build_runtime(
         source_health=source_health,
         user_service=user_service,
         rate_limiter=rate_limiter,
+        scheduler_lock=scheduler_lock,
         notifier=notifier,
         monitor_engine=monitor_engine,
         card_generator=card_generator,

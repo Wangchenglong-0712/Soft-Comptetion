@@ -12,6 +12,7 @@ from .flight_reminder import FlightReminder
 from .insight_report import InsightReport
 from .monitor_event import MonitorEvent
 from .notification_delivery import NotificationDelivery
+from .ops import RateLimitEvent, RuntimeLock
 from .price_snapshot import FlightPriceSnapshot
 from .receipt import Receipt
 from .share import OrderMember, OrderMemberVote, OrderShare
@@ -19,6 +20,7 @@ from .source_health import SourceHealth
 from .trip_plan import TripPlan
 from .trip_reminder_dispatch import TripReminderDispatch
 from .user import User
+from .user_identity import UserDeviceToken, UserTransferCode
 from .user_preference import UserPreference
 
 __all__ = [
@@ -30,6 +32,8 @@ __all__ = [
     "DelegationOrder",
     "MonitorEvent",
     "NotificationDelivery",
+    "RuntimeLock",
+    "RateLimitEvent",
     "DecisionCard",
     "Receipt",
     "FlightPriceSnapshot",
@@ -37,6 +41,8 @@ __all__ = [
     "InsightReport",
     "FlightPollLog",
     "User",
+    "UserDeviceToken",
+    "UserTransferCode",
     "UserPreference",
     "TripPlan",
     "OrderShare",

@@ -298,6 +298,10 @@ export const api = {
   orderForecast: (id) => request(`/orders/${id}/forecast`, userOpt()),
   // P1-6 偏好记忆
   getPreferences: () => request('/me/preferences', userOpt()),
+  // 多设备身份迁移（一次性迁移码）
+  createTransferCode: () => request('/users/transfer/code', userOpt({ method: 'POST' })),
+  claimTransferCode: (code, label = '') =>
+    request('/users/transfer/claim', { method: 'POST', body: { code, label } }),
   updatePreferences: (entries) =>
     request('/me/preferences', userOpt({ method: 'PUT', body: { entries } })),
   clearPreferences: () => request('/me/preferences', userOpt({ method: 'DELETE' })),

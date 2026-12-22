@@ -18,6 +18,13 @@ def service_status(rt: Runtime = Depends(get_runtime)) -> dict:
         "live_only": True,
         "real_flight_enabled": bool(rt.settings.real_flight_enabled),
         "real_flight_poller_ready": poller_ready,
+        "flight_secondary_source_enabled": bool(
+            rt.settings.flight_secondary_source_enabled and rt.settings.flight_secondary_source_url
+        ),
+        "flight_source_chain": getattr(rt.real_flight_poller, "_source", None).stats()
+        if rt.real_flight_poller is not None
+        and hasattr(getattr(rt.real_flight_poller, "_source", None), "stats")
+        else None,
         "interval_seconds": rt.settings.real_flight_interval_seconds,
         "source": health["source"],
         "source_state": health["state"],

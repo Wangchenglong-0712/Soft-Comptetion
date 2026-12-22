@@ -1,6 +1,6 @@
 「望航」(WingWatch) 项目环境说明
 ====================================================
-更新日期: 2026-12-22（工程化/安全/通知可靠性加固，无新增 pip/npm 依赖；飞书加密事件复用环境已有 cryptography）
+更新日期: 2026-12-22（第二数据源故障切换/多设备身份迁移/跨进程锁/浏览器 E2E 加固，无新增 pip/npm 依赖；飞书加密事件复用环境已有 cryptography）
 操作系统: Windows (用户终端为 PowerShell 环境)
 品牌说明: 产品名称为「望航」WingWatch；历史 SQLite 文件名 data\wait4you.db 与旧 localStorage 键保留向后兼容
 
@@ -20,7 +20,7 @@ Python   : 3.12.16
   - sqlalchemy 2.1.10        ORM (SQLite 存储)
   - httpx 0.29.0             异步/同步 HTTP 客户端 (DeepSeek / 高德 / Webhook)
   - requests 2.34.2          同步 HTTP 客户端
-  - pytest 9.2.0             单元测试 (当前 388 项后端 + 5 项前端 node:test，零网络)
+  - pytest 9.2.0             单元测试 (当前 395 项后端 + 5 项前端 node:test + 浏览器 E2E，零网络)
   - cryptography 51.0.1      可选：飞书加密事件 AES-256-CBC 解密（环境已有，不新增安装）
   - python-dotenv 1.2.4       .env 密钥管理 (API Key 不入库)
   - beautifulsoup4 4.15.0    页面监控 (二期预留)
@@ -55,7 +55,9 @@ Python   : 3.12.16
   C:\miniconda3\envs\dasai\python.exe -X utf8 -m pytest
 前端单元测试 (frontend/ 目录):
   C:\miniconda3\envs\dasai\npm.cmd test
-本地质量门禁 (项目根目录; 编译检查 + 隔离临时库迁移 upgrade/check + pytest + 前端 node:test + 前端构建):
+浏览器 E2E 冒烟 (frontend/ 目录; 自动启动临时后端与无头 Chrome/Edge, 无浏览器时 SKIP):
+  C:\miniconda3\envs\dasai\npm.cmd run e2e
+本地质量门禁 (项目根目录; 编译检查 + 隔离临时库迁移 upgrade/check + pytest + 前端 node:test + 前端构建 + 浏览器 E2E):
   powershell -ExecutionPolicy Bypass -File scripts\quality.ps1
 数据保留期清理 (backend/ 目录; 先 dry-run 评估再执行):
   C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\prune_data.py --days 90 --dry-run
@@ -76,6 +78,11 @@ Python   : 3.12.16
 ----------------------------------------------------
 - DEEPSEEK_API_KEY / GAODE_API_KEY : 可选，缺失时自动降级（规则解析 / 无天气）
 - REAL_FLIGHT_ENABLED / REAL_FLIGHT_INTERVAL_SECONDS / FLYAI_CLI_PATH : 真实盯票
+- FLIGHT_SECONDARY_SOURCE_ENABLED / FLIGHT_SECONDARY_SOURCE_NAME / FLIGHT_SECONDARY_SOURCE_URL /
+  FLIGHT_SECONDARY_SOURCE_TOKEN / FLIGHT_SECONDARY_SOURCE_TIMEOUT_SECONDS : 可选第二真实数据源
+  （通用 HTTP JSON 适配器，主源 FlyAI 失败/异常时自动故障切换；GET ?origin=&destination=&date=）
+- RATE_LIMIT_BACKEND : memory（默认单进程）或 database（SQLite 共享限流，支持多进程/多实例）
+- 后台清扫/真实巡检使用 runtime_locks 跨进程租约锁，多实例同时运行不会重复执行同一轮任务
 - FLIGHT_FARE_INCLUDE_FEES / FLIGHT_AIRPORT_FEE / FLIGHT_FUEL_SURCHARGE_SHORT /
   FLIGHT_FUEL_SURCHARGE_LONG / FLIGHT_FUEL_DISTANCE_THRESHOLD_KM : 真实机票含税估算
   （默认 = 票面价 + 机场建设费 50 元/人/航段 + 燃油附加费 800 公里及以下 80 元、以上 150 元/航段，
@@ -99,7 +106,8 @@ Python   : 3.12.16
 - WAIT_INSIGHT_* : W3 等待洞察 v1 开关、历史窗口天数、24h 无命中阈值与起飞前提醒天数
 - 审计链（receipt_audit_chain / receipt_audit_state，含迁移 0003 可选 signature 列）与等待洞察历史报价（flight_offer_snapshots /
   insight_reports）均为新增表/列，启动时自动建表/迁移，无需手工执行迁移命令
-- 身份恢复：用户端「我的数据」可复制/粘贴 WW1: 身份恢复码，在换设备或清缓存后恢复同一匿名身份与数据
+- 身份恢复：用户端「我的数据」可复制/粘贴 WW1: 静态身份恢复码，或生成 6 位一次性设备迁移码（10 分钟有效）；
+  新设备凭迁移码换取独立设备令牌（旧设备不受影响），可在多设备同时访问同一匿名身份与数据
 - 真实模式（日常使用）：用户端 /u 只创建真实机票委托（条件内 live_only=true），只接受真实
   飞猪巡检事件、只走飞猪官方预订链接，管理端 Mock 演示注入不会影响真实委托，缺官方链接时
   绝不降级为模拟订单；未启用真实巡检时表单会显式告警。手机离开页面接收提醒需配置

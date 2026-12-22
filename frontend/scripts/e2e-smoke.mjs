@@ -1,0 +1,431 @@
+// 浏览器端到端冒烟（零新增依赖）：启动临时后端 + 无头 Chrome/Edge，通过原始 CDP 驱动真实页面。
+// 用法（frontend/ 目录）：npm run e2e
+// 可用环境变量：CHROME_PATH 指定浏览器；WINGWATCH_E2E_BASE_URL 复用已启动服务（需管理员口令 WINGWATCH_ADMIN_TOKEN）。
+// 找不到 Chrome/Edge 时打印 SKIP 并以 0 退出，方便无浏览器 CI 环境。
+
+import { spawn } from 'node:child_process'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import net from 'node:net'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url))
+const ROOT = path.resolve(__dirname, '..', '..')
+const ADMIN_TOKEN = process.env.WINGWATCH_ADMIN_TOKEN || 'wingwatch-admin'
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+function log(message) {
+  console.log(`[e2e] ${message}`)
+}
+
+function findExecutable(candidates) {
+  for (const candidate of candidates) {
+    if (!candidate) continue
+    if (path.isAbsolute(candidate)) {
+      if (existsSync(candidate)) return candidate
+    } else {
+      return candidate
+    }
+  }
+  return null
+}
+
+function findBrowser() {
+  if (process.platform === 'win32') {
+    return findExecutable([
+      process.env.CHROME_PATH,
+      'C:/Program Files/Google/Chrome/Application/chrome.exe',
+      'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe',
+      'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
+      'C:/Program Files/Microsoft/Edge/Application/msedge.exe',
+    ])
+  }
+  if (process.platform === 'darwin') {
+    return findExecutable([
+      process.env.CHROME_PATH,
+      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+      '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+      '/Applications/Chromium.app/Contents/MacOS/Chromium',
+    ])
+  }
+  return findExecutable([
+    process.env.CHROME_PATH,
+    '/usr/bin/google-chrome',
+    '/usr/bin/google-chrome-stable',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+  ])
+}
+
+function findPython() {
+  if (process.platform === 'win32') {
+    return findExecutable([
+      process.env.WINGWATCH_PYTHON,
+      'C:/miniconda3/envs/dasai/python.exe',
+      'python',
+    ])
+  }
+  return findExecutable([process.env.WINGWATCH_PYTHON, 'python3', 'python'])
+}
+
+async function freePort() {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer()
+    server.on('error', reject)
+    server.listen(0, '127.0.0.1', () => {
+      const { port } = server.address()
+      server.close(() => resolve(port))
+    })
+  })
+}
+
+async function waitForHttp(url, timeoutMs = 30000) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(url)
+      if (res.ok) return
+    } catch {
+      /* server not ready */
+    }
+    await sleep(250)
+  }
+  throw new Error(`HTTP not ready: ${url}`)
+}
+
+class CDP {
+  constructor(wsUrl) {
+    this.wsUrl = wsUrl
+    this.nextId = 1
+    this.pending = new Map()
+    this.ws = null
+  }
+
+  async connect() {
+    await new Promise((resolve, reject) => {
+      const ws = new WebSocket(this.wsUrl)
+      this.ws = ws
+      ws.addEventListener('open', () => resolve())
+      ws.addEventListener('error', () => reject(new Error('CDP WebSocket connection failed')))
+      ws.addEventListener('message', (event) => {
+        let message
+        try {
+          message = JSON.parse(typeof event.data === 'string' ? event.data : String(event.data))
+        } catch {
+          return
+        }
+        if (!message.id || !this.pending.has(message.id)) return
+        const { resolve: resolvePending, reject: rejectPending } = this.pending.get(message.id)
+        this.pending.delete(message.id)
+        if (message.error) rejectPending(new Error(message.error.message || 'CDP error'))
+        else resolvePending(message.result)
+      })
+    })
+  }
+
+  send(method, params = {}) {
+    const id = this.nextId++
+    return new Promise((resolve, reject) => {
+      this.pending.set(id, { resolve, reject })
+      this.ws.send(JSON.stringify({ id, method, params }))
+    })
+  }
+
+  async evaluate(expression) {
+    const result = await this.send('Runtime.evaluate', {
+      expression,
+      awaitPromise: true,
+      returnByValue: true,
+      userGesture: true,
+    })
+    if (result.exceptionDetails) {
+      const detail = result.exceptionDetails.exception?.description || result.exceptionDetails.text
+      throw new Error(`CDP evaluate exception: ${detail}`)
+    }
+    return result.result?.value
+  }
+
+  async navigate(url) {
+    await this.send('Page.enable')
+    await this.send('Runtime.enable')
+    await this.send('Page.navigate', { url })
+    await sleep(350)
+  }
+
+  async waitFor(expression, { timeout = 15000, label = expression } = {}) {
+    const deadline = Date.now() + timeout
+    while (Date.now() < deadline) {
+      try {
+        const ok = await this.evaluate(
+          `(() => { try { return Boolean(${expression}) } catch (e) { return false } })()`
+        )
+        if (ok) return
+      } catch {
+        /* navigation / execution context may be swapping */
+      }
+      await sleep(150)
+    }
+    throw new Error(`E2E timeout waiting for: ${label}`)
+  }
+
+  async clickText(text, selector = 'button, a') {
+    const ok = await this.evaluate(
+      `(() => {
+        const target = ${JSON.stringify(text)};
+        const els = [...document.querySelectorAll(${JSON.stringify(selector)})];
+        const el = els.find((item) => (item.innerText || item.textContent || '').trim().includes(target) && !item.disabled);
+        if (!el) return false;
+        el.click();
+        return true;
+      })()`
+    )
+    if (!ok) throw new Error(`E2E click target not found: ${text}`)
+  }
+
+  async setInput(selector, value) {
+    const ok = await this.evaluate(
+      `(() => {
+        const el = document.querySelector(${JSON.stringify(selector)});
+        if (!el) return false;
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+        setter.call(el, ${JSON.stringify(value)});
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        return true;
+      })()`
+    )
+    if (!ok) throw new Error(`E2E input not found: ${selector}`)
+  }
+
+  close() {
+    try {
+      this.ws?.close()
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+async function main() {
+  const browserPath = findBrowser()
+  if (!browserPath) {
+    log('SKIP: no Chrome/Edge found (set CHROME_PATH to enable browser E2E)')
+    return
+  }
+  const tempDir = mkdtempSync(path.join(os.tmpdir(), 'ww-e2e-'))
+  const profileDir = path.join(tempDir, 'profile')
+  const dbPath = path.join(tempDir, 'e2e.db').replace(/\\/g, '/')
+  let serverProc = null
+  let browserProc = null
+  let cdp = null
+  try {
+    let baseUrl = (process.env.WINGWATCH_E2E_BASE_URL || '').replace(/\/$/, '')
+    if (!baseUrl) {
+      const python = findPython()
+      if (!python) {
+        log('SKIP: python not found (set WINGWATCH_PYTHON or WINGWATCH_E2E_BASE_URL)')
+        return
+      }
+      const port = await freePort()
+      baseUrl = `http://127.0.0.1:${port}`
+      const env = {
+        ...process.env,
+        DATABASE_URL: `sqlite:///${dbPath}`,
+        REAL_FLIGHT_ENABLED: 'false',
+        BACKGROUND_SWEEPER_ENABLED: 'false',
+        ADMIN_TOKEN,
+        DEEPSEEK_API_KEY: '',
+        GAODE_API_KEY: '',
+        NOTIFY_WEBHOOK_URL: '',
+        FEISHU_APP_ID: '',
+        FEISHU_APP_SECRET: '',
+        FEISHU_VERIFICATION_TOKEN: '',
+      }
+      serverProc = spawn(
+        python,
+        ['-X', 'utf8', '-m', 'uvicorn', 'app.main:app', '--host', '127.0.0.1', '--port', String(port)],
+        { cwd: path.join(ROOT, 'backend'), env, stdio: ['ignore', 'pipe', 'pipe'] }
+      )
+      let serverLog = ''
+      serverProc.stdout.on('data', (chunk) => (serverLog += chunk.toString()))
+      serverProc.stderr.on('data', (chunk) => (serverLog += chunk.toString()))
+      try {
+        await waitForHttp(`${baseUrl}/health`, 30000)
+      } catch (error) {
+        throw new Error(`backend not ready: ${error.message}\n${serverLog.slice(-1500)}`)
+      }
+      log(`temporary backend ready at ${baseUrl}`)
+    }
+
+    // 预置演示任务（管理员接口）
+    const seed = await fetch(`${baseUrl}/api/demo/seed`, {
+      method: 'POST',
+      headers: { 'X-Admin-Token': ADMIN_TOKEN, 'Content-Type': 'application/json' },
+    })
+    if (!seed.ok) throw new Error(`seed failed: HTTP ${seed.status}`)
+    log('demo data seeded')
+
+    const cdpPort = await freePort()
+    browserProc = spawn(
+      browserPath,
+      [
+        '--headless=new',
+        '--disable-gpu',
+        '--no-sandbox',
+        '--no-first-run',
+        '--no-default-browser-check',
+        '--remote-allow-origins=*',
+        `--remote-debugging-port=${cdpPort}`,
+        `--user-data-dir=${profileDir}`,
+        '--window-size=1280,900',
+        'about:blank',
+      ],
+      { stdio: 'ignore' }
+    )
+    await waitForHttp(`http://127.0.0.1:${cdpPort}/json/version`, 15000)
+    let target = null
+    for (let i = 0; i < 40 && !target; i += 1) {
+      try {
+        const targets = await (await fetch(`http://127.0.0.1:${cdpPort}/json/list`)).json()
+        target = targets.find((item) => item.type === 'page' && item.webSocketDebuggerUrl)
+      } catch {
+        /* retry */
+      }
+      if (!target) await sleep(150)
+    }
+    if (!target) {
+      const created = await (
+        await fetch(`http://127.0.0.1:${cdpPort}/json/new?about:blank`, { method: 'PUT' })
+      ).json()
+      target = created
+    }
+    cdp = new CDP(target.webSocketDebuggerUrl)
+    await cdp.connect()
+    await cdp.send('Page.enable')
+    await cdp.send('Runtime.enable')
+
+    // 1) 管理员端登录 → 任务详情 → 搜索过滤 → 通知队列
+    await cdp.navigate(`${baseUrl}/admin`)
+    await cdp.waitFor(`document.querySelector('#admin-token') !== null`, { label: 'admin login input' })
+    await cdp.setInput('#admin-token', ADMIN_TOKEN)
+    await cdp.clickText('进入管理员端')
+    await cdp.waitFor(
+      `document.body.innerText.includes('蹲守任务') && document.querySelectorAll('.o-item').length > 0`,
+      { timeout: 15000, label: 'admin task list' }
+    )
+    log('admin login + task list OK')
+    await cdp.clickText('详情', '.o-item button')
+    await cdp.waitFor(
+      `document.body.innerText.includes('执行记录') && document.body.innerText.includes('蹲守条件')`,
+      { label: 'admin order detail' }
+    )
+    log('admin order detail OK')
+    await cdp.setInput('[data-testid="order-search"]', '不存在的关键字xyz')
+    await cdp.waitFor(`document.body.innerText.includes('没有匹配当前搜索/状态的任务')`, {
+      timeout: 5000,
+      label: 'admin search filter',
+    })
+    await cdp.setInput('[data-testid="order-search"]', '')
+    log('admin search filter OK')
+    await cdp.clickText('通知队列')
+    await cdp.waitFor(`document.body.innerText.includes('外部通知')`, {
+      timeout: 5000,
+      label: 'admin outbox panel',
+    })
+    log('admin outbox panel OK')
+
+    // 2) 用户端：生成设备迁移码 → 模拟新设备清缓存 → 凭迁移码恢复同一身份与委托
+    await cdp.navigate(`${baseUrl}/u`)
+    await cdp.waitFor(
+      `document.querySelector('[data-testid="open-data-sheet"]') !== null && document.body.innerText.includes('正在帮你盯')`,
+      { timeout: 15000, label: 'user page ready' }
+    )
+    const creds = await cdp.evaluate(
+      `(() => ({ uid: localStorage.getItem('ww_uid'), secret: localStorage.getItem('ww_secret') }))()`
+    )
+    if (!creds.uid || !creds.secret) throw new Error('user page did not register anonymous identity')
+    const createRes = await fetch(`${baseUrl}/api/orders`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-User-Id': creds.uid,
+        'X-User-Secret': creds.secret,
+      },
+      body: JSON.stringify({
+        user_id: creds.uid,
+        target: '迁移测试-福州-成都',
+        category: 'flight',
+        conditions: { route: '福州-成都', date: '2027-02-14', live_only: 'true' },
+        quantity: 1,
+        budget_max: 900,
+        raw_text: '迁移测试',
+      }),
+    })
+    if (!createRes.ok) throw new Error(`create order failed: HTTP ${createRes.status}`)
+    log('user page identity registered + order created')
+
+    await cdp.evaluate(`document.querySelector('[data-testid="open-data-sheet"]').click()`)
+    await cdp.waitFor(`document.querySelector('[data-testid="transfer-generate-btn"]') !== null`, {
+      label: 'data sheet opened',
+    })
+    await cdp.evaluate(`document.querySelector('[data-testid="transfer-generate-btn"]').click()`)
+    await cdp.waitFor(
+      `(() => { const el = document.querySelector('[data-testid="transfer-code"] b'); return el && /^[A-Z0-9]{6}$/.test(el.innerText.trim()) })()`,
+      { label: 'transfer code generated' }
+    )
+    const transferCode = await cdp.evaluate(
+      `document.querySelector('[data-testid="transfer-code"] b').innerText.trim()`
+    )
+    log(`transfer code generated: ${transferCode}`)
+
+    // 模拟另一台设备：清空 localStorage 后重新打开用户端（自动注册全新匿名身份）
+    await cdp.evaluate(`localStorage.removeItem('ww_uid'); localStorage.removeItem('ww_secret'); true`)
+    await cdp.navigate(`${baseUrl}/u`)
+    await cdp.waitFor(
+      `document.querySelector('[data-testid="open-data-sheet"]') !== null && document.body.innerText.includes('正在帮你盯')`,
+      { timeout: 15000, label: 'new device user page ready' }
+    )
+    const newUid = await cdp.evaluate(`localStorage.getItem('ww_uid')`)
+    if (!newUid || newUid === creds.uid) throw new Error('new device should start with a different identity')
+
+    await cdp.evaluate(`document.querySelector('[data-testid="open-data-sheet"]').click()`)
+    await cdp.waitFor(`document.querySelector('[data-testid="transfer-claim-input"]') !== null`, {
+      label: 'transfer claim input',
+    })
+    await cdp.setInput('[data-testid="transfer-claim-input"]', transferCode)
+    await cdp.evaluate(`document.querySelector('[data-testid="transfer-claim-btn"]').click()`)
+    await cdp.waitFor(`localStorage.getItem('ww_uid') === ${JSON.stringify(creds.uid)}`, {
+      timeout: 10000,
+      label: 'identity migrated to original user',
+    })
+    await cdp.waitFor(`document.body.innerText.includes('迁移测试-福州-成都')`, {
+      timeout: 10000,
+      label: 'migrated order visible on new device',
+    })
+    log('multi-device identity migration + order visibility OK')
+    log('E2E PASS')
+  } finally {
+    cdp?.close()
+    try {
+      browserProc?.kill()
+    } catch {
+      /* ignore */
+    }
+    try {
+      serverProc?.kill()
+    } catch {
+      /* ignore */
+    }
+    await sleep(300)
+    try {
+      rmSync(tempDir, { recursive: true, force: true })
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+main().catch((error) => {
+  console.error(`[e2e] FAIL: ${error.message}`)
+  process.exit(1)
+})

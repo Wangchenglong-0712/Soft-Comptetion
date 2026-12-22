@@ -39,6 +39,9 @@ class Sweeper:
         now_fn=None,
         warn_window: timedelta = timedelta(hours=24),
         after_sweep: Callable[[], object] | None = None,
+        scheduler_lock=None,
+        lock_ttl_seconds: float = 120.0,
+        lock_name: str = "background:sweeper",
     ) -> None:
         self._session_factory = session_factory
         self._notifier = notifier
@@ -46,6 +49,9 @@ class Sweeper:
         self._warn_window = warn_window
         # 清扫后置钩子（运行时接免打扰暂存事件补发 flush_deferred）
         self._after_sweep = after_sweep
+        self._scheduler_lock = scheduler_lock
+        self._lock_ttl_seconds = max(10.0, float(lock_ttl_seconds))
+        self._lock_name = lock_name
         self._warned: set[int] = set()
         self._departure_warned: set[int] = set()
 
@@ -55,7 +61,24 @@ class Sweeper:
         self._departure_warned.clear()
 
     def sweep_once(self) -> dict[str, int]:
-        """执行一轮清扫，返回统计。"""
+        """执行一轮清扫（跨进程租约锁可选，避免多实例重复清扫），返回统计。"""
+        if self._scheduler_lock is not None:
+            with self._scheduler_lock.hold(
+                self._lock_name, ttl_seconds=self._lock_ttl_seconds
+            ) as acquired:
+                if not acquired:
+                    return {
+                        "cards_expired": 0,
+                        "orders_expired": 0,
+                        "deadline_warnings": 0,
+                        "departure_warnings": 0,
+                        "skipped_locked": True,
+                    }
+                return self._sweep_once_unlocked()
+        return self._sweep_once_unlocked()
+
+    def _sweep_once_unlocked(self) -> dict[str, int]:
+        """实际清扫逻辑；调用方保证互斥（进程内单实例或跨进程锁）。"""
         stats = {
             "cards_expired": 0,
             "orders_expired": 0,
