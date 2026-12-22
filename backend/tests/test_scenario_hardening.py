@@ -291,11 +291,18 @@ def test_confirm_payment_rejects_after_deadline(session_factory, bus, executor):
 # ---------- 已起飞 / 过去日期过滤 ----------
 
 
-def test_poller_skips_departed_today_and_does_not_query_past_dates(session_factory, bus):
-    now_local = shanghai_now()
+def test_poller_skips_departed_today_and_does_not_query_past_dates(
+    session_factory, bus, monkeypatch
+):
+    # 固定本地时间为 10:00，避免测试在深夜运行时跨日导致 hour+2 回绕（时间敏感误报）
+    fixed_now = shanghai_now().replace(hour=10, minute=0, second=0, microsecond=0)
+    import app.services.real_flight as real_flight_module
+
+    monkeypatch.setattr(real_flight_module, "shanghai_now", lambda: fixed_now)
+    now_local = fixed_now
     today = now_local.date().isoformat()
     hour = now_local.hour
-    departed_time = f"{(hour - 1) % 24:02d}:00"
+    departed_time = "09:00"
     with session_factory.begin() as session:
         order = make_order(
             category=OrderCategory.FLIGHT,
