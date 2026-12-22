@@ -25,6 +25,8 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse, Response
 
+from app.metrics import normalize_path
+
 REQUEST_ID_HEADER = "X-Request-ID"
 _REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 _SKIP_LOG_PREFIXES = ("/assets/",)
@@ -96,10 +98,25 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
         request_id = resolve_request_id(request.headers.get(REQUEST_ID_HEADER))
         request.state.request_id = request_id
         started = time.perf_counter()
+        metrics = getattr(request.app.state, "metrics", None)
+        normalized = normalize_path(request.url.path)
         try:
             response = await call_next(request)
         except Exception:
             duration_ms = round((time.perf_counter() - started) * 1000.0, 2)
+            if metrics is not None:
+                metrics.inc(
+                    "wingwatch_http_requests_total",
+                    method=request.method,
+                    path=normalized,
+                    status="500",
+                )
+                metrics.observe_duration(
+                    "wingwatch_http_request_duration_ms",
+                    duration_ms,
+                    method=request.method,
+                    path=normalized,
+                )
             error_logger.exception(
                 "request_failed",
                 extra={
@@ -114,6 +131,19 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
         duration_ms = round((time.perf_counter() - started) * 1000.0, 2)
         response.headers[REQUEST_ID_HEADER] = request_id
         path = request.url.path
+        if metrics is not None:
+            metrics.inc(
+                "wingwatch_http_requests_total",
+                method=request.method,
+                path=normalized,
+                status=str(response.status_code),
+            )
+            metrics.observe_duration(
+                "wingwatch_http_request_duration_ms",
+                duration_ms,
+                method=request.method,
+                path=normalized,
+            )
         if not path.startswith(_SKIP_LOG_PREFIXES) and path not in _SKIP_LOG_PATHS:
             client = request.client.host if request.client else "-"
             access_logger.info(

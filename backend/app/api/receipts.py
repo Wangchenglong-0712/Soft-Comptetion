@@ -6,8 +6,8 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
-from sqlalchemy import select
+from fastapi import APIRouter, Depends, Query
+from sqlalchemy import func, select
 
 from app.api.deps import (
     AuthContext,
@@ -34,18 +34,29 @@ def verify_all_receipts(
 @router.get("")
 def list_receipts(
     limit: int = 30,
+    offset: int = Query(default=0, ge=0),
     user_id: str | None = None,
     auth: AuthContext = Depends(get_auth),
     rt: Runtime = Depends(get_runtime),
 ) -> dict:
     require_admin_or_scoped(rt, user_id, auth)
     limit = max(1, min(limit, 100))
+    filters = []
+    if user_id:
+        filters.append(DelegationOrder.user_id == user_id)
     with rt.session_factory() as session:
-        stmt = select(Receipt).order_by(Receipt.id.desc()).limit(limit)
+        total_stmt = select(func.count()).select_from(Receipt)
+        stmt = select(Receipt)
         if user_id:
-            stmt = (
-                stmt.join(DelegationOrder, Receipt.order_id == DelegationOrder.id)
-                .where(DelegationOrder.user_id == user_id)
-            )
+            total_stmt = total_stmt.join(DelegationOrder, Receipt.order_id == DelegationOrder.id)
+            stmt = stmt.join(DelegationOrder, Receipt.order_id == DelegationOrder.id)
+        total_stmt = total_stmt.where(*filters)
+        total = int(session.scalar(total_stmt) or 0)
+        stmt = stmt.where(*filters).order_by(Receipt.id.desc()).offset(offset).limit(limit)
         receipts = session.scalars(stmt).all()
-        return {"receipts": [receipt_out(r) for r in receipts]}
+        return {
+            "receipts": [receipt_out(r) for r in receipts],
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+        }

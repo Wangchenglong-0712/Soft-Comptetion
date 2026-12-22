@@ -43,6 +43,7 @@ from app.api import (
 from app.api.deps import require_admin
 from app.db import build_engine, init_db, make_session_factory
 from app.diagnostics import collect_config_warnings, sanitize_database_url
+from app.metrics import MetricsRegistry
 from app.observability import (
     RequestContextMiddleware,
     configure_logging,
@@ -99,6 +100,7 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
         version=__version__,
         lifespan=lifespan,
     )
+    app.state.metrics = MetricsRegistry()
     # 传输层优化：响应压缩（API JSON / 静态 JS CSS 均受益）
     app.add_middleware(GZipMiddleware, minimum_size=800)
     # 可观测性/错误信封：请求 ID 追踪 + 访问日志（不记录凭据/查询串）

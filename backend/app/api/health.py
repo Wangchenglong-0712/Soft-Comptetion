@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, Depends
-from fastapi.responses import JSONResponse
+from fastapi import APIRouter, Depends, Request
+from fastapi.responses import JSONResponse, PlainTextResponse
 from sqlalchemy import text
 
 from app import __version__
@@ -61,3 +61,40 @@ def ready(rt: Runtime = Depends(get_runtime)):
     if not ready_ok:
         return JSONResponse(status_code=503, content=payload)
     return payload
+
+
+@router.get("/metrics", include_in_schema=False)
+def metrics(request: Request, rt: Runtime = Depends(get_runtime)) -> PlainTextResponse:
+    """Prometheus 文本指标：HTTP 请求、WS 连接、outbox、数据源状态等（不含密钥/用户数据）。"""
+    registry = getattr(request.app.state, "metrics", None)
+    lines: list[str] = []
+    if registry is not None:
+        lines.append(registry.render_prometheus().rstrip())
+    lines.append("# TYPE wingwatch_up gauge")
+    lines.append("wingwatch_up 1")
+    roles = rt.ws_manager.roles()
+    lines.append("# TYPE wingwatch_ws_connections gauge")
+    lines.append(f'wingwatch_ws_connections{{role="admin"}} {roles.get("admin", 0)}')
+    lines.append(f'wingwatch_ws_connections{{role="user"}} {roles.get("user", 0)}')
+    outbox_stats = rt.outbox.stats()
+    lines.append("# TYPE wingwatch_outbox_deliveries gauge")
+    for status, count in outbox_stats.items():
+        if status == "total":
+            continue
+        lines.append(f'wingwatch_outbox_deliveries{{status="{status}"}} {count}')
+    health = rt.source_health.status()
+    lines.append("# TYPE wingwatch_source_health_state gauge")
+    lines.append(
+        f'wingwatch_source_health_state{{source="{health.get("source", "flyai")}",'
+        f'state="{health.get("state", "closed")}"}} 1'
+    )
+    lines.append("# TYPE wingwatch_real_flight_enabled gauge")
+    lines.append(f"wingwatch_real_flight_enabled {1 if rt.real_flight_poller is not None else 0}")
+    lines.append("# TYPE wingwatch_ai_local_model_available gauge")
+    lines.append(
+        f"wingwatch_ai_local_model_available {1 if rt.local_ai.available else 0}"
+    )
+    return PlainTextResponse(
+        "\n".join(lines) + "\n",
+        media_type="text/plain; version=0.0.4; charset=utf-8",
+    )

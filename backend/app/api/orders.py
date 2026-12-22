@@ -9,9 +9,9 @@ import base64 as _b64
 import binascii as _binascii
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field, field_validator, model_validator
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.api.deps import (
     AuthContext,
@@ -165,17 +165,53 @@ def create_order(
 @router.get("")
 def list_orders(
     user_id: str | None = None,
+    status: str | None = Query(default=None),
+    category: str | None = Query(default=None),
+    limit: int | None = Query(default=None, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
     auth: AuthContext = Depends(get_auth),
     rt: Runtime = Depends(get_runtime),
 ) -> dict:
-    """列表按角色：带 user_id + 用户凭证 = 只看自己的委托；管理员 = 看全部。"""
+    """列表按角色：带 user_id + 用户凭证 = 只看自己的委托；管理员 = 看全部。
+
+    管理员端支持 status / category 过滤与 limit / offset 分页；不传 limit 时保持旧契约返回全部。
+    """
     require_admin_or_scoped(rt, user_id, auth)
+    filters = []
+    if user_id:
+        filters.append(DelegationOrder.user_id == user_id)
+    if status:
+        try:
+            filters.append(DelegationOrder.status == OrderStatus(status))
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=f"不支持的委托状态: {status}") from exc
+    if category:
+        try:
+            filters.append(DelegationOrder.category == OrderCategory(category))
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=f"不支持的委托类别: {category}") from exc
     with rt.session_factory() as session:
-        stmt = select(DelegationOrder).order_by(DelegationOrder.id.desc())
-        if user_id:
-            stmt = stmt.where(DelegationOrder.user_id == user_id)
+        total = int(
+            session.scalar(
+                select(func.count()).select_from(DelegationOrder).where(*filters)
+            )
+            or 0
+        )
+        stmt = (
+            select(DelegationOrder)
+            .where(*filters)
+            .order_by(DelegationOrder.id.desc())
+            .offset(offset)
+        )
+        if limit is not None:
+            stmt = stmt.limit(limit)
         orders = session.scalars(stmt).all()
-        return {"orders": [order_out(order) for order in orders]}
+        return {
+            "orders": [order_out(order) for order in orders],
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+        }
 
 
 @router.get("/{order_id}")
