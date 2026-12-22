@@ -4,14 +4,8 @@ import { api, ensureUser, getUserCreds, resetUserIdentity, setUserCreds, verifyU
 import { connectWS, onWSMessage, onWSStatus } from '../ws'
 import StatusBadge from '../components/StatusBadge.vue'
 import DecisionCardItem from '../components/DecisionCardItem.vue'
-import PriceTrendChart from '../components/PriceTrendChart.vue'
-import {
-  CABIN_LABEL,
-  TIME_LABEL,
-  formatDate,
-  orderMeta,
-  receiptSummary,
-} from '../utils/order'
+import UserOrderCard from '../components/UserOrderCard.vue'
+import { CABIN_LABEL, TIME_LABEL, formatDate } from '../utils/order'
 
 const wsOk = ref(false)
 const orders = ref([])
@@ -163,8 +157,6 @@ const editBusy = ref(false)
 const editError = ref('')
 
 const ACTIVE = ['draft', 'watching', 'triggered', 'awaiting_payment']
-const CAN_CANCEL = ['draft', 'watching', 'triggered', 'awaiting_payment']
-const CAN_EDIT = ['draft', 'watching']
 const pendingCards = computed(() => cards.value.filter((c) => c.status === 'pending'))
 const pastCards = computed(() => cards.value.filter((c) => c.status !== 'pending'))
 const activeOrders = computed(() => orders.value.filter((o) => ACTIVE.includes(o.status)))
@@ -1851,100 +1843,52 @@ onUnmounted(() => {
         <p class="empty-main">现在还没在盯什么</p>
         <p class="empty-sub">点下面的按钮，选好条件就行</p>
       </div>
-      <div v-for="o in activeOrders" :key="o.id" class="o-item">
-        <div class="o-card">
-          <div class="o-main">
-            <div class="o-title">{{ o.target }}</div>
-            <div class="o-meta">{{ orderMeta(o) }}</div>
-          </div>
-          <StatusBadge :status="o.status" />
-        </div>
-        <div class="o-foot">
-          <button class="link-btn" @click="toggleReceipts(o)">
-            {{ expandedOrder === o.id ? '收起记录' : `看记录${receiptsByOrder[o.id] ? `（${receiptsByOrder[o.id].length}）` : ''}` }}
-          </button>
-          <button
-            v-if="o.category === 'flight' && o.status === 'watching' && (o.conditions || {}).live_only === 'true'"
-            class="link-btn"
-            :disabled="refreshingOrder === o.id"
-            @click="refreshRealPrice(o)"
-          >{{ refreshingOrder === o.id ? '真实查价中…' : '立即查真实价' }}</button>
-          <button v-if="o.category === 'flight'" class="link-btn" @click="openInsight(o)">等待体检</button>
-          <button v-if="o.category === 'flight'" class="link-btn" @click="openForecast(o)">AI 时机预测</button>
-          <button v-if="o.category === 'flight'" class="link-btn" @click="openTripPlan(o)">AI 行程规划</button>
-          <button v-if="ACTIVE.includes(o.status)" class="link-btn" @click="openShare(o)">搭子共享</button>
-          <button v-if="o.category === 'flight'" class="link-btn" @click="toggleTrend(o)">
-            {{ expandedTrend === o.id ? '收起走势' : '看价格走势' }}
-          </button>
-          <button v-if="CAN_EDIT.includes(o.status)" class="link-btn" @click="openEdit(o)">改一下</button>
-          <button v-if="CAN_CANCEL.includes(o.status)" class="link-btn danger" @click="cancelOrder(o.id)">取消</button>
-        </div>
-        <div v-if="expandedTrend === o.id" class="trend-box">
-          <div v-if="loadingTrend === o.id && !trendsByOrder[o.id]" class="r-empty">正在加载走势…</div>
-          <PriceTrendChart v-else :trend="trendsByOrder[o.id]" />
-        </div>
-        <div v-if="expandedOrder === o.id" class="receipts">
-          <div v-if="loadingReceipts === o.id && !receiptsByOrder[o.id]" class="r-empty">正在加载记录…</div>
-          <div v-else>
-            <div v-if="auditByOrder[o.id]" class="audit-chip" :class="{ bad: auditByOrder[o.id].valid === false }">
-              <template v-if="auditByOrder[o.id].valid">审计链完整 ✓ · 已核验 {{ auditByOrder[o.id].checked_count }} 条回执</template>
-              <template v-else>审计链异常 ⚠ · 第 #{{ auditByOrder[o.id].broken_at }} 条回执校验失败</template>
-            </div>
-            <div v-if="!(receiptsByOrder[o.id] || []).length" class="r-empty">还没有记录</div>
-            <div v-for="r in receiptsByOrder[o.id] || []" :key="r.id" class="r-row">
-              <StatusBadge :status="r.action" />
-              <div class="r-body">{{ receiptSummary(r) }}</div>
-              <span class="r-ts">{{ r.created_at_local }}</span>
-            </div>
-          </div>
-        </div>
-      </div>
+      <UserOrderCard
+        v-for="o in activeOrders"
+        :key="o.id"
+        :order="o"
+        :expanded-receipts="expandedOrder === o.id"
+        :receipts="receiptsByOrder[o.id] || []"
+        :loading-receipts="loadingReceipts === o.id"
+        :audit="auditByOrder[o.id] || null"
+        :expanded-trend="expandedTrend === o.id"
+        :trend="trendsByOrder[o.id] || null"
+        :loading-trend="loadingTrend === o.id"
+        :refreshing="refreshingOrder === o.id"
+        @toggle-receipts="toggleReceipts"
+        @refresh-price="refreshRealPrice"
+        @insight="openInsight"
+        @forecast="openForecast"
+        @trip-plan="openTripPlan"
+        @share="openShare"
+        @toggle-trend="toggleTrend"
+        @edit="openEdit"
+        @cancel="cancelOrder"
+      />
     </section>
 
     <section v-if="finishedOrders.length" class="m-section">
       <div class="sec-head"><h2>已经结束的</h2></div>
-      <div v-for="o in finishedOrders" :key="o.id" class="o-item">
-        <div class="o-card done">
-          <div class="o-main">
-            <div class="o-title">{{ o.target }}</div>
-            <div class="o-meta">{{ orderMeta(o) }}</div>
-          </div>
-          <StatusBadge :status="o.status" />
-        </div>
-        <div class="o-foot">
-          <button class="link-btn" @click="toggleReceipts(o)">
-            {{ expandedOrder === o.id ? '收起记录' : `看记录${receiptsByOrder[o.id] ? `（${receiptsByOrder[o.id].length}）` : ''}` }}
-          </button>
-          <button v-if="o.status === 'executed' && o.category === 'flight'" class="link-btn" @click="openReminders(o)">
-            提醒助手{{ remindersByOrder[o.id] ? ` ${remindersByOrder[o.id].done}/${remindersByOrder[o.id].total}` : '' }}
-          </button>
-          <button v-if="o.category === 'flight'" class="link-btn" @click="openForecast(o)">AI 时机预测</button>
-          <button v-if="o.category === 'flight'" class="link-btn" @click="openTripPlan(o)">AI 行程规划</button>
-          <button v-if="o.status === 'executed'" class="link-btn" @click="addToCalendar(o)">加日历</button>
-          <button v-if="o.category === 'flight'" class="link-btn" @click="toggleTrend(o)">
-            {{ expandedTrend === o.id ? '收起走势' : '看价格走势' }}
-          </button>
-        </div>
-        <div v-if="expandedTrend === o.id" class="trend-box">
-          <div v-if="loadingTrend === o.id && !trendsByOrder[o.id]" class="r-empty">正在加载走势…</div>
-          <PriceTrendChart v-else :trend="trendsByOrder[o.id]" />
-        </div>
-        <div v-if="expandedOrder === o.id" class="receipts">
-          <div v-if="loadingReceipts === o.id && !receiptsByOrder[o.id]" class="r-empty">正在加载记录…</div>
-          <div v-else>
-            <div v-if="auditByOrder[o.id]" class="audit-chip" :class="{ bad: auditByOrder[o.id].valid === false }">
-              <template v-if="auditByOrder[o.id].valid">审计链完整 ✓ · 已核验 {{ auditByOrder[o.id].checked_count }} 条回执</template>
-              <template v-else>审计链异常 ⚠ · 第 #{{ auditByOrder[o.id].broken_at }} 条回执校验失败</template>
-            </div>
-            <div v-if="!(receiptsByOrder[o.id] || []).length" class="r-empty">还没有记录</div>
-            <div v-for="r in receiptsByOrder[o.id] || []" :key="r.id" class="r-row">
-              <StatusBadge :status="r.action" />
-              <div class="r-body">{{ receiptSummary(r) }}</div>
-              <span class="r-ts">{{ r.created_at_local }}</span>
-            </div>
-          </div>
-        </div>
-      </div>
+      <UserOrderCard
+        v-for="o in finishedOrders"
+        :key="o.id"
+        :order="o"
+        finished
+        :expanded-receipts="expandedOrder === o.id"
+        :receipts="receiptsByOrder[o.id] || []"
+        :loading-receipts="loadingReceipts === o.id"
+        :audit="auditByOrder[o.id] || null"
+        :expanded-trend="expandedTrend === o.id"
+        :trend="trendsByOrder[o.id] || null"
+        :loading-trend="loadingTrend === o.id"
+        :reminder-summary="remindersByOrder[o.id] ? remindersByOrder[o.id].done + '/' + remindersByOrder[o.id].total : ''"
+        @toggle-receipts="toggleReceipts"
+        @forecast="openForecast"
+        @trip-plan="openTripPlan"
+        @calendar="addToCalendar"
+        @reminders="openReminders"
+        @toggle-trend="toggleTrend"
+      />
     </section>
 
     <section v-if="pastCards.length" class="m-section">
@@ -3122,50 +3066,7 @@ onUnmounted(() => {
 .empty-main { font-size: 15px; color: var(--text-2); }
 .empty-sub { font-size: 13px; color: var(--text-3); margin-top: 4px; }
 
-.o-item { margin-bottom: 10px; }
-.o-card {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  background: var(--card);
-  border-radius: var(--radius);
-  box-shadow: var(--shadow);
-  padding: 14px;
-}
-.o-card.done .o-main { opacity: 0.72; }
-.o-main { flex: 1; min-width: 0; }
-.o-title { font-size: 15px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.o-meta { font-size: 12.5px; color: var(--text-3); margin-top: 3px; }
-.o-side { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; flex: none; }
-.o-foot {
-  display: flex;
-  gap: 16px;
-  padding: 7px 14px 0;
-}
-.link-btn { font-size: 13px; color: var(--text-3); padding: 2px 0; }
-.link-btn:hover { color: var(--primary); }
-.link-btn.danger:hover { color: var(--red); }
-
-.receipts,
-.trend-box {
-  margin: 6px 4px 0;
-  background: var(--card);
-  border-radius: 12px;
-  padding: 6px 12px;
-  box-shadow: var(--shadow);
-}
-.trend-box { padding: 10px 12px; }
 .r-empty { font-size: 12.5px; color: var(--text-3); padding: 8px 0; text-align: center; }
-.r-row {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 8px 0;
-  border-bottom: 1px solid var(--line);
-}
-.r-row:last-child { border-bottom: none; }
-.r-body { flex: 1; min-width: 0; font-size: 12.5px; color: var(--text-2); line-height: 1.5; word-break: break-word; }
-.r-ts { flex: none; font-size: 11.5px; color: var(--text-3); font-variant-numeric: tabular-nums; padding-top: 2px; }
 
 .h-card {
   display: flex;
@@ -3345,16 +3246,6 @@ textarea:focus { border-color: var(--primary); background: #fff; }
   white-space: nowrap;
 }
 .data-link:hover { color: var(--primary); border-color: var(--primary); }
-.audit-chip {
-  font-size: 12px;
-  color: var(--green);
-  background: var(--green-soft);
-  border-radius: 8px;
-  padding: 6px 9px;
-  margin-bottom: 8px;
-  line-height: 1.45;
-}
-.audit-chip.bad { color: var(--red); background: var(--red-soft); }
 .data-tip { font-size: 13px; color: var(--text-2); line-height: 1.6; margin-bottom: 12px; }
 .data-block {
   background: var(--bg);

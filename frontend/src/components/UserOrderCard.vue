@@ -1,0 +1,170 @@
+<script setup>
+import { computed } from 'vue'
+import StatusBadge from './StatusBadge.vue'
+import PriceTrendChart from './PriceTrendChart.vue'
+import { orderMeta, receiptSummary } from '../utils/order'
+
+const props = defineProps({
+  order: { type: Object, required: true },
+  finished: { type: Boolean, default: false },
+  expandedReceipts: { type: Boolean, default: false },
+  receipts: { type: Array, default: () => [] },
+  loadingReceipts: { type: Boolean, default: false },
+  audit: { type: Object, default: null },
+  expandedTrend: { type: Boolean, default: false },
+  trend: { type: Object, default: null },
+  loadingTrend: { type: Boolean, default: false },
+  refreshing: { type: Boolean, default: false },
+  reminderSummary: { type: String, default: '' },
+})
+const emit = defineEmits([
+  'toggle-receipts',
+  'refresh-price',
+  'insight',
+  'forecast',
+  'trip-plan',
+  'share',
+  'toggle-trend',
+  'edit',
+  'cancel',
+  'reminders',
+  'calendar',
+])
+
+const ACTIVE = ['draft', 'watching', 'triggered', 'awaiting_payment']
+const CAN_EDIT = ['draft', 'watching']
+const CAN_CANCEL = ['draft', 'watching', 'triggered', 'awaiting_payment']
+
+const isFlight = computed(() => props.order.category === 'flight')
+const canRefresh = computed(
+  () =>
+    isFlight.value &&
+    props.order.status === 'watching' &&
+    (props.order.conditions || {}).live_only === 'true'
+)
+const canShare = computed(() => ACTIVE.includes(props.order.status))
+const canEdit = computed(() => CAN_EDIT.includes(props.order.status))
+const canCancel = computed(() => CAN_CANCEL.includes(props.order.status))
+</script>
+
+<template>
+  <div class="o-item">
+    <div class="o-card" :class="{ done: finished }">
+      <div class="o-main">
+        <div class="o-title">{{ order.target }}</div>
+        <div class="o-meta">{{ orderMeta(order) }}</div>
+      </div>
+      <StatusBadge :status="order.status" />
+    </div>
+    <div class="o-foot">
+      <button class="link-btn" @click="emit('toggle-receipts', order)">
+        {{ expandedReceipts ? '收起记录' : `看记录${receipts.length ? `（${receipts.length}）` : ''}` }}
+      </button>
+      <template v-if="!finished">
+        <button
+          v-if="canRefresh"
+          class="link-btn"
+          :disabled="refreshing"
+          @click="emit('refresh-price', order)"
+        >{{ refreshing ? '真实查价中…' : '立即查真实价' }}</button>
+        <button v-if="isFlight" class="link-btn" @click="emit('insight', order)">等待体检</button>
+        <button v-if="isFlight" class="link-btn" @click="emit('forecast', order)">AI 时机预测</button>
+        <button v-if="isFlight" class="link-btn" @click="emit('trip-plan', order)">AI 行程规划</button>
+        <button v-if="canShare" class="link-btn" @click="emit('share', order)">搭子共享</button>
+        <button v-if="isFlight" class="link-btn" @click="emit('toggle-trend', order)">
+          {{ expandedTrend ? '收起走势' : '看价格走势' }}
+        </button>
+        <button v-if="canEdit" class="link-btn" @click="emit('edit', order)">改一下</button>
+        <button v-if="canCancel" class="link-btn danger" @click="emit('cancel', order.id)">取消</button>
+      </template>
+      <template v-else>
+        <button
+          v-if="order.status === 'executed' && isFlight"
+          class="link-btn"
+          @click="emit('reminders', order)"
+        >提醒助手{{ reminderSummary ? ` ${reminderSummary}` : '' }}</button>
+        <button v-if="isFlight" class="link-btn" @click="emit('forecast', order)">AI 时机预测</button>
+        <button v-if="isFlight" class="link-btn" @click="emit('trip-plan', order)">AI 行程规划</button>
+        <button v-if="order.status === 'executed'" class="link-btn" @click="emit('calendar', order)">加日历</button>
+        <button v-if="isFlight" class="link-btn" @click="emit('toggle-trend', order)">
+          {{ expandedTrend ? '收起走势' : '看价格走势' }}
+        </button>
+      </template>
+    </div>
+    <div v-if="expandedTrend" class="trend-box">
+      <div v-if="loadingTrend && !trend" class="r-empty">正在加载走势…</div>
+      <PriceTrendChart v-else :trend="trend" />
+    </div>
+    <div v-if="expandedReceipts" class="receipts">
+      <div v-if="loadingReceipts && !receipts.length" class="r-empty">正在加载记录…</div>
+      <div v-else>
+        <div v-if="audit" class="audit-chip" :class="{ bad: audit.valid === false }">
+          <template v-if="audit.valid">审计链完整 ✓ · 已核验 {{ audit.checked_count }} 条回执</template>
+          <template v-else>审计链异常 ⚠ · 第 #{{ audit.broken_at }} 条回执校验失败</template>
+        </div>
+        <div v-if="!receipts.length" class="r-empty">还没有记录</div>
+        <div v-for="r in receipts" :key="r.id" class="r-row">
+          <StatusBadge :status="r.action" />
+          <div class="r-body">{{ receiptSummary(r) }}</div>
+          <span class="r-ts">{{ r.created_at_local }}</span>
+        </div>
+      </div>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.o-item { margin-bottom: 10px; }
+.o-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: var(--card);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  padding: 14px;
+}
+.o-card.done .o-main { opacity: 0.72; }
+.o-main { flex: 1; min-width: 0; }
+.o-title { font-size: 15px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.o-meta { font-size: 12.5px; color: var(--text-3); margin-top: 3px; }
+.o-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  padding: 7px 14px 0;
+}
+.link-btn { font-size: 13px; color: var(--text-3); padding: 2px 0; }
+.link-btn:hover { color: var(--primary); }
+.link-btn.danger:hover { color: var(--red); }
+.receipts,
+.trend-box {
+  margin: 6px 4px 0;
+  background: var(--card);
+  border-radius: 12px;
+  padding: 6px 12px;
+  box-shadow: var(--shadow);
+}
+.trend-box { padding: 10px 12px; }
+.r-empty { font-size: 12.5px; color: var(--text-3); padding: 8px 0; text-align: center; }
+.r-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+.r-row:last-child { border-bottom: none; }
+.r-body { flex: 1; min-width: 0; font-size: 12.5px; color: var(--text-2); line-height: 1.5; word-break: break-word; }
+.r-ts { flex: none; font-size: 11.5px; color: var(--text-3); font-variant-numeric: tabular-nums; padding-top: 2px; }
+.audit-chip {
+  font-size: 12px;
+  color: var(--green);
+  background: var(--green-soft);
+  border-radius: 8px;
+  padding: 6px 9px;
+  margin-bottom: 8px;
+  line-height: 1.45;
+}
+.audit-chip.bad { color: var(--red); background: var(--red-soft); }
+</style>
