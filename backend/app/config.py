@@ -75,6 +75,8 @@ class Settings(BaseSettings):
     # 本地轻量意图模型（端侧降级推理，随仓库提供权重文件）
     local_ai_enabled: bool = True
 
+    # 决策卡确认窗口（分钟）：超时自动释放回蹲守，不确认绝不乱买
+    card_confirm_window_minutes: int = Field(default=15, ge=1, le=1440)
     # 真实盯票（飞猪 FlyAI CLI，dasai 环境内全局 npm 包）
     real_flight_enabled: bool = False
     real_flight_interval_seconds: float = Field(default=1800.0, gt=0, le=86400.0)

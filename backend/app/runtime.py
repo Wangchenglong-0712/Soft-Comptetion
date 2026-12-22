@@ -145,7 +145,8 @@ def build_runtime(
     # 天气客户端只在配置了高德 key 时启用（无 key 优雅降级）
     weather_client = AmapWeatherClient(settings) if settings.gaode_api_key else None
     card_generator = CardGenerator(
-    weather_client=weather_client,
+        weather_client=weather_client,
+        confirm_window_minutes=settings.card_confirm_window_minutes,
     )  # price_board 由 runtime 在 mock 服务创建后通过 bind_price_board 注入
     quiet_hours = None
     if settings.quiet_hours_start is not None and settings.quiet_hours_end is not None:

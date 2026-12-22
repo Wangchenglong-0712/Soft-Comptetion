@@ -80,7 +80,8 @@ Python   : 3.12.16
   FLIGHT_FUEL_SURCHARGE_LONG / FLIGHT_FUEL_DISTANCE_THRESHOLD_KM : 真实机票含税估算
   （默认 = 票面价 + 机场建设费 50 元/人/航段 + 燃油附加费 800 公里及以下 80 元、以上 150 元/航段，
   2026-12-05 起标准；燃油附加费按月调整，标准变化时改 .env；估算值最终以飞猪官方页面为准）
-- ADMIN_TOKEN : 管理员端口令（默认 wingwatch-admin，部署/公网演示前请修改）
+- ADMIN_TOKEN : 管理员端口令（默认 wingwatch-admin，部署/公网演示前请修改；ENV=prod/production 时仍为默认值会启动即报错）
+- CARD_CONFIRM_WINDOW_MINUTES : 决策卡确认窗口分钟数（默认 15，超时自动释放回蹲守）
 - AUDIT_CHAIN_HMAC_KEY : 可选回执审计链 HMAC-SHA256 签名密钥（生产建议配置，防数据库整体重写伪造）
 - NOTIFICATION_OUTBOX_MAX_ATTEMPTS / NOTIFICATION_OUTBOX_BASE_BACKOFF_SECONDS :
   外部通知失败持久化重试参数（默认最多 5 次、首次退避 30 秒；管理员端「通知队列」可查看与手动重试）
