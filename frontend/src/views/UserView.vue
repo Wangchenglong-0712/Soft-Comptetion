@@ -30,6 +30,8 @@ const CITY_OPTIONS = [
   '大连', '沈阳', '哈尔滨', '长春', '贵阳', '南宁', '兰州', '太原', '乌鲁木齐',
   '呼和浩特', '银川', '西宁', '南昌', '合肥', '石家庄', '宁波', '温州', '珠海',
   '无锡', '桂林', '丽江', '泉州', '揭阳', '绵阳', '泸州', '宜宾', '南充', '万州',
+  '香港', '澳门', '台北', '东京', '大阪', '首尔', '新加坡', '曼谷', '吉隆坡',
+  '伦敦', '巴黎', '法兰克福', '纽约', '洛杉矶', '悉尼', '墨尔本', '迪拜',
 ]
 const AIRLINE_OPTIONS = [
   '国航', '东航', '南航', '海航', '川航', '厦航', '深航', '山航', '吉祥', '春秋',
@@ -2583,7 +2585,7 @@ onUnmounted(() => {
               <label class="check-row" style="margin:0"><input v-model="createForm.refundable" type="checkbox" /><span>要求可退票</span></label>
               <label class="check-row" style="margin:0"><input v-model="createForm.changeable" type="checkbox" /><span>要求可改签</span></label>
             </div>
-            <p class="form-hint">当前仅支持中国大陆成人票；行李额/退改签按数据源返回字段过滤，源未返回时设置该条件可能不命中。儿童/婴儿票、国际/港澳台航线暂不支持。</p>
+            <p class="form-hint">支持成人/儿童/婴儿、港澳台与国际航线（国际/地区航线按跨境税费估算并附带护照/签证/时区提示，实际以官方页面为准）；行李额/退改签按数据源返回字段过滤，源未返回时设置该条件可能不命中。</p>
             <label class="check-row">
               <input v-model="createForm.directOnly" type="checkbox" />
               <span>只看直飞（不接受中转）</span>

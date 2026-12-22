@@ -17,18 +17,20 @@ import re
 from datetime import date as date_cls
 from datetime import timedelta
 
-from app.services.flight_fees import CITY_COORDS, city_coordinates
+from app.services.flight_fees import (
+    CITY_COORDS,
+    city_coordinates,
+    combine_route_regions,
+    route_region,
+)
 
 MAX_WINDOW_DAYS = 14
 TIME_PREFS = {"早", "午", "晚", "红眼"}
 CABINS = {"economy", "business", "first"}
 MAX_MULTI_LEGS = 4
 _HHMM_RE = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
-# 仅支持中国大陆通航城市（不含港澳台/国际：税费与时区模型不适用）
-_SUPPORTED_CITY_NAMES = set(CITY_COORDS) - {"香港", "澳门", "台北"}
-SUPPORTED_CITIES = frozenset(_SUPPORTED_CITY_NAMES)
-_FLIGHT_NO_RE = re.compile(r"^[A-Z0-9]{2}\d{3,5}$")
 _ROUTE_SEPARATORS = ("-", "—", "－", "→")
+_FLIGHT_NO_RE = re.compile(r"^[A-Z0-9]{2}\d{3,5}$")
 
 
 def _parse_date(value, field_label: str) -> date_cls:
@@ -56,7 +58,8 @@ def _is_supported_city(name: str) -> bool:
     text = str(name or "").strip()
     if not text or city_coordinates(text) is None:
         return False
-    for city in sorted(SUPPORTED_CITIES, key=len, reverse=True):
+    # 最长前缀匹配到已知城市名（含港澳台/国际城市与机场后缀写法）
+    for city in sorted(CITY_COORDS, key=len, reverse=True):
         if text == city or text.startswith(city):
             return True
     return False
@@ -68,9 +71,7 @@ def _validate_route(route: str, field_label: str = "航线") -> tuple[str, str]:
         raise ValueError("出发地和目的地不能相同")
     for city in (origin, dest):
         if not _is_supported_city(city):
-            raise ValueError(
-                f"暂仅支持中国大陆通航城市（不支持国际/港澳台航线）: {city!r}"
-            )
+            raise ValueError(f"暂不支持该城市（未收录城市/机场）: {city!r}")
     return origin, dest
 
 
@@ -359,4 +360,16 @@ def validate_flight_conditions(
     notify_external = str(cond.get("notify_external") or "").strip().lower()
     if notify_external and notify_external not in ("true", "false", "1", "0"):
         raise ValueError("notify_external 只能是 true 或 false")
+    # 航线区域派生标记（国内/港澳/台湾/国际）：用于国际税费、证件与时区提示
+    if isinstance(cond.get("legs"), list) and len(cond["legs"]) >= 2:
+        leg_regions = []
+        for leg in cond["legs"]:
+            leg_region = route_region(str(leg.get("route") or ""))
+            leg["region"] = leg_region
+            leg_regions.append(leg_region)
+        cond["route_region"] = combine_route_regions(leg_regions)
+    elif cond.get("route"):
+        cond["route_region"] = route_region(str(cond.get("route")))
+    else:
+        cond.pop("route_region", None)
     return cond

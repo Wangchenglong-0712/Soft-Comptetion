@@ -792,7 +792,7 @@ def test_api_rejects_invalid_flight_conditions(client):
         {"conditions": {"route": "福州-成都", "date_start": "2027-02-10", "date_end": "2027-03-10"}},  # 超 14 天
         {"conditions": {"route": "福州-成都", "date": "2027-02-14", "round_trip": "1"}},  # 缺回程
         {"conditions": {"route": "福州-成都", "date": "2027-02-14", "round_trip": "1", "back_date": "2027-02-20", "back_route": "福州-成都"}},  # 回程航线反了
-        {"conditions": {"route": "福州-东京", "date": "2027-02-14"}},  # 国际不支持
+        {"conditions": {"route": "福州-火星", "date": "2027-02-14"}},  # 未收录城市拒绝
         {"conditions": {"route": "福州-成都", "date": "2027-02-14", "flight_no": "bad"}},
         {"conditions": {"route": "福州-成都", "date": "2027-02-14", "time_pref": "夜"}},
         {"conditions": {"route": "福州-成都", "date": "2027-02-14", "date_start": "2027-02-14", "date_end": "2027-02-16"}},

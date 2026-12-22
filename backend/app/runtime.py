@@ -249,6 +249,13 @@ def build_runtime(
         infant_fuel_factor=settings.flight_infant_fuel_factor,
         child_airport_fee=settings.flight_child_airport_fee,
         infant_airport_fee=settings.flight_infant_airport_fee,
+        international_airport_fee=settings.flight_international_airport_fee,
+        international_fuel_short=settings.flight_international_fuel_short,
+        international_fuel_long=settings.flight_international_fuel_long,
+        international_fuel_threshold_km=settings.flight_international_fuel_threshold_km,
+        international_tax_estimate=settings.flight_international_tax_estimate,
+        international_child_ticket_factor=settings.flight_international_child_ticket_factor,
+        international_infant_ticket_factor=settings.flight_international_infant_ticket_factor,
     )
     price_basis = PRICE_BASIS_FINAL if settings.flight_fare_include_fees else PRICE_BASIS_TICKET
 

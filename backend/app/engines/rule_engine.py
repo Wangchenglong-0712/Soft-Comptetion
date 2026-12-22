@@ -11,7 +11,11 @@ from enum import Enum
 
 from app.models import DelegationOrder
 from app.services.clock import now_utc
-from app.services.flight_fees import passenger_fares_from_event, summarize_passenger_fares
+from app.services.flight_fees import (
+    passenger_fares_from_event,
+    summarize_passenger_fares,
+    travel_advice,
+)
 from app.services.trip_legs import (
     budget_scope,
     leg_budget,
@@ -155,6 +159,9 @@ class RuleEngine:
                 bits.append(f"{arr_time} 到达")
             if bits:
                 reasons.append("航班 " + " ".join(bits))
+            route = str(payload.get("route") or (order.conditions or {}).get("route") or "")
+            if route:
+                reasons.extend(travel_advice(route))
 
         time_pref = (order.conditions or {}).get("time_pref")
         depart_time = str(payload.get("depart_time") or "")

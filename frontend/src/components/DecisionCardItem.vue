@@ -46,7 +46,9 @@ const passengerLines = computed(() => {
 const hasFeeBreakdown = computed(() => props.card.ticket_price != null)
 const feeText = computed(() => {
   const c = props.card
-  return `票面价 ¥${c.ticket_price} + 机场建设费 ¥${c.airport_fee ?? 0} + 燃油附加费 ¥${c.fuel_surcharge ?? 0}/人`
+  let text = `票面价 ¥${c.ticket_price} + 机场建设费 ¥${c.airport_fee ?? 0} + 燃油附加费 ¥${c.fuel_surcharge ?? 0}/人`
+  if (c.tax) text += ` + 境外税费估算 ¥${c.tax}/人`
+  return text
 })
 
 function diffText(c) {

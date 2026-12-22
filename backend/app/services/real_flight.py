@@ -280,6 +280,7 @@ class FlyAISource:
             "ticket_price": fees.ticket_price if breakdown else None,
             "airport_fee": fees.airport_fee if breakdown else None,
             "fuel_surcharge": fees.fuel_surcharge if breakdown else None,
+            "tax": fees.tax if breakdown else None,
             "seats": _to_int(seg.get("quantity")) or 0,
             "cabin_class": str(seg.get("seatClassName") or ""),
             "duration_min": duration_min,
@@ -380,9 +381,10 @@ class HttpFlightSource:
             ticket_out = fees.ticket_price if breakdown else None
             airport_fee = fees.airport_fee if breakdown else None
             fuel = fees.fuel_surcharge if breakdown else None
+            tax_out = fees.tax if breakdown else None
         else:
             price = int(final_price or 0)
-            ticket_out = airport_fee = fuel = None
+            ticket_out = airport_fee = fuel = tax_out = None
         if price <= 0:
             return None
         refundable = _to_bool(
@@ -429,6 +431,7 @@ class HttpFlightSource:
             "ticket_price": ticket_out,
             "airport_fee": airport_fee,
             "fuel_surcharge": fuel,
+            "tax": tax_out,
             "seats": seats,
             "cabin_class": cabin,
             "duration_min": duration_min,
@@ -1692,7 +1695,7 @@ class RealFlightPoller:
                     "journey_type": c.get("journey_type") or "",
                     **{
                         key: c[key]
-                        for key in ("ticket_price", "airport_fee", "fuel_surcharge")
+                        for key in ("ticket_price", "airport_fee", "fuel_surcharge", "tax")
                         if c.get(key) is not None
                     },
                 }
@@ -1700,7 +1703,7 @@ class RealFlightPoller:
             ],
         }
         # 含税明细（票面价 + 机场建设费 + 燃油附加费）：FlyAI 只给票面价，其余为本地估算
-        for key in ("ticket_price", "airport_fee", "fuel_surcharge"):
+        for key in ("ticket_price", "airport_fee", "fuel_surcharge", "tax"):
             if flight.get(key) is not None:
                 payload[key] = flight[key]
         if passenger_fares:
@@ -1822,6 +1825,7 @@ class RealFlightPoller:
             "ticket_price",
             "airport_fee",
             "fuel_surcharge",
+            "tax",
             "baggage_kg",
             "refundable",
             "changeable",

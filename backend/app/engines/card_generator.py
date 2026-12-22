@@ -197,6 +197,7 @@ class CardGenerator:
         ticket_price = payload.get("ticket_price")
         airport_fee = payload.get("airport_fee")
         fuel_surcharge = payload.get("fuel_surcharge")
+        tax = payload.get("tax")
         has_fee_breakdown = (
             event.get("source") == "flight"
             and payload.get("source_type") == "real"
@@ -215,6 +216,7 @@ class CardGenerator:
             fuel_surcharge=(
                 int(fuel_surcharge) if has_fee_breakdown and fuel_surcharge is not None else None
             ),
+            tax=int(tax) if has_fee_breakdown and tax is not None else None,
             quantity=deal_quantity,
             passenger_breakdown=breakdown,
             deadline_at=self._now_fn() + timedelta(minutes=self._effective_window()),

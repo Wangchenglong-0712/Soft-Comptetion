@@ -85,6 +85,11 @@ def _migrate_roundtrip_payment_and_notify_tracking(conn: Connection) -> None:
     )
 
 
+def _migrate_decision_card_tax_column(conn: Connection) -> None:
+    """0009：决策卡增加国际/港澳台航线境外税费估算列（旧数据为空）。"""
+    _add_column_if_missing(conn, "decision_cards", "tax", "tax INTEGER")
+
+
 def _migrate_decision_card_passenger_breakdown(conn: Connection) -> None:
     """0008：决策卡增加乘客构成/整单总价明细列（旧数据为空）。"""
     _add_column_if_missing(
@@ -158,6 +163,11 @@ MIGRATIONS: tuple[Migration, ...] = (
         version="0008_decision_card_passenger_breakdown",
         name="decision card passenger mix fare breakdown",
         apply=_migrate_decision_card_passenger_breakdown,
+    ),
+    Migration(
+        version="0009_decision_card_tax_column",
+        name="decision card international tax estimate column",
+        apply=_migrate_decision_card_tax_column,
     ),
 )
 

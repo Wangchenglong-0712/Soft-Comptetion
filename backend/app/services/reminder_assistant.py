@@ -32,6 +32,7 @@ from app.models import (
 )
 from app.services.city_adcode import route_destination_adcode
 from app.services.clock import now_utc, shanghai_now, utc_to_local
+from app.services.flight_fees import city_info, route_region, travel_advice
 from app.services.itinerary import (
     collect_bookings,
     fallback_trip_dates,
@@ -173,6 +174,28 @@ def build_reminder_specs(order: DelegationOrder, weather_brief: str | None = Non
         _spec("keys", "家门钥匙", "出门前摸口袋确认", "other"),
         _spec("water_bottle", "空水杯", "过安检后可以接水，机上更舒服", "other"),
     ]
+    route_text = str(cond.get("route") or order.target or "")
+    region = route_region(route_text)
+    if region != "domestic":
+        specs.append(
+            _spec(
+                "cross_border_docs",
+                "护照/通行证、签证与转机要求",
+                "；".join(travel_advice(route_text)),
+                "document",
+            )
+        )
+    if region == "international":
+        dest_info = city_info(route_text.split("-", 1)[1] if "-" in route_text else "")
+        currency = (dest_info or {}).get("currency") or "当地货币"
+        specs.append(
+            _spec(
+                "travel_adapter_currency",
+                "转换插头 / 境外支付",
+                f"确认目的地插座标准，准备少量{currency}现金或国际支付方式",
+                "other",
+            )
+        )
     if cond.get("round_trip") == "1" and cond.get("back_date"):
         specs.append(
             _spec(

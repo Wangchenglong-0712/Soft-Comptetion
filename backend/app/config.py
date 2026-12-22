@@ -120,6 +120,14 @@ class Settings(BaseSettings):
     flight_infant_fuel_factor: float = Field(default=0.0, ge=0.0, le=1.0)
     flight_child_airport_fee: int = Field(default=0, ge=0, le=1000)
     flight_infant_airport_fee: int = Field(default=0, ge=0, le=1000)
+    # 国际/港澳台航线估算规则（任一航段跨境按跨境规则，实际以官方页面为准）
+    flight_international_airport_fee: int = Field(default=90, ge=0, le=5000)
+    flight_international_fuel_short: int = Field(default=250, ge=0, le=20000)
+    flight_international_fuel_long: int = Field(default=700, ge=0, le=50000)
+    flight_international_fuel_threshold_km: int = Field(default=1500, ge=1, le=20000)
+    flight_international_tax_estimate: int = Field(default=120, ge=0, le=20000)
+    flight_international_child_ticket_factor: float = Field(default=0.75, ge=0.0, le=1.0)
+    flight_international_infant_ticket_factor: float = Field(default=0.1, ge=0.0, le=1.0)
 
     # 数据源健康度与熔断（W3 创新点 15）：连续失败 / 窗口失败率触发 open，退避按巡检周期 1×/2×/4×
     source_health_enabled: bool = True

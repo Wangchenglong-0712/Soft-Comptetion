@@ -27,7 +27,7 @@ export const CONDITION_ORDER = [
   'time_pref', 'direct_only', 'cabin',
   'airline', 'flight_no', 'arrive_before', 'max_duration_hours',
   'min_checked_baggage_kg', 'refundable', 'changeable',
-  'adults', 'children', 'infants', 'budget_scope', 'priority',
+  'adults', 'children', 'infants', 'budget_scope', 'priority', 'route_region',
   'quiet_start', 'quiet_end', 'notify_external', 'live_only', 'legs',
 ]
 
@@ -57,6 +57,7 @@ export const CONDITION_LABEL = {
   infants: '婴儿',
   budget_scope: '预算口径',
   priority: '优先级',
+  route_region: '航线区域',
   quiet_start: '免打扰开始(点)',
   quiet_end: '免打扰结束(点)',
   notify_external: '允许站外提醒',
@@ -88,6 +89,9 @@ export function formatConditionValue(key, raw) {
   if (key === 'adults' || key === 'children' || key === 'infants') return `${value} 人`
   if (key === 'budget_scope') return value === 'total' ? '整单总预算' : '按张预算'
   if (key === 'priority') return value === 'high' ? '高优先级' : '普通'
+  if (key === 'route_region') {
+    return { domestic: '国内', hongkong_macau: '港澳', taiwan: '台湾', international: '国际' }[value] || value
+  }
   if (key === 'quiet_start' || key === 'quiet_end') return `${value} 点`
   if (key === 'notify_external') return value === 'false' ? '仅站内提醒' : '允许站外提醒'
   return value

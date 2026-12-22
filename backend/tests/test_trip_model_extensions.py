@@ -168,7 +168,7 @@ def test_api_rejects_invalid_multi_leg_shapes(client):
             {"route": "成都-西安", "date": "2027-02-18", "id": "same"},
         ],
         [
-            {"route": "福州-东京", "date": "2027-02-14"},
+            {"route": "福州-火星", "date": "2027-02-14"},
             {"route": "成都-西安", "date": "2027-02-18"},
         ],
     ]
