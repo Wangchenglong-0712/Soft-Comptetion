@@ -125,7 +125,7 @@ C:\miniconda3\envs\dasai\python.exe -X utf8 backend\scripts\smoke_demo.py
 - **审计链加固**：配置 `AUDIT_CHAIN_HMAC_KEY` 后每条链锚点附带 HMAC-SHA256 签名，数据库被整体重写并重算哈希链也会被 `signature_mismatch` 检出；旧链在校验通过后自动补签。
 - **身份与数据治理**：用户端「我的数据」新增 `WW1:` 身份恢复码（换设备/清缓存可恢复同一匿名身份）；管理员端口令默认只存 `sessionStorage`，勾选才写 `localStorage`；新增 `backend/scripts/prune_data.py --days 90 [--dry-run]` 手动清理过期巡检日志/快照/已结束 outbox。
 - **配置边界校验**：`config.py` 对巡检周期/阈值/窗口/限流/日志级别/免打扰时段/outbox/飞书时间窗口做启动即失败校验。
-- **前端可维护性**：订单展示/回执文案/筛选纯函数抽到 `frontend/src/utils/order.js` 并有 `node:test` 单元测试；管理员任务卡片与详情/回执面板拆为 `AdminOrderCard.vue`；管理员端支持任务搜索、状态过滤、分页加载更多与「通知队列」面板。
+- **前端可维护性**：订单展示/回执文案/筛选纯函数抽到 `frontend/src/utils/order.js` 并有 `node:test` 单元测试；管理员任务卡片与详情/回执面板拆为 `AdminOrderCard.vue`，用户端任务卡片拆为 `UserOrderCard.vue`；管理员端支持任务搜索、状态过滤、分页加载更多与「通知队列」面板。
 - **工程文档**：`docs/工程化说明.md`（迁移新增方式、错误信封、日志字段、就绪探针、指标、outbox、保留期清理、部署/备份建议、文件索引）。
 
 ## W3 高优先级创新 A 组（已实现，纯本地增量、零新依赖）
