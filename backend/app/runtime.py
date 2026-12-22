@@ -32,6 +32,7 @@ from app.services.ai_audit import AIAuditService
 from app.services.audit_chain import AuditChainService, configure_audit_hmac_key
 from app.services.channel_bot import ChannelBotService, FeishuClient
 from app.services.event_bus import EventBus
+from app.services.fare_probe_agent import FareProbeAgent
 from app.services.feishu_notifier import FeishuAppNotifier
 from app.services.flight_fees import PRICE_BASIS_FINAL, PRICE_BASIS_TICKET, FlightFeeRule
 from app.services.llm_client import DeepSeekClient, VisionClient
@@ -99,6 +100,7 @@ class Runtime:
     agent: AgentService
     trip_planning: TripPlanningService
     shared_delegation: SharedDelegationService
+    fare_probe: FareProbeAgent
     channel_bot: ChannelBotService
     feishu_client: FeishuClient
     feishu_notifier: FeishuAppNotifier | None
@@ -306,6 +308,7 @@ def build_runtime(
 
     # 真实盯票（飞猪 FlyAI + 可选第二真实数据源故障切换）：开关启用时装配，事件走同一条总线
     real_flight_poller = None
+    flight_source: Any = None
     if settings.real_flight_enabled:
         flight_sources: list = [
             FlyAISource(settings.flyai_cli_path, fee_rule=fee_rule)
@@ -351,6 +354,21 @@ def build_runtime(
     # ---------- AI+ 能力装配（P1/P2）：云端不可用时自动降级本地模型/规则 ----------
     local_ai = LocalAIEngine(enabled=settings.local_ai_enabled)
     ai_audit = AIAuditService(session_factory, enabled=settings.ai_audit_enabled)
+    # AI 模拟下单核价智能体：只读打开官方下单页观察费用；登录/验证码不绕过，必要时 AI/规则估算
+    fare_probe = FareProbeAgent(
+        settings,
+        session_factory=session_factory,
+        source=flight_source if settings.real_flight_enabled else None,
+        llm=llm,
+        audit=ai_audit,
+        fee_rule=fee_rule,
+    )
+    if (
+        real_flight_poller is not None
+        and settings.fare_probe_enabled
+        and settings.fare_probe_on_hit_enabled
+    ):
+        real_flight_poller.set_fare_probe(fare_probe)
     preferences = PreferenceMemoryService(session_factory, enabled=settings.ai_preference_enabled)
     assistant = AIAssistantService(
         settings,
@@ -397,6 +415,7 @@ def build_runtime(
         preferences=preferences,
         shared_delegation=shared_delegation,
         audit=ai_audit,
+        fare_probe=fare_probe,
     )
     agent_service = AgentService(
         agent_deps,
@@ -448,6 +467,7 @@ def build_runtime(
         agent=agent_service,
         trip_planning=trip_planning,
         shared_delegation=shared_delegation,
+        fare_probe=fare_probe,
         channel_bot=channel_bot,
         feishu_client=feishu_client,
         feishu_notifier=feishu_notifier if feishu_client.configured else None,

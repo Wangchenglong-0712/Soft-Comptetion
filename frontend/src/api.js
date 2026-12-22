@@ -237,6 +237,8 @@ export const api = {
   refreshOrderPrice: (id) => request(`/orders/${id}/refresh`, userOpt({ method: 'POST' })),
   orderInsights: (id, days) =>
     request(`/orders/${id}/insights${days ? `?days=${days}` : ''}`, userOpt()),
+  fareProbeOrder: (id, refresh = false) =>
+    request(`/orders/${id}/fare-probe${refresh ? '?refresh=1' : ''}`, userOpt({ method: 'POST' })),
   confirmPayment: (id, orderNo) =>
     request(
       `/orders/${id}/payment/confirm`,

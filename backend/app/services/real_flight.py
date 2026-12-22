@@ -26,6 +26,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 from datetime import date as date_cls
 from datetime import datetime, timedelta
+from typing import Any
 
 import httpx
 from sqlalchemy import select
@@ -303,6 +304,8 @@ class FlyAISource:
             "airport_fee": fees.airport_fee if breakdown else None,
             "fuel_surcharge": fees.fuel_surcharge if breakdown else None,
             "tax": fees.tax if breakdown else None,
+            "fare_source": "local_rule" if breakdown else None,
+            "fare_verified": False if breakdown else None,
             "seats": _to_int(seg.get("quantity")) or 0,
             "cabin_class": str(seg.get("seatClassName") or ""),
             "duration_min": duration_min,
@@ -406,9 +409,13 @@ class HttpFlightSource:
             airport_fee = fees.airport_fee if breakdown else None
             fuel = fees.fuel_surcharge if breakdown else None
             tax_out = fees.tax if breakdown else None
+            fare_source = "local_rule" if breakdown else None
+            fare_verified = False if breakdown else None
         else:
             price = int(final_price or 0)
             ticket_out = airport_fee = fuel = tax_out = None
+            fare_source = "provider_final" if price > 0 else None
+            fare_verified = True if price > 0 else None
         if price <= 0:
             return None
         refundable = _to_bool(
@@ -472,6 +479,8 @@ class HttpFlightSource:
             "airport_fee": airport_fee,
             "fuel_surcharge": fuel,
             "tax": tax_out,
+            "fare_source": fare_source,
+            "fare_verified": fare_verified,
             "seats": seats,
             "cabin_class": cabin,
             "duration_min": duration_min,
@@ -595,10 +604,12 @@ class RealFlightPoller:
         near_departure_days: int = 3,
         near_departure_interval_seconds: float = 300.0,
         high_priority_interval_seconds: float = 600.0,
+        fare_probe: Any = None,
         now_fn=None,
     ) -> None:
         self._session_factory = session_factory
         self._fee_rule = fee_rule or FlightFeeRule()
+        self._fare_probe = fare_probe
         self._adaptive_polling = bool(adaptive_polling)
         self._base_interval = max(1.0, float(base_interval_seconds))
         self._near_days = max(1, int(near_departure_days))
@@ -887,6 +898,8 @@ class RealFlightPoller:
             candidate = self._pick_candidate(eligible, leg, now)
             if candidate is None:
                 continue
+            if self._fare_probe is not None:
+                candidate = self._apply_fare_probe(candidate, leg)
             d = candidate["date"]
             key = (leg["route"], d)
             offer_rows = hist_offers.get(key) or []
@@ -1693,6 +1706,65 @@ class RealFlightPoller:
 
     # ---- 事件发布（与 Mock 同一信封，走同一条链路） ----
 
+    def set_fare_probe(self, fare_probe: Any) -> None:
+        """挂载 AI 模拟下单核价智能体（命中候选时只读核验费用；失败保留本地估算）。"""
+        self._fare_probe = fare_probe
+
+    def _apply_fare_probe(self, candidate: dict, leg: dict) -> dict:
+        """命中候选后尝试 AI 模拟下单核价；只更新候选副本，任何失败都不影响巡检。"""
+        if self._fare_probe is None:
+            return candidate
+        route = str(leg.get("route") or candidate.get("route") or "")
+        date_text = str(candidate.get("date") or "")
+        try:
+            result = self._fare_probe.probe_quote(candidate, route=route, date=date_text)
+        except Exception as exc:  # noqa: BLE001  # 核价失败继续使用本地估算，不阻断盯票
+            logger.warning("AI 模拟下单核价失败（保留本地估算）: %s", exc)
+            return candidate
+        if not isinstance(result, dict):
+            return candidate
+        try:
+            price = int(result.get("price_per_person") or candidate.get("price") or 0)
+            ticket_price = int(result.get("ticket_price") or candidate.get("ticket_price") or 0)
+            airport_fee = int(result.get("airport_fee") or 0)
+            fuel_surcharge = int(result.get("fuel_surcharge") or 0)
+            tax = int(result.get("tax") or 0)
+        except (TypeError, ValueError):
+            return candidate
+        if price <= 0:
+            return candidate
+        updated = dict(candidate)
+        updated.update(
+            {
+                "price": price,
+                "ticket_price": ticket_price,
+                "airport_fee": airport_fee,
+                "fuel_surcharge": fuel_surcharge,
+                "tax": tax,
+                "fare_source": result.get("fare_source"),
+                "fare_verified": bool(result.get("verified")),
+                "fare_source_label": result.get("fare_source_label"),
+            }
+        )
+        counts = leg.get("passenger_counts")
+        if counts:
+            breakdown = passenger_fares_from_event(
+                updated,
+                self._fee_rule,
+                adults=int(counts[0]),
+                children=int(counts[1]),
+                infants=int(counts[2]),
+            )
+            updated["passenger_fares"] = breakdown
+            updated["_effective_price"] = (
+                int(breakdown["total_price"])
+                if leg.get("budget_scope") == "total"
+                else int(updated["price"])
+            )
+        else:
+            updated["_effective_price"] = int(updated["price"])
+        return updated
+
     def _emit_price_event(
         self,
         route: str,
@@ -1744,7 +1816,15 @@ class RealFlightPoller:
                     "journey_type": c.get("journey_type") or "",
                     **{
                         key: c[key]
-                        for key in ("ticket_price", "airport_fee", "fuel_surcharge", "tax")
+                        for key in (
+                            "ticket_price",
+                            "airport_fee",
+                            "fuel_surcharge",
+                            "tax",
+                            "fare_source",
+                            "fare_verified",
+                            "fare_source_label",
+                        )
                         if c.get(key) is not None
                     },
                 }
@@ -1752,7 +1832,16 @@ class RealFlightPoller:
             ],
         }
         # 含税明细（票面价 + 机场建设费 + 燃油附加费）：FlyAI 只给票面价，其余为本地估算
-        for key in ("ticket_price", "airport_fee", "fuel_surcharge", "tax"):
+        # 若命中候选已由 AI 模拟下单核价智能体核验/估算，一并带出费用来源与置信标记
+        for key in (
+            "ticket_price",
+            "airport_fee",
+            "fuel_surcharge",
+            "tax",
+            "fare_source",
+            "fare_verified",
+            "fare_source_label",
+        ):
             if flight.get(key) is not None:
                 payload[key] = flight[key]
         payload["fare_tier"] = str(flight.get("fare_tier") or infer_fare_tier(flight))
@@ -1878,6 +1967,9 @@ class RealFlightPoller:
             "airport_fee",
             "fuel_surcharge",
             "tax",
+            "fare_source",
+            "fare_verified",
+            "fare_source_label",
             "baggage_kg",
             "refundable",
             "changeable",
@@ -1886,7 +1978,14 @@ class RealFlightPoller:
         ):
             if key in matched:
                 updated_payload[key] = matched[key]
-            elif key in ("ticket_price", "airport_fee", "fuel_surcharge"):
+            elif key in (
+                "ticket_price",
+                "airport_fee",
+                "fuel_surcharge",
+                "fare_source",
+                "fare_verified",
+                "fare_source_label",
+            ):
                 updated_payload.pop(key, None)
         updated_payload["checked_at"] = local_now.strftime("%H:%M")
         # 复核后价格可能变化：去掉基于旧价的趋势理由，避免卡片写错“比上次便宜”

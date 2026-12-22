@@ -44,6 +44,20 @@ const passengerLines = computed(() => {
 
 // 真实航班：price 为含税估算价（票面价 + 机场建设费 + 燃油附加费），明细字段可空
 const hasFeeBreakdown = computed(() => props.card.ticket_price != null)
+const fareSourceLabels = {
+  official_page: '官方下单页实测',
+  provider_final: '数据源结算价',
+  ai_estimate: 'AI 模拟核价',
+  local_rule: '本地规则估算',
+}
+const fareSourceLabel = computed(() => fareSourceLabels[props.card.fare_source] || '')
+const fareSourceHint = computed(() => {
+  const source = props.card.fare_source
+  if (source === 'official_page') return '官方页面读取，最终以你付款时页面为准'
+  if (source === 'provider_final') return '数据源结算价，最终以飞猪官方页面为准'
+  if (source === 'ai_estimate') return 'AI 结合页面观察/规则估算，最终以飞猪官方页面为准'
+  return '含税估算，最终以飞猪官方页面为准'
+})
 const feeText = computed(() => {
   const c = props.card
   let text = `票面价 ¥${c.ticket_price} + 机场建设费 ¥${c.airport_fee ?? 0} + 燃油附加费 ¥${c.fuel_surcharge ?? 0}/人`
@@ -82,8 +96,8 @@ function diffText(c) {
       {{ passengerLines }}（儿童免机建、婴儿免机建燃油；最终以飞猪官方页面为准）
     </div>
     <div v-else-if="hasFeeBreakdown" class="d-fee">
-      <span class="d-fee-tag">含税估算价</span>
-      {{ feeText }}（最终以飞猪官方页面为准）
+      <span class="d-fee-tag">{{ fareSourceLabel || '含税估算价' }}</span>
+      {{ feeText }}（{{ fareSourceHint }}）
     </div>
 
     <div v-if="card.source_note" class="d-src">{{ card.source_note }} · {{ card.order_target }}</div>

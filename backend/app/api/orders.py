@@ -32,6 +32,7 @@ from app.runtime import Runtime
 from app.services.calendar import build_order_ics
 from app.services.itinerary import collect_bookings, order_has_booked_trip
 from app.services.clock import now_utc, shanghai_now
+from app.services.fare_probe_agent import FareProbeError
 from app.services.order_service import DuplicateActiveOrderError, OrderEditError
 from app.services.order_validation import validate_flight_conditions
 from app.services.trip_legs import passenger_seats_from_conditions
@@ -529,6 +530,33 @@ def order_price_forecast(
         },
     )
     return {"forecast": report}
+
+
+@router.post("/{order_id}/fare-probe")
+def probe_order_fare(
+    order_id: int,
+    request: Request,
+    refresh: bool = False,
+    auth: AuthContext = Depends(get_auth),
+    rt: Runtime = Depends(get_runtime),
+) -> dict:
+    """AI 模拟下单核价（只读）：打开官方下单页观察费用，登录/验证码不绕过。"""
+    order = load_owned_order(rt, order_id, auth)
+    enforce_rate_limit(
+        request, rt, "fare_probe", limit=rt.settings.fare_probe_rate_limit_per_minute
+    )
+    try:
+        probe = rt.fare_probe.probe_order(
+            order_id,
+            user_id=order.user_id,
+            use_cache=not refresh,
+            force_refresh=refresh,
+        )
+    except FareProbeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {"probe": probe}
 
 
 class TripPlanRequest(BaseModel):

@@ -386,6 +386,12 @@ const shareJoinName = ref('')
 const shareJoinPrefs = reactive({ budget_max: '', time_pref: '', direct_only: false, airline: '' })
 const shareJoining = ref(false)
 
+// AI 模拟下单核价智能体（只读打开官方下单页观察费用；登录/验证码不绕过）
+const fareProbeOrder = ref(null)
+const fareProbeLoading = ref(false)
+const fareProbeError = ref('')
+const fareProbeResult = ref(null)
+
 // AI 帮填（创建表单内）
 const aiDraftText = ref('')
 const aiDraftBusy = ref(false)
@@ -1734,6 +1740,57 @@ async function openForecast(order) {
   }
 }
 
+/* ---------- AI 模拟下单核价智能体 ---------- */
+
+const FARE_PROBE_STEP_LABELS = {
+  plan: '规划核价步骤',
+  'resolve_quote': '定位真实报价',
+  '读取最近真实报价': '读取最近真实报价',
+  '查询真实报价': '查询真实报价',
+  inspect_quote: '读取票面价',
+  probe_checkout: '打开官方下单页',
+  estimate_fees: '费用核验/估算',
+  provider_final: '数据源结算价',
+  final: '核价结论',
+}
+
+function fareProbeStepLabel(name) {
+  return FARE_PROBE_STEP_LABELS[name] || name || '核价步骤'
+}
+
+function fareProbeConfidenceLabel(value) {
+  return { high: '高', medium: '中', low: '低' }[value] || value || '低'
+}
+
+async function openFareProbe(order, refresh = false) {
+  if (!order) return
+  const orderId = order.id
+  fareProbeOrder.value = order
+  fareProbeError.value = ''
+  fareProbeResult.value = null
+  fareProbeLoading.value = true
+  try {
+    const data = await api.fareProbeOrder(orderId, refresh)
+    if (!fareProbeOrder.value || fareProbeOrder.value.id !== orderId) return
+    fareProbeResult.value = (data && data.probe) || null
+    if (!fareProbeResult.value) fareProbeError.value = '核价服务未返回结果'
+  } catch (e) {
+    if (!fareProbeOrder.value || fareProbeOrder.value.id !== orderId) return
+    fareProbeError.value = e.message || 'AI 模拟下单核价失败'
+  } finally {
+    if (fareProbeOrder.value && fareProbeOrder.value.id === orderId) {
+      fareProbeLoading.value = false
+    }
+  }
+}
+
+function closeFareProbe() {
+  fareProbeOrder.value = null
+  fareProbeResult.value = null
+  fareProbeError.value = ''
+  fareProbeLoading.value = false
+}
+
 /* ---------- P1-6 偏好记忆 ---------- */
 
 function syncPrefForm(profile) {
@@ -2325,6 +2382,7 @@ onUnmounted(() => {
         @insight="openInsight"
         @forecast="openForecast"
         @trip-plan="openTripPlan"
+        @fare-probe="openFareProbe"
         @share="openShare"
         @toggle-trend="toggleTrend"
         @edit="openEdit"
@@ -2350,6 +2408,7 @@ onUnmounted(() => {
         @toggle-receipts="toggleReceipts"
         @forecast="openForecast"
         @trip-plan="openTripPlan"
+        @fare-probe="openFareProbe"
         @calendar="addToCalendar"
         @reminders="openReminders"
         @toggle-trend="toggleTrend"
@@ -3463,6 +3522,111 @@ onUnmounted(() => {
       </div>
     </Transition>
 
+    <!-- AI 模拟下单核价智能体弹层 -->
+    <Transition name="sheet">
+      <div v-if="fareProbeOrder" class="sheet-mask" @click.self="closeFareProbe">
+        <div class="sheet insight-sheet" role="dialog" aria-modal="true" aria-label="AI 模拟下单核价">
+          <div class="sheet-head">
+            <h2>🧾 AI 模拟下单核价</h2>
+            <button class="x" aria-label="关闭 AI 模拟下单核价" @click="closeFareProbe">✕</button>
+          </div>
+          <p class="ins-sub">{{ fareProbeOrder.target }}</p>
+
+          <div v-if="fareProbeLoading" class="fp-loading">
+            <span class="fp-spinner" aria-hidden="true"></span>
+            <div>
+              <b>正在模拟打开官方下单页核对真实费用…</b>
+              <span>读取真实票面价 → 观察官方页面 → AI/规则估算</span>
+            </div>
+          </div>
+          <p v-else-if="fareProbeError" class="err">{{ fareProbeError }}</p>
+          <template v-else-if="fareProbeResult">
+            <div class="fp-hero">
+              <div>
+                <div class="fp-label">最终费用（每人）</div>
+                <div class="fp-price"><span>¥</span>{{ fareProbeResult.price_per_person }}</div>
+                <div class="fp-total">
+                  共 {{ fareProbeResult.quantity }} 张/人份 · 合计约 <b>¥{{ fareProbeResult.total_price }}</b>
+                  <template v-if="fareProbeResult.flight_no"> · {{ fareProbeResult.flight_no }}</template>
+                </div>
+              </div>
+              <span class="fp-source" :class="fareProbeResult.verified ? 'verified' : 'estimated'">
+                {{ fareProbeResult.fare_source_label }}
+              </span>
+            </div>
+
+            <div class="fp-block">
+              <div class="ins-block-title">费用明细（成人/人）</div>
+              <div class="fp-breakdown">
+                <span>票面价 <b>¥{{ fareProbeResult.ticket_price }}</b></span>
+                <span>机场建设费 <b>¥{{ fareProbeResult.airport_fee }}</b></span>
+                <span>燃油附加费 <b>¥{{ fareProbeResult.fuel_surcharge }}</b></span>
+                <span v-if="fareProbeResult.tax">境外/其他税费 <b>¥{{ fareProbeResult.tax }}</b></span>
+              </div>
+              <p class="form-hint">
+                核价时间 {{ fareProbeResult.checked_at_local }}
+                · 置信度 {{ fareProbeConfidenceLabel(fareProbeResult.confidence) }}
+                <template v-if="fareProbeResult.ai_model"> · 模型 {{ fareProbeResult.ai_model }}</template>
+                <template v-if="fareProbeResult.cached"> · 短时缓存结果</template>
+              </p>
+            </div>
+
+            <div v-if="fareProbeResult.needs_login" class="fp-note warn">
+              官方下单页要求登录后才能查看精准报价/结算费用；智能体未绕过登录，本次由「{{ fareProbeResult.fare_source_label }}」给出参考结果。
+            </div>
+            <div v-if="!fareProbeResult.verified" class="fp-note">
+              这是可解释估算，不是官方结算页实测金额；登录后以下单页为准。
+            </div>
+            <div
+              v-if="fareProbeResult.checkout_observation && fareProbeResult.checkout_observation.note && !fareProbeResult.verified"
+              class="fp-page-note"
+            >
+              页面观察：{{ fareProbeResult.checkout_observation.note }}
+              <template v-if="fareProbeResult.checkout_observation.title">（{{ fareProbeResult.checkout_observation.title }}）</template>
+            </div>
+
+            <div v-if="fareProbeResult.passenger_breakdown" class="ins-block">
+              <div class="ins-block-title">乘客构成合计（整单）</div>
+              <div class="ai-kv">
+                <span v-for="line in fareProbeResult.passenger_breakdown.lines || []" :key="line.type">
+                  {{ line.count }} {{ line.label }} ¥{{ line.subtotal }}
+                </span>
+              </div>
+              <p class="form-hint">儿童/婴儿按公开规则比例估算，最终以飞猪官方页面为准。</p>
+            </div>
+
+            <div class="ins-block">
+              <div class="ins-block-title">智能体核价轨迹</div>
+              <div v-for="s in fareProbeResult.steps || []" :key="s.step" class="fp-step">
+                <span
+                  class="fp-step-no"
+                  :class="{ blocked: s.status === 'blocked', error: s.status === 'error' }"
+                >{{ s.step }}</span>
+                <div class="fp-step-body">
+                  <b>{{ fareProbeStepLabel(s.name) }}</b>
+                  <span>{{ s.summary }}</span>
+                </div>
+              </div>
+            </div>
+
+            <p v-if="(fareProbeResult.evidence || []).length" class="fp-evidence">
+              页面证据：{{ fareProbeResult.evidence.join(' ｜ ') }}
+            </p>
+            <p class="ins-tip">{{ fareProbeResult.disclaimer }}</p>
+          </template>
+
+          <div class="sheet-actions">
+            <button class="btn ghost" @click="closeFareProbe">关闭</button>
+            <button
+              class="btn primary grow"
+              :disabled="fareProbeLoading"
+              @click="openFareProbe(fareProbeOrder, true)"
+            >{{ fareProbeLoading ? '核价中…' : '重新核价' }}</button>
+          </div>
+        </div>
+      </div>
+    </Transition>
+
     <div v-if="toast" class="toast">{{ toast }}</div>
   </div>
 </template>
@@ -4148,4 +4312,123 @@ textarea:focus { border-color: var(--primary); background: #fff; }
 .share-card > div:first-child span { font-size: 11.5px; color: var(--text-3); }
 .share-votes { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 6px; font-size: 11.5px; color: var(--text-2); }
 .share-votes .btn.active { border-color: var(--primary); color: var(--primary); background: var(--primary-soft); }
+
+/* ---------- AI 模拟下单核价智能体 ---------- */
+.fp-loading {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  background: var(--primary-soft);
+  border-radius: 12px;
+  padding: 14px 12px;
+  margin: 4px 0 10px;
+  color: var(--primary-dark);
+}
+.fp-loading b { display: block; font-size: 13.5px; }
+.fp-loading span { display: block; font-size: 11.5px; color: var(--text-3); margin-top: 2px; }
+.fp-spinner {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 2.5px solid rgba(47, 109, 246, 0.22);
+  border-top-color: var(--primary);
+  animation: fp-spin 0.8s linear infinite;
+}
+@keyframes fp-spin { to { transform: rotate(360deg); } }
+
+.fp-hero {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  background: linear-gradient(135deg, #eef4ff 0%, #ffffff 80%);
+  border: 1px solid #d6e4ff;
+  border-radius: 14px;
+  padding: 12px 13px;
+  margin-bottom: 10px;
+}
+.fp-label { font-size: 12px; color: var(--text-3); }
+.fp-price {
+  font-size: 34px;
+  font-weight: 800;
+  line-height: 1.15;
+  color: var(--primary-dark);
+  font-variant-numeric: tabular-nums;
+}
+.fp-price span { font-size: 18px; margin-right: 2px; }
+.fp-total { font-size: 12px; color: var(--text-2); margin-top: 2px; }
+.fp-total b { color: var(--text); }
+.fp-source {
+  flex: none;
+  font-size: 11.5px;
+  font-weight: 700;
+  border-radius: 999px;
+  padding: 4px 9px;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+.fp-source.verified { color: var(--green); background: var(--green-soft); }
+.fp-source.estimated { color: var(--amber); background: var(--amber-soft); }
+.fp-block {
+  background: var(--bg);
+  border-radius: 12px;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+}
+.fp-breakdown { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 6px; }
+.fp-breakdown span {
+  font-size: 12px;
+  color: var(--text-2);
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 3px 9px;
+}
+.fp-breakdown b { color: var(--text); font-variant-numeric: tabular-nums; }
+.fp-note {
+  font-size: 12px;
+  color: var(--text-2);
+  background: var(--bg);
+  border-radius: 10px;
+  padding: 8px 10px;
+  margin-bottom: 8px;
+  line-height: 1.55;
+}
+.fp-note.warn { color: var(--amber); background: var(--amber-soft); }
+.fp-page-note { font-size: 11.5px; color: var(--text-3); line-height: 1.55; margin-bottom: 8px; }
+.fp-step { display: flex; align-items: flex-start; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.fp-step:last-child { border-bottom: none; }
+.fp-step-no {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--primary-soft);
+  color: var(--primary-dark);
+  font-size: 11px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-top: 1px;
+}
+.fp-step-no.blocked { background: var(--amber-soft); color: var(--amber); }
+.fp-step-no.error { background: var(--red-soft); color: var(--red); }
+.fp-step-body { flex: 1; min-width: 0; }
+.fp-step-body b { display: block; font-size: 12px; color: var(--text); }
+.fp-step-body span { display: block; font-size: 11.5px; color: var(--text-2); line-height: 1.55; margin-top: 1px; word-break: break-word; }
+.fp-evidence {
+  font-size: 11px;
+  color: var(--text-3);
+  line-height: 1.55;
+  background: var(--bg);
+  border-radius: 9px;
+  padding: 7px 9px;
+  margin-bottom: 8px;
+  word-break: break-word;
+}
+@media (prefers-reduced-motion: reduce) {
+  .fp-spinner { animation: none; }
+}
 </style>

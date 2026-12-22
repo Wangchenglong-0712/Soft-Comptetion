@@ -23,6 +23,7 @@ const emit = defineEmits([
   'insight',
   'forecast',
   'trip-plan',
+  'fare-probe',
   'share',
   'toggle-trend',
   'edit',
@@ -43,6 +44,11 @@ const canRefresh = computed(
     (props.order.conditions || {}).live_only === 'true'
 )
 const canShare = computed(() => ACTIVE.includes(props.order.status))
+const canFareProbe = computed(
+  () =>
+    isFlight.value &&
+    ['watching', 'triggered', 'awaiting_payment', 'executed'].includes(props.order.status)
+)
 const canEdit = computed(() => CAN_EDIT.includes(props.order.status))
 const canCancel = computed(() => CAN_CANCEL.includes(props.order.status))
 const legProgressText = computed(() => {
@@ -88,6 +94,7 @@ const hasBookedLegs = computed(() => {
           :disabled="refreshing"
           @click="emit('refresh-price', order)"
         >{{ refreshing ? '真实查价中…' : '立即查真实价' }}</button>
+        <button v-if="canFareProbe" class="link-btn" @click="emit('fare-probe', order)">AI 模拟下单核价</button>
         <button v-if="isFlight" class="link-btn" @click="emit('insight', order)">等待体检</button>
         <button v-if="isFlight" class="link-btn" @click="emit('forecast', order)">AI 时机预测</button>
         <button v-if="isFlight" class="link-btn" @click="emit('trip-plan', order)">AI 行程规划</button>
@@ -104,6 +111,7 @@ const hasBookedLegs = computed(() => {
           class="link-btn"
           @click="emit('reminders', order)"
         >提醒助手{{ reminderSummary ? ` ${reminderSummary}` : '' }}</button>
+        <button v-if="canFareProbe" class="link-btn" @click="emit('fare-probe', order)">AI 模拟下单核价</button>
         <button v-if="isFlight" class="link-btn" @click="emit('forecast', order)">AI 时机预测</button>
         <button v-if="isFlight" class="link-btn" @click="emit('trip-plan', order)">AI 行程规划</button>
         <button v-if="hasBookedLegs" class="link-btn" @click="emit('calendar', order)">加日历</button>

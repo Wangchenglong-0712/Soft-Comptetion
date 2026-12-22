@@ -1,6 +1,6 @@
 「望航」(WingWatch) 项目环境说明
 ====================================================
-更新日期: 2026-12-22（新增 AI 智能体编排：云端 LLM 工具调用 + 本地规划器降级 + 多轮会话记忆 + 待确认方案人工确认 + 飞书自然语言接入；无新增 pip/npm 依赖）
+更新日期: 2026-12-22（新增 AI 模拟下单核价智能体：只读打开官方下单链接观察费用/登录门槛，AI+本地规则估算并有证据护栏；无新增 pip/npm 依赖）
 操作系统: Windows (用户终端为 PowerShell 环境)
 品牌说明: 产品名称为「望航」WingWatch；历史 SQLite 文件名 data\wait4you.db 与旧 localStorage 键保留向后兼容
 
@@ -20,7 +20,7 @@ Python   : 3.12.16
   - sqlalchemy 2.1.10        ORM (SQLite 存储)
   - httpx 0.29.0             异步/同步 HTTP 客户端 (DeepSeek / 高德 / Webhook)
   - requests 2.34.2          同步 HTTP 客户端
-  - pytest 9.2.0             单元测试 (当前 477 项后端 + 5 项前端 node:test + 浏览器 E2E，零网络)
+  - pytest 9.2.0             单元测试 (当前 487 项后端 + 5 项前端 node:test + 浏览器 E2E，零网络)
   - cryptography 51.0.1      可选：飞书加密事件 AES-256-CBC 解密（环境已有，不新增安装）
   - python-dotenv 1.2.4       .env 密钥管理 (API Key 不入库)
   - beautifulsoup4 4.15.0    页面监控 (二期预留)
@@ -108,6 +108,14 @@ Python   : 3.12.16
   insight_reports）均为新增表/列，启动时自动建表/迁移，无需手工执行迁移命令
 - 身份恢复：用户端「我的数据」可复制/粘贴 WW1: 静态身份恢复码，或生成 6 位一次性设备迁移码（10 分钟有效）；
   新设备凭迁移码换取独立设备令牌（旧设备不受影响），可在多设备同时访问同一匿名身份与数据
+- AI 模拟下单核价智能体（默认开启；无新增依赖，HTTP 探测复用已有 httpx）：
+  * FARE_PROBE_ENABLED / FARE_PROBE_ON_HIT_ENABLED：只读打开官方下单链接核价；命中候选时自动核价；
+  * FARE_PROBE_TIMEOUT_SECONDS / FARE_PROBE_CACHE_TTL_SECONDS / FARE_PROBE_MAX_PAGE_CHARS /
+    FARE_PROBE_RATE_LIMIT_PER_MINUTE：页面探测超时、结果缓存、送给 AI 的页面摘录上限与接口限流；
+    登录页/验证码不绕过，取不到可核验金额时由 AI/本地规则估算并标注来源（official_page /
+    provider_final / ai_estimate / local_rule）；接口 POST /api/orders/{id}/fare-probe（?refresh=1 跳缓存），
+    智能体工具 probe_fare_total；决策卡新增 fare_source（迁移 0012），不登录、不提交订单、不代付
+  * AI 帮助/审计：purpose=fare_probe 记录 AI 调用；无 DEEPSEEK_API_KEY 自动回退本地规则
 - 真实模式（日常使用）：用户端 /u 只创建真实机票委托（条件内 live_only=true），只接受真实
   飞猪巡检事件、只走飞猪官方预订链接，管理端 Mock 演示注入不会影响真实委托，缺官方链接时
   绝不降级为模拟订单；未启用真实巡检时表单会显式告警。手机离开页面接收提醒需配置
@@ -134,7 +142,7 @@ Python   : 3.12.16
     回复文本仅在接口返回，便于本地联调/测试）
   * 新表：ai_invocations / user_preferences / trip_plans / order_shares / order_members /
     order_member_votes / channel_bindings / channel_bind_codes / agent_sessions / agent_runs，
-    启动时自动建表并应用迁移（当前最新 0011_agent_sessions_and_runs）
+    启动时自动建表并应用迁移（当前最新 0012_decision_card_fare_source）
 
 五、环境使用约束
 ----------------------------------------------------

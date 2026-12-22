@@ -136,6 +136,15 @@ class Settings(BaseSettings):
     flight_international_child_ticket_factor: float = Field(default=0.75, ge=0.0, le=1.0)
     flight_international_infant_ticket_factor: float = Field(default=0.1, ge=0.0, le=1.0)
 
+    # AI 模拟下单核价智能体（Agent：读取票面价 → 打开官方下单页观察公开费用 → AI/规则估算）
+    # 只读访问官方链接；登录页/验证码不绕过，登录后真实结算以飞猪官方页面为准
+    fare_probe_enabled: bool = True
+    fare_probe_on_hit_enabled: bool = True
+    fare_probe_timeout_seconds: float = Field(default=8.0, ge=1.0, le=30.0)
+    fare_probe_cache_ttl_seconds: int = Field(default=900, ge=0, le=86400)
+    fare_probe_max_page_chars: int = Field(default=6000, ge=200, le=50000)
+    fare_probe_rate_limit_per_minute: int = Field(default=6, ge=1, le=1000)
+
     # 数据源健康度与熔断（W3 创新点 15）：连续失败 / 窗口失败率触发 open，退避按巡检周期 1×/2×/4×
     source_health_enabled: bool = True
     source_health_failure_threshold: int = Field(default=3, ge=1, le=100)

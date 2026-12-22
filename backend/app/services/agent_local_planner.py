@@ -47,6 +47,22 @@ _CREATE_VERBS = (
     "帮我找个",
 )
 _FORECAST_KEYWORDS = ("预测", "时机", "什么时候买", "还会降", "买点", "forecast", "值不值得等")
+_FARE_PROBE_KEYWORDS = (
+    "模拟下单",
+    "核价",
+    "真实费用",
+    "实际费用",
+    "真实总价",
+    "到手价",
+    "实付",
+    "税费",
+    "基建",
+    "机建",
+    "燃油附加费",
+    "燃油费",
+    "下单看",
+    "总共多少钱",
+)
 _INSIGHT_KEYWORDS = ("体检", "为什么没蹲到", "蹲不到", "放宽", "what-if", "whatif", "洞察", "等待体检")
 _TREND_KEYWORDS = ("走势", "趋势", "历史价", "价格曲线", "价格趋势")
 _TRIP_KEYWORDS = ("行程", "规划", "攻略", "怎么去", "玩什么", "值机")
@@ -122,6 +138,29 @@ def _forecast_reply(order_id: int, forecast: dict) -> str:
         parts.append(str(forecast["narrative"]))
     parts.append(f"提示：{disclaimer}。")
     return "\n".join(parts)
+
+
+def _fare_probe_reply(order_id: int, probe: dict) -> str:
+    source_label = probe.get("fare_source_label") or "费用估算"
+    lines = [
+        f"委托 #{order_id} AI 模拟下单核价：{source_label}。",
+        f"票面价 ¥{probe.get('ticket_price')} + 机场建设费 ¥{probe.get('airport_fee')} + 燃油附加费 ¥{probe.get('fuel_surcharge')}"
+        + (f" + 境外/其他税费 ¥{probe.get('tax')}" if probe.get("tax") else "")
+        + f" = ¥{probe.get('price_per_person')}/人。",
+        f"共 {probe.get('quantity')} 张/人份，合计约 ¥{probe.get('total_price')}"
+        + (f"（{probe.get('flight_no')}）" if probe.get("flight_no") else "")
+        + "。",
+    ]
+    if probe.get("needs_login"):
+        lines.append("官方下单页要求登录后才能看到精准结算价，智能体没有绕过登录；本次为可解释估算。")
+    if probe.get("fallback_reason"):
+        lines.append(f"AI 估算降级原因：{str(probe.get('fallback_reason'))[:80]}。")
+    steps = probe.get("steps") or []
+    if steps:
+        names = " → ".join(str(step.get("name") or "plan") for step in steps[:5])
+        lines.append(f"核价轨迹：{names}。")
+    lines.append(f"提示：{probe.get('disclaimer') or '最终以飞猪官方结算页为准'}。")
+    return "\n".join(lines)
 
 
 def _insight_reply(order_id: int, insight: dict) -> str:
@@ -241,8 +280,9 @@ def _order_detail_reply(order: dict) -> str:
 _HELP_TEXT = (
     "我是望航智能体，可以帮你：查委托、生成新委托/改单/取消/开始盯守方案（需你确认）、"
     "看待确认决策卡、预测最佳蹲守时机、做等待体检（为什么没蹲到/放宽什么条件更划算）、看价格走势、"
+    "AI 模拟下单核价（只读打开官方下单页核对真实费用/税费，需登录时回退可解释估算）、"
     "规划行程、看出行清单、协调搭子共识。\n"
-    "试试：「我的委托」「预测一下 #1 的时机」「帮我蹲 明天福州飞成都 预算800 两张」。\n"
+    "试试：「我的委托」「模拟下单看下 #1 的真实费用」「预测一下 #1 的时机」「帮我蹲 明天福州飞成都 预算800 两张」。\n"
     "我只给建议与待确认方案，不会代付、自动下单或替你确认决策卡。"
 )
 
@@ -385,6 +425,14 @@ class LocalAgentPlanner:
             if any(keyword in text for keyword in _CARD_KEYWORDS) and "list_pending_cards" in tools:
                 ok, data = call("list_pending_cards", {"limit": 5})
                 return finish(_cards_reply(data.get("cards") or []) if ok else f"查询失败：{data}")
+            if any(keyword in lowered for keyword in _FARE_PROBE_KEYWORDS) and "probe_fare_total" in tools:
+                order, error = resolve_order(prefer="flight")
+                if error or order is None:
+                    return finish(error or "未找到委托")
+                ok, data = call("probe_fare_total", {"order_id": order["id"]})
+                if not ok:
+                    return finish(f"核价失败：{data}")
+                return finish(_fare_probe_reply(order["id"], data.get("probe") or {}))
             if any(keyword in text for keyword in _TREND_KEYWORDS):
                 order, error = resolve_order(prefer="flight")
                 if error or order is None:
@@ -454,6 +502,7 @@ class LocalAgentPlanner:
             verb in text for verb in ("帮我蹲", "帮我盯", "新建委托", "创建委托")
         )
         is_forecast = any(keyword in lowered for keyword in _FORECAST_KEYWORDS)
+        is_fare_probe = any(keyword in lowered for keyword in _FARE_PROBE_KEYWORDS)
         is_insight = any(keyword in lowered for keyword in _INSIGHT_KEYWORDS)
         is_trend = any(keyword in text for keyword in _TREND_KEYWORDS)
         is_trip = any(keyword in text for keyword in _TRIP_KEYWORDS)
@@ -478,6 +527,7 @@ class LocalAgentPlanner:
             explicit_id is not None
             and not (
                 is_forecast
+                or is_fare_probe
                 or is_insight
                 or is_trend
                 or is_trip
@@ -493,7 +543,7 @@ class LocalAgentPlanner:
         route_like = bool(re.search(r"[\u4e00-\u9fa5]{2,6}(?:到|至|飞|-|—)[\u4e00-\u9fa5]{2,6}", text))
         create_hint = (
             not is_update
-            and not (is_forecast or is_insight or is_trend or is_trip or is_reminder or is_share or is_list)
+            and not (is_forecast or is_fare_probe or is_insight or is_trend or is_trip or is_reminder or is_share or is_list)
             and (
                 explicit_create
                 or (
@@ -537,6 +587,14 @@ class LocalAgentPlanner:
             if not ok:
                 return finish(f"时机预测失败：{data}")
             return finish(_forecast_reply(order["id"], data.get("forecast") or {}))
+        if is_fare_probe:
+            order, error = resolve_order(prefer="flight")
+            if error or order is None:
+                return finish(error or "未找到委托")
+            ok, data = call("probe_fare_total", {"order_id": order["id"]})
+            if not ok:
+                return finish(f"核价失败：{data}")
+            return finish(_fare_probe_reply(order["id"], data.get("probe") or {}))
         if is_insight:
             order, error = resolve_order(prefer="flight")
             if error or order is None:

@@ -27,6 +27,7 @@ from app.models import DecisionCard, DelegationOrder
 from app.services.agent_runtime import AgentTool, AgentToolError
 from app.services.ai_assistant import AIAssistantService
 from app.services.clock import now_utc, shanghai_now, utc_to_local
+from app.services.fare_probe_agent import FareProbeError
 from app.services.itinerary import order_has_booked_trip
 from app.services.order_service import (
     EDITABLE_STATUSES,
@@ -75,6 +76,7 @@ class AgentToolDeps:
     preferences: PreferenceMemoryService
     shared_delegation: SharedDelegationService
     audit: Any = None
+    fare_probe: Any = None
 
 
 def _int_arg(
@@ -607,6 +609,59 @@ def build_agent_tools(deps: AgentToolDeps, *, user_id: str, channel: str = "api"
         }
         return {"share": compact, "summary": f"共享委托 {compact.get('code')} 当前 {len(compact['members'])} 位成员"}
 
+    def probe_fare_total(args: dict) -> dict:
+        """AI 模拟下单核价（只读）：打开官方下单页观察费用，登录/验证码不绕过。"""
+        order_id = _int_arg(args, "order_id", required=True, minimum=1)
+        refresh = bool(args.get("refresh"))
+        with sf() as session:
+            _load_owned_order(session, user_id, order_id)
+        if deps.fare_probe is None:
+            raise AgentToolError("AI 模拟下单核价服务未启用")
+        try:
+            result = deps.fare_probe.probe_order(
+                order_id, user_id=user_id, force_refresh=refresh
+            )
+        except (FareProbeError, LookupError) as exc:
+            raise AgentToolError(str(exc)) from exc
+        keys = (
+            "order_id",
+            "route",
+            "date",
+            "flight_no",
+            "airline",
+            "depart_time",
+            "cabin_class",
+            "ticket_price",
+            "airport_fee",
+            "fuel_surcharge",
+            "tax",
+            "price_per_person",
+            "quantity",
+            "total_price",
+            "passenger_breakdown",
+            "fare_source",
+            "fare_source_label",
+            "verified",
+            "confidence",
+            "needs_login",
+            "checkout_observation",
+            "ai_model",
+            "fallback_reason",
+            "disclaimer",
+            "checked_at_local",
+            "cached",
+        )
+        compact = {key: result.get(key) for key in keys}
+        compact["evidence"] = (result.get("evidence") or [])[:3]
+        compact["steps"] = (result.get("steps") or [])[:16]
+        return {
+            "probe": compact,
+            "summary": (
+                f"AI 模拟下单核价：{result.get('fare_source_label')} "
+                f"¥{result.get('price_per_person')}/人，共 ¥{result.get('total_price')}"
+            )[:220],
+        }
+
     # ---------- 理解/解析工具（只生成草稿，无副作用） ----------
 
     def parse_order_request(args: dict) -> dict:
@@ -984,6 +1039,24 @@ def build_agent_tools(deps: AgentToolDeps, *, user_id: str, channel: str = "api"
                 "required": ["order_id"],
             },
             handler=get_price_forecast,
+            kind="read",
+        ),
+        "probe_fare_total": AgentTool(
+            name="probe_fare_total",
+            description=(
+                "AI 模拟下单核价（只读）：读取委托真实票面价，尝试打开官方下单链接观察公开费用/登录门槛，"
+                "必要时由 AI 结合页面证据与公开规则估算机场建设费/燃油附加费，返回费用来源、置信度与轨迹；"
+                "绝不登录、提交订单或代付。"
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "order_id": {"type": "integer", "minimum": 1},
+                    "refresh": {"type": "boolean", "description": "是否忽略缓存重新核价（可选）"},
+                },
+                "required": ["order_id"],
+            },
+            handler=probe_fare_total,
             kind="read",
         ),
         "get_wait_insight": AgentTool(

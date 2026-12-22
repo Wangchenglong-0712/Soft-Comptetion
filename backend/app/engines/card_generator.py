@@ -30,6 +30,13 @@ _EVENT_TITLE = {
     EventType.PRICE_DROP: "降价出现",
 }
 
+_FARE_SOURCE_LABELS = {
+    "official_page": "官方下单页实测",
+    "provider_final": "数据源结算价",
+    "ai_estimate": "AI 模拟核价",
+    "local_rule": "本地规则估算",
+}
+
 # 单次事件级别的确认窗口覆盖（如同一线程链路的演示注入），线程/协程隔离，不改全局默认窗口
 _WINDOW_OVERRIDE: contextvars.ContextVar[int | None] = contextvars.ContextVar(
     "ww_confirm_window_override", default=None
@@ -204,6 +211,14 @@ class CardGenerator:
             and payload.get("source_type") == "real"
             and ticket_price is not None
         )
+        fare_source = None
+        if event.get("source") == "flight" and payload.get("source_type") == "real":
+            raw_fare_source = str(payload.get("fare_source") or "")
+            if raw_fare_source in _FARE_SOURCE_LABELS:
+                fare_source = raw_fare_source
+                source_note = (
+                    f"{source_note} · 费用：{_FARE_SOURCE_LABELS[raw_fare_source]}"
+                )[:128]
 
         fare_policy = None
         if event.get("source") == "flight":
@@ -228,6 +243,7 @@ class CardGenerator:
                 int(fuel_surcharge) if has_fee_breakdown and fuel_surcharge is not None else None
             ),
             tax=int(tax) if has_fee_breakdown and tax is not None else None,
+            fare_source=fare_source,
             fare_policy=fare_policy,
             quantity=deal_quantity,
             passenger_breakdown=breakdown,

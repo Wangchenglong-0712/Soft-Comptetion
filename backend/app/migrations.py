@@ -132,6 +132,13 @@ def _migrate_deferred_events_table(conn: Connection) -> None:
     )
 
 
+def _migrate_decision_card_fare_source(conn: Connection) -> None:
+    """0012：决策卡记录费用核价来源（官方页面实测/AI 模拟估算/本地规则），旧数据为空。"""
+    _add_column_if_missing(
+        conn, "decision_cards", "fare_source", "fare_source VARCHAR(32)"
+    )
+
+
 def _migrate_agent_sessions_and_runs(conn: Connection) -> None:
     """0011：AI 智能体会话（多轮记忆/待确认方案）与运行轨迹表（新库已由模型建表，幂等）。"""
     conn.execute(
@@ -240,6 +247,11 @@ MIGRATIONS: tuple[Migration, ...] = (
         version="0011_agent_sessions_and_runs",
         name="agent session memory and run traces",
         apply=_migrate_agent_sessions_and_runs,
+    ),
+    Migration(
+        version="0012_decision_card_fare_source",
+        name="decision card fare verification source",
+        apply=_migrate_decision_card_fare_source,
     ),
 )
 

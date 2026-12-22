@@ -58,6 +58,7 @@ def card_out(card: DecisionCard, order_target: str | None = None) -> dict:
         "airport_fee": card.airport_fee,
         "fuel_surcharge": card.fuel_surcharge,
         "tax": card.tax,
+        "fare_source": card.fare_source,
         "passenger_breakdown": card.passenger_breakdown,
         "fare_policy": card.fare_policy,
         "quantity": card.quantity,
