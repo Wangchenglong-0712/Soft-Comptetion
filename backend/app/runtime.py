@@ -18,6 +18,7 @@ from app.engines.executor import Executor
 from app.engines.monitor_engine import MonitorEngine
 from app.engines.order_parser import OrderParser
 from app.enums import OrderCategory
+from app.models import DelegationOrder
 from app.mock import (
     DemoInjector,
     MockFlightService,
@@ -371,7 +372,20 @@ def build_runtime(
             near_departure_days=settings.real_flight_near_departure_days,
             near_departure_interval_seconds=settings.real_flight_near_departure_interval_seconds,
             high_priority_interval_seconds=settings.real_flight_high_priority_interval_seconds,
+            refresh_wait_seconds=settings.refresh_wait_seconds,
+            refresh_debounce_seconds=settings.refresh_debounce_seconds,
         )
+
+        def _on_refresh_complete(order_id: int, result: dict) -> None:
+            try:
+                with session_factory() as session:
+                    order = session.get(DelegationOrder, order_id)
+                    if order is not None:
+                        ws_notifier.push_refresh_result(order.id, order.user_id, result)
+            except Exception:  # noqa: BLE001  # 推送结果失败不影响巡检
+                logger.exception("推送定向刷新结果失败（忽略）: order=%s", order_id)
+
+        real_flight_poller.set_refresh_listener(_on_refresh_complete)
         # 免打扰时段暂存事件在早上补发前先复核实时行情（售罄/涨价/已起飞则不推旧卡）
         monitor_engine.set_event_revalidator(real_flight_poller.revalidate_event)
 

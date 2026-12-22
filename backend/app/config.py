@@ -119,6 +119,8 @@ class Settings(BaseSettings):
     flight_secondary_source_url: str | None = None
     flight_secondary_source_token: str | None = None
     flight_secondary_source_timeout_seconds: float = Field(default=8.0, ge=0.1, le=60.0)
+    refresh_wait_seconds: float = Field(default=12.0, ge=0.5, le=120.0)
+    refresh_debounce_seconds: float = Field(default=5.0, ge=0.0, le=300.0)
     # 限流存储后端：memory（单进程默认）或 database（SQLite 共享，支持多进程/多实例）
     rate_limit_backend: str = Field(default="memory", pattern="^(memory|database)$")
     # 反向代理信任列表（逗号分隔 IP/CIDR）：仅当 TCP 对端属于可信代理时才解析 X-Forwarded-For

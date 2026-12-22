@@ -350,13 +350,11 @@ class PaymentConfirmRequest(BaseModel):
 def refresh_order_price(
     order_id: int,
     request: Request,
+    response: Response,
     auth: AuthContext = Depends(get_auth),
     rt: Runtime = Depends(get_runtime),
 ) -> dict:
-    """用户主动触发一次真实巡检（真实模式日常使用：新建后可立即查价，不必等后台周期）。
-
-    按 IP 限流；真实巡检全局互斥（与后台定时/管理员手动巡检串行）；熔断 open 时返回 skipped。
-    """
+    """用户主动触发一次定向真实查价（只查本单，去抖/合并/等待上限，超时后台继续并 WS 推送）。"""
     order = load_owned_order(rt, order_id, auth)
     if order.category is not OrderCategory.FLIGHT:
         raise HTTPException(status_code=409, detail="仅机票委托支持查询真实价格")
@@ -368,9 +366,26 @@ def refresh_order_price(
     enforce_rate_limit(
         request, rt, "real_poll", limit=rt.settings.real_poll_rate_limit_per_minute
     )
-    force_poll = getattr(rt.real_flight_poller, "force_poll", None)
-    stats = force_poll() if force_poll is not None else rt.real_flight_poller.poll_once()
-    return {"stats": stats, "source_health": rt.source_health.status()}
+    refresh_order = getattr(rt.real_flight_poller, "refresh_order", None)
+    targeted = refresh_order is not None
+    if targeted:
+        stats = refresh_order(
+            order.id,
+            wait_timeout=rt.settings.refresh_wait_seconds,
+            debounce_seconds=rt.settings.refresh_debounce_seconds,
+        )
+    else:
+        force_poll = getattr(rt.real_flight_poller, "force_poll", None)
+        stats = force_poll() if force_poll is not None else rt.real_flight_poller.poll_once()
+    pending = bool(stats.get("pending"))
+    if pending:
+        response.status_code = 202
+    return {
+        "stats": stats,
+        "source_health": rt.source_health.status(),
+        "targeted": targeted,
+        "pending": pending,
+    }
 
 
 @router.post("/{order_id}/payment/confirm")

@@ -1291,8 +1291,10 @@ async function refreshRealPrice(order) {
   try {
     const res = await api.refreshOrderPrice(order.id)
     const stats = res.stats || {}
-    if (stats.skipped) {
-      showToast('真实价格源暂时熔断，稍后会自动重试')
+    if (res.pending || stats.pending) {
+      showToast('已开始在后台定向查价，完成后会推送结果')
+    } else if (stats.skipped || stats.skipped_locked) {
+      showToast(stats.skipped_locked ? '后台正在巡检，稍后会自动重试本单' : '真实价格源暂时熔断，稍后会自动重试')
     } else if (stats.events > 0) {
       showToast(`真实查价完成：命中 ${stats.events} 个符合条件价格，已生成提醒`)
     } else if ((stats.failed || 0) >= (stats.queries || 1) && stats.failed > 0) {
@@ -2230,6 +2232,21 @@ onMounted(async () => {
       if (shareData.value && shareData.value.order_id === msg.order_id) {
         await loadShareByCode(shareData.value.code)
       }
+    }
+    if (msg.type === 'refresh_result') {
+      const stats = msg.stats || {}
+      if (!stats.pending) {
+        if (stats.skipped || stats.skipped_locked) {
+          showToast('后台巡检繁忙，稍后会自动重试本单')
+        } else if (stats.events > 0) {
+          showToast(`真实查价完成：命中 ${stats.events} 个符合条件价格，已生成提醒`)
+        } else if ((stats.failed || 0) > 0 && (stats.failed || 0) >= (stats.queries || 1)) {
+          showToast('真实价格源暂时不可用，已记录健康状态，稍后自动重试')
+        } else {
+          showToast(`真实查价完成：查询 ${stats.queries || 0} 条日期，暂无符合条件的新低价`)
+        }
+      }
+      await refresh()
     }
     if (msg.type === 'departure_warning') {
       showToast(`「${msg.target}」${msg.days_left}就出发了，还没蹲到，要不要放宽点条件？`)

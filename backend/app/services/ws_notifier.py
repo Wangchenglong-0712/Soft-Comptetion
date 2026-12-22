@@ -18,6 +18,8 @@ from app.services.share_recipients import order_recipient_ids
 
 logger = logging.getLogger(__name__)
 
+logger = logging.getLogger(__name__)
+
 
 class ConnectionManager:
     """维护 WS 连接及角色：{websocket: (is_admin, user_id)}。"""
@@ -208,6 +210,17 @@ class WSNotifier:
                 "info": info,
             },
             user_ids=self._recipients(order),
+        )
+
+    def push_refresh_result(self, order_id: int, user_id: str, stats: dict) -> None:
+        """定向查价在后台完成后的结果推送（管理员 + 订单所属用户）。"""
+        self._push(
+            {
+                "type": "refresh_result",
+                "order_id": order_id,
+                "stats": stats,
+            },
+            user_ids=[user_id],
         )
 
     def push_payment_warning(self, order: DelegationOrder, minutes_left: float) -> None:

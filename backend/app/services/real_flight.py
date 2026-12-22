@@ -22,7 +22,7 @@ import threading
 import time
 import uuid
 from collections.abc import Iterator
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as FuturesTimeoutError, as_completed
 from contextlib import contextmanager
 from datetime import date as date_cls
 from datetime import datetime, timedelta
@@ -606,6 +606,9 @@ class RealFlightPoller:
         high_priority_interval_seconds: float = 600.0,
         fare_probe: Any = None,
         now_fn=None,
+        refresh_wait_seconds: float = 12.0,
+        refresh_debounce_seconds: float = 5.0,
+        on_refresh_complete=None,
     ) -> None:
         self._session_factory = session_factory
         self._fee_rule = fee_rule or FlightFeeRule()
@@ -640,6 +643,17 @@ class RealFlightPoller:
             )
         # 可重入互斥锁：后台定时巡检与手动「立即巡检」串行执行，避免并发重复查询/重复写
         self._lock = threading.RLock()
+        # 定向单订单刷新：去抖缓存 + 同单并发合并 + 等待上限（超时后后台继续，完成回调推送）
+        self._refresh_wait_seconds = max(0.1, float(refresh_wait_seconds))
+        self._refresh_debounce_seconds = max(0.0, float(refresh_debounce_seconds))
+        self._refresh_lock = threading.Lock()
+        self._refresh_inflight: dict[int, Future] = {}
+        self._refresh_cache: dict[int, tuple[float, dict]] = {}
+        self._on_refresh_complete = on_refresh_complete
+
+    def set_refresh_listener(self, callback) -> None:
+        """定向刷新完成回调：callback(order_id, result)（用于 WS 推送结果）。"""
+        self._on_refresh_complete = callback
 
     @contextmanager
     def exclusive(self) -> Iterator[None]:
@@ -671,8 +685,128 @@ class RealFlightPoller:
             return self._poll_once_locked(force=force)
 
     def force_poll(self) -> dict[str, int]:
-        """忽略自适应频率限制，立即巡检全部活跃委托（手动刷新/管理端手动巡检用）。"""
+        """忽略自适应频率限制，立即巡检全部活跃委托（管理端手动巡检用）。"""
         return self.poll_once(force=True)
+
+    # ---- 定向单订单刷新（去抖 + 同单合并 + 等待上限） ----
+
+    def refresh_order(
+        self,
+        order_id: int,
+        *,
+        wait_timeout: float | None = None,
+        debounce_seconds: float | None = None,
+    ) -> dict:
+        """只查询指定委托单涉及的航线/日期。
+
+        - 去抖：同单在 debounce 窗口内再次触发直接复用上次结果（不重复调用上游）；
+        - 合并：同单已有查询进行中时等待同一个结果，不重复开线程；
+        - 等待上限：等待超过 wait_timeout 返回 pending/accepted，后台继续执行，
+          完成后通过 on_refresh_complete 回调（WS 推送）通知用户。
+        """
+        wait = (
+            self._refresh_wait_seconds
+            if wait_timeout is None
+            else max(0.0, float(wait_timeout))
+        )
+        debounce = (
+            self._refresh_debounce_seconds
+            if debounce_seconds is None
+            else max(0.0, float(debounce_seconds))
+        )
+        now_mono = time.monotonic()
+        coalesced = False
+        with self._refresh_lock:
+            cached = self._refresh_cache.get(order_id)
+            if debounce > 0 and cached is not None and now_mono - cached[0] <= debounce:
+                result = dict(cached[1])
+                result["debounced"] = True
+                result["order_id"] = order_id
+                result["targeted"] = True
+                result["pending"] = False
+                return result
+            future = self._refresh_inflight.get(order_id)
+            if future is None or future.done():
+                future = Future()
+                self._refresh_inflight[order_id] = future
+                thread = threading.Thread(
+                    target=self._run_order_refresh,
+                    args=(order_id, future),
+                    daemon=True,
+                    name=f"ww-refresh-{order_id}",
+                )
+                thread.start()
+            else:
+                coalesced = True
+        try:
+            result = dict(future.result(timeout=wait))
+        except FuturesTimeoutError:
+            return {
+                "order_id": order_id,
+                "targeted": True,
+                "status": "accepted",
+                "pending": True,
+                "queries": 0,
+                "events": 0,
+                "failed": 0,
+                "directs": 0,
+                "message": "已在后台定向查价，结果完成后会通过通知推送",
+            }
+        result["order_id"] = order_id
+        result["targeted"] = True
+        result["pending"] = False
+        if coalesced:
+            result["coalesced"] = True
+        return result
+
+    def _run_order_refresh(self, order_id: int, future: Future) -> None:
+        result: dict
+        try:
+            if self._scheduler_lock is not None:
+                with self._scheduler_lock.hold(
+                    self._lock_name, ttl_seconds=self._lock_ttl_seconds
+                ) as acquired:
+                    if not acquired:
+                        result = {
+                            "status": "busy",
+                            "skipped_locked": True,
+                            "queries": 0,
+                            "events": 0,
+                            "failed": 0,
+                            "directs": 0,
+                        }
+                    else:
+                        with self._lock:
+                            result = self._poll_once_locked(force=True, order_ids={order_id})
+            else:
+                with self._lock:
+                    result = self._poll_once_locked(force=True, order_ids={order_id})
+            result = dict(result)
+            result.setdefault("status", "completed")
+        except Exception as exc:  # noqa: BLE001  # 定向刷新异常不打断后台线程
+            logger.exception("定向查价异常: order=%s", order_id)
+            result = {
+                "status": "error",
+                "error": str(exc)[:200],
+                "queries": 0,
+                "events": 0,
+                "failed": 1,
+                "directs": 0,
+            }
+        result["order_id"] = order_id
+        result["targeted"] = True
+        with self._refresh_lock:
+            self._refresh_cache[order_id] = (time.monotonic(), result)
+            if self._refresh_inflight.get(order_id) is future:
+                self._refresh_inflight.pop(order_id, None)
+        callback = self._on_refresh_complete
+        if callback is not None:
+            try:
+                callback(order_id, result)
+            except Exception:  # noqa: BLE001  # 推送失败不影响刷新结果/缓存
+                logger.exception("定向刷新结果回调异常（忽略）: order=%s", order_id)
+        if not future.done():
+            future.set_result(result)
 
     # ---- 自适应轮询频率（临近出发 / 高优先级 / 待付款更快巡检） ----
 
@@ -737,9 +871,12 @@ class RealFlightPoller:
             logger.exception("计算下次巡检间隔失败（忽略）")
             return base
 
-    def _poll_once_locked(self, *, force: bool = False) -> dict[str, int]:
+    def _poll_once_locked(
+        self, *, force: bool = False, order_ids: set[int] | None = None
+    ) -> dict[str, int]:
         stats = {"queries": 0, "events": 0, "failed": 0, "directs": 0}
-        legs = self._watching_legs(force=force)
+        # 定向查询：用户点「立即查真实价」只查本单涉及的航线/日期
+        legs = self._watching_legs(force=force, order_ids=order_ids)
         if self._last_skipped_not_due:
             stats["skipped_not_due"] = self._last_skipped_not_due
         if not legs:
@@ -968,20 +1105,23 @@ class RealFlightPoller:
 
     # ---- 委托单 → 蹲守“程”（单程 / 往返两程 / 日期窗口） ----
 
-    def _watching_legs(self, *, force: bool = False) -> list[dict]:
+    def _watching_legs(
+        self, *, force: bool = False, order_ids: set[int] | None = None
+    ) -> list[dict]:
         legs: list[dict] = []
         today_iso = shanghai_now().date().isoformat()
         now = self._now_fn()
         skipped_not_due = 0
         with self._session_factory() as session:
-            orders = session.scalars(
-                select(DelegationOrder).where(
-                    DelegationOrder.status.in_(
-                        [OrderStatus.WATCHING, OrderStatus.AWAITING_PAYMENT]
-                    ),
-                    DelegationOrder.category == OrderCategory.FLIGHT,
-                )
-            ).all()
+            stmt = select(DelegationOrder).where(
+                DelegationOrder.status.in_(
+                    [OrderStatus.WATCHING, OrderStatus.AWAITING_PAYMENT]
+                ),
+                DelegationOrder.category == OrderCategory.FLIGHT,
+            )
+            if order_ids is not None:
+                stmt = stmt.where(DelegationOrder.id.in_(sorted(order_ids)))
+            orders = session.scalars(stmt).all()
             active_ids: set[int] = set()
             for order in orders:
                 active_ids.add(order.id)
@@ -1114,10 +1254,11 @@ class RealFlightPoller:
                 dates = [d for d in self._window_dates(cond) if d >= today_iso]
                 if dates:
                     legs.append({**base, "leg": None, "route": route, "dates": dates})
-            # 清理已不在活跃状态的委托调度时间，避免无限增长
-            self._last_polled = {
-                oid: ts for oid, ts in self._last_polled.items() if oid in active_ids
-            }
+            # 清理已不在活跃状态的委托调度时间，避免无限增长（仅全量巡检时清理，避免定向查询误删其他单）
+            if order_ids is None:
+                self._last_polled = {
+                    oid: ts for oid, ts in self._last_polled.items() if oid in active_ids
+                }
         self._last_skipped_not_due = skipped_not_due
         return legs
 
