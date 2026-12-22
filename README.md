@@ -2,7 +2,7 @@
 
 > 赛题：AI 融入日常——面向移动终端的系统级智能体验创新
 > 聚焦场景：**机票价格蹲守**——价格天天变、余票随时没、时段各有偏好，最适合"望航"的长事务监视
-> 当前阶段：**日常真实机票盯守可用（用户端真实模式）+ W3 高优先级创新 A 组 + AI+ P1/P2 全部落地**——用户端 `/u` 只创建真实模式委托，只接真实飞猪数据源、只走飞猪官方预订链接，绝不落到 Mock 演示订单；**11 可验证审计链、15 数据源健康度与熔断、12 等待洞察 v1** 已实现；**P1：AI 价格预测/时机评分、长期偏好记忆、跨端入口（PWA 分享目标 + 飞书机器人对话式委托）** 与 **P2：本地端侧小模型降级、多模态 AI 行程规划、家庭/搭子共享委托** 均已实现并有零网络测试
+> 当前阶段：**日常真实机票盯守可用（用户端真实模式）+ W3 高优先级创新 A 组 + AI+ P1/P2 全部落地 + 工程化/安全/通知可靠性加固**——用户端 `/u` 只创建真实模式委托，只接真实飞猪数据源、只走飞猪官方预订链接，绝不落到 Mock 演示订单；**11 可验证审计链（可选 HMAC 签名）、15 数据源健康度与熔断、12 等待洞察 v1** 已实现；**P1：AI 价格预测/时机评分（含滚动回测误差）、长期偏好记忆、跨端入口（PWA 分享目标 + 飞书机器人对话式委托/签名加密/主动私聊推送）** 与 **P2：本地端侧小模型降级（140 训练样本 + 60 留出评估集）、多模态 AI 行程规划、家庭/搭子共享委托** 均已实现并有零网络测试
 > 交互理念：**交互界面没有局限**——Demo 中的手机 H5/PWA、PC 管理端、飞书/Lark 群机器人只是代表性入口，重点是**交互适配器层**的完善（详见 `docs/项目计划书.md`）
 > 新的提要求方式：**用户端 `/u` 同时支持结构化条件选择与 AI 帮填**——出发地、目的地、日期/日期窗口/往返、预算、张数、时段、直飞、舱等、航司、航班号都可以自己点选，也可以输入一句话或上传截图/通过系统分享让 AI 生成结构化草稿（云端大模型失败自动降级本地端侧小模型，再降级规则），**只回填表单、必须用户确认后才提交**；剩下的交给它盯，降价才来找你。
 > 品牌说明：产品已统一更名为 **望航 / WingWatch**（寓意“望着航班，替你守望”）。为不丢已有数据与登录态，历史 SQLite 文件名 `data/wait4you.db`、旧默认管理员口令与旧 localStorage 键在代码中保留向后兼容并自动迁移，不再对外展示。
@@ -46,7 +46,7 @@
 **手机通知与真实推送（可选）**
 - 页面内实时提醒通过 WebSocket 推送；点击「开启通知」可授权浏览器系统通知（局域网 `http://` 下多数手机浏览器不开放系统通知，HTTPS 或 localhost 才可用），WS 断开时页面每 15 秒轮询兜底。
 - 想在页面关闭时也收到真实推送：在 `backend/.env` 配置 `NOTIFY_WEBHOOK_URL`——填**飞书/Lark 群机器人**地址会自动转换消息格式（`{"msg_type":"text","content":{"text":"..."}}`）；也支持企业微信/钉钉群机器人或自建网关（`{"msgtype":"text","text":{"content":"..."},"wingwatch":{...}}`），决策卡与出行提醒都会推送；任何失败只记日志，不影响站内通知。
-- **交互界面没有局限（当前为 Demo）**：Demo 提供手机 H5/PWA、PC 管理端、飞书/Lark 群机器人 Webhook 推送（自动格式转换）三个代表性入口，以及 REST/WS、匿名身份与归属校验、`Notifier` 协议、`MultiNotifier`/`WebhookNotifier` 等适配器基础积木；**重点是交互适配器层的完善**，开发者拿到代码后可扩展到飞书应用机器人、邮件/日历、浏览器扩展、MCP/智能体插件、系统通知、手表等任意界面，详见 `docs/项目计划书.md` 与 `docs/设计方案.md`。飞书应用机器人交互卡片（确认/不要了/已准备）、对话式委托、`open_id` 绑定等为规划项，非已实现功能。
+- **交互界面没有局限（当前为 Demo）**：Demo 提供手机 H5/PWA、PC 管理端、飞书/Lark 群机器人 Webhook 推送（自动格式转换）与飞书应用机器人双向入口（绑定码、对话式建单/确认/取消、签名加密回调、主动私聊推送），以及 REST/WS、匿名身份与归属校验、`Notifier` 协议、`MultiNotifier`/`WebhookNotifier` 等适配器基础积木；**重点是交互适配器层的完善**，开发者拿到代码后可扩展到飞书应用机器人交互卡片、邮件/日历、浏览器扩展、MCP/智能体插件、系统通知、手表等任意界面，详见 `docs/项目计划书.md` 与 `docs/设计方案.md`。飞书应用机器人交互卡片（确认/不要了/已准备）为规划项，非已实现功能。
 - 已提供 PWA manifest 与图标，手机浏览器可「添加到主屏幕」。
 
 ## 日常真实使用（真实模式）
@@ -116,12 +116,17 @@ C:\miniconda3\envs\dasai\python.exe -X utf8 backend\scripts\smoke_demo.py
 
 ## 工程化与质量保障（详见 `docs/工程化说明.md`）
 
-- **一键质量门禁**：`powershell -ExecutionPolicy Bypass -File scripts\quality.ps1` → 编译检查 + 隔离临时 SQLite 的迁移 upgrade/check + 377 项零网络 pytest + 前端生产构建；CI 同样增加 compileall 与迁移检查，全部只用既有 conda/npm 依赖。
-- **版本化数据库迁移**：`schema_migrations` 记录版本；`python -X utf8 -m app.migrate status|upgrade|check`；SQLite 显式事务性 DDL，失败整批回滚不记版本；新库/旧库统一由 `init_db` 自动建表并应用迁移。
-- **可观测性**：每个 HTTP 请求生成/透传 `X-Request-ID`（响应头回写），访问日志只记方法/路径/状态/耗时（不记录凭据与查询串）；错误统一 JSON 信封（保留 `detail`，追加 `error` 与 `request_id`）；`LOG_JSON=true` 输出结构化 JSON 日志。
-- **运维探针**：`GET /health` 保持存活探针原契约；新增 `GET /ready` 检查数据库 + 迁移版本，返回 `version / schema_version / real_flight_ready / warnings`（失败 503）。启动时输出配置告警（默认口令、真实巡检未启用、缺 Webhook 等）。
-- **配置边界校验**：`config.py` 对巡检周期/阈值/窗口/限流/日志级别/免打扰时段成对配置做启动即失败校验。
-- **工程文档**：`docs/工程化说明.md`（迁移新增方式、错误信封、日志字段、就绪探针、部署/备份建议、文件索引）。
+- **一键质量门禁**：`powershell -ExecutionPolicy Bypass -File scripts\quality.ps1` → 编译检查 + 隔离临时 SQLite 的迁移 upgrade/check + 388 项零网络 pytest + 5 项前端 Node 单元测试 + 前端生产构建；CI 同样增加 compileall、迁移检查与前端测试，全部只用既有 conda/npm 依赖。
+- **版本化数据库迁移**：`schema_migrations` 记录版本（当前 `0003_audit_chain_hmac_signature`）；`python -X utf8 -m app.migrate status|upgrade|check`；SQLite 显式事务性 DDL，失败整批回滚不记版本；新库/旧库统一由 `init_db` 自动建表并应用迁移。
+- **可观测性**：每个 HTTP 请求生成/透传 `X-Request-ID`（响应头回写），访问日志只记方法/路径/状态/耗时（不记录凭据与查询串）；错误统一 JSON 信封（保留 `detail`，追加 `error` 与 `request_id`）；`LOG_JSON=true` 输出结构化 JSON 日志；新增 `GET /metrics`（Prometheus 文本：HTTP 请求/耗时、WS 连接、outbox、数据源状态、AI 本地模型可用性，路径归一化避免高基数标签）。
+- **运维探针**：`GET /health` 保持存活探针原契约；新增 `GET /ready` 检查数据库 + 迁移版本，返回 `version / schema_version / real_flight_ready / warnings`（失败 503）。生产环境使用 SQLite 单进程、未配置审计链 HMAC/飞书加密密钥等会在 `warnings` 提示。
+- **通知可靠性**：Webhook / 飞书应用私聊首次失败会写入 `notification_deliveries` 持久化 outbox，清扫器按指数退避自动重试（默认最多 5 次、首次 30s），超过上限标记 dead；管理员端「通知队列」/ `GET /api/ops/outbox` 可查看脱敏队列与手动重试，不阻塞站内通知与主链路。
+- **飞书机器人安全**：支持 `FEISHU_ENCRYPT_KEY` 签名校验（`X-Lark-Signature` + 时间戳窗口）与 AES-256-CBC 加密事件解密、`event_id` 去重防重试重复建单；配置应用凭证后可按绑定关系主动私聊推送决策卡/出行提醒。
+- **审计链加固**：配置 `AUDIT_CHAIN_HMAC_KEY` 后每条链锚点附带 HMAC-SHA256 签名，数据库被整体重写并重算哈希链也会被 `signature_mismatch` 检出；旧链在校验通过后自动补签。
+- **身份与数据治理**：用户端「我的数据」新增 `WW1:` 身份恢复码（换设备/清缓存可恢复同一匿名身份）；管理员端口令默认只存 `sessionStorage`，勾选才写 `localStorage`；新增 `backend/scripts/prune_data.py --days 90 [--dry-run]` 手动清理过期巡检日志/快照/已结束 outbox。
+- **配置边界校验**：`config.py` 对巡检周期/阈值/窗口/限流/日志级别/免打扰时段/outbox/飞书时间窗口做启动即失败校验。
+- **前端可维护性**：订单展示/回执文案/筛选纯函数抽到 `frontend/src/utils/order.js` 并有 `node:test` 单元测试；管理员任务卡片与详情/回执面板拆为 `AdminOrderCard.vue`；管理员端支持任务搜索、状态过滤、分页加载更多与「通知队列」面板。
+- **工程文档**：`docs/工程化说明.md`（迁移新增方式、错误信封、日志字段、就绪探针、指标、outbox、保留期清理、部署/备份建议、文件索引）。
 
 ## W3 高优先级创新 A 组（已实现，纯本地增量、零新依赖）
 
@@ -181,7 +186,7 @@ C:\miniconda3\envs\dasai\python.exe -X utf8 backend\scripts\smoke_demo.py
 - **AI**：DeepSeek（`deepseek-chat` AI 帮填草稿/行程自然语言增强，JSON mode，失败自动降级；`deepseek-flash` 多模态识别，默认复用 `DEEPSEEK_API_KEY`）· 本地端侧小模型（字符哈希 + 多项逻辑回归意图分类 + 槽位抽取，离线可用）· 可选 OpenAI 兼容视觉模型 · 高德天气（真实世界点缀）· 本地统计学习（价格趋势/时机评分）· AI 调用审计与数字事实护栏
 - **前端**：Vue 3 · Vite（单工程两端 `/u` 用户端 + `/admin` 管理员端，构建产物由后端单端口托管；PWA manifest + 图标）
 - **安全**：匿名用户身份（`users` 表只存口令摘要）+ 资源归属校验 + 首帧 WS 鉴权 + 按 IP 限流 + 入参边界校验
-- **质量**：377 项 pytest（LLM/天气/Webhook 全部 MockTransport 零网络，内存 SQLite 零落盘；含 W3 审计链/来源健康熔断/等待洞察专项测试）；`smoke_demo.py` 真实服务冒烟（覆盖审计链、来源健康、等待体检、我的数据导出/删除）；GitHub Actions CI（后端测试 + 冒烟 + 前端构建）
+- **质量**：388 项后端 pytest（LLM/天气/Webhook 全部 MockTransport 零网络，内存 SQLite 零落盘；含 W3 审计链 HMAC/来源健康熔断/等待洞察/通知 outbox/指标/保留期清理专项测试）+ 5 项前端 Node 单元测试；`smoke_demo.py` 真实服务冒烟（覆盖审计链、来源健康、等待体检、我的数据导出/删除）；GitHub Actions CI（后端测试 + 冒烟 + 前端测试 + 前端构建）
 - **交互入口（Demo 样例）**：手机 H5/PWA + PC 管理端 + 飞书/Lark 群机器人推送；重点是交互适配器层（统一契约/渠道身份绑定/入站回调基座/扩展开发指南待 W1–W4 完善），开发者可扩展到任意交互界面
 - **扩展性**：票务/餐厅等品类引擎已验证（跨品类 mock 保留），本次聚焦机票深耕
 

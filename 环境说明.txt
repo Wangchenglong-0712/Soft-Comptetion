@@ -1,6 +1,6 @@
 「望航」(WingWatch) 项目环境说明
 ====================================================
-更新日期: 2026-12-21（AI+ P1/P2 全部落地，无新增 pip/npm 依赖）
+更新日期: 2026-12-22（工程化/安全/通知可靠性加固，无新增 pip/npm 依赖；飞书加密事件复用环境已有 cryptography）
 操作系统: Windows (用户终端为 PowerShell 环境)
 品牌说明: 产品名称为「望航」WingWatch；历史 SQLite 文件名 data\wait4you.db 与旧 localStorage 键保留向后兼容
 
@@ -20,7 +20,8 @@ Python   : 3.12.16
   - sqlalchemy 2.1.10        ORM (SQLite 存储)
   - httpx 0.29.0             异步/同步 HTTP 客户端 (DeepSeek / 高德 / Webhook)
   - requests 2.34.2          同步 HTTP 客户端
-  - pytest 9.2.0             单元测试 (当前 377 项，零网络)
+  - pytest 9.2.0             单元测试 (当前 388 项后端 + 5 项前端 node:test，零网络)
+  - cryptography 51.0.1      可选：飞书加密事件 AES-256-CBC 解密（环境已有，不新增安装）
   - python-dotenv 1.2.4       .env 密钥管理 (API Key 不入库)
   - beautifulsoup4 4.15.0    页面监控 (二期预留)
   - nodejs 22.24.0 (conda-forge)  前端构建工具链
@@ -52,8 +53,14 @@ Python   : 3.12.16
   C:\miniconda3\envs\dasai\npm.cmd run dev   # http://localhost:5173  (管理员端 /admin, 用户端 /u)
 测试 (backend/ 目录):
   C:\miniconda3\envs\dasai\python.exe -X utf8 -m pytest
-本地质量门禁 (项目根目录; 编译检查 + 隔离临时库迁移 upgrade/check + pytest + 前端构建):
+前端单元测试 (frontend/ 目录):
+  C:\miniconda3\envs\dasai\npm.cmd test
+本地质量门禁 (项目根目录; 编译检查 + 隔离临时库迁移 upgrade/check + pytest + 前端 node:test + 前端构建):
   powershell -ExecutionPolicy Bypass -File scripts\quality.ps1
+数据保留期清理 (backend/ 目录; 先 dry-run 评估再执行):
+  C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\prune_data.py --days 90 --dry-run
+  C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\prune_data.py --days 90
+运维指标: GET /metrics (Prometheus 文本; 无密钥/用户数据) · GET /ready · GET /health
 数据库迁移 (backend/ 目录; 启动也会自动 upgrade):
   C:\miniconda3\envs\dasai\python.exe -X utf8 -m app.migrate status
   C:\miniconda3\envs\dasai\python.exe -X utf8 -m app.migrate upgrade
@@ -74,6 +81,10 @@ Python   : 3.12.16
   （默认 = 票面价 + 机场建设费 50 元/人/航段 + 燃油附加费 800 公里及以下 80 元、以上 150 元/航段，
   2026-12-05 起标准；燃油附加费按月调整，标准变化时改 .env；估算值最终以飞猪官方页面为准）
 - ADMIN_TOKEN : 管理员端口令（默认 wingwatch-admin，部署/公网演示前请修改）
+- AUDIT_CHAIN_HMAC_KEY : 可选回执审计链 HMAC-SHA256 签名密钥（生产建议配置，防数据库整体重写伪造）
+- NOTIFICATION_OUTBOX_MAX_ATTEMPTS / NOTIFICATION_OUTBOX_BASE_BACKOFF_SECONDS :
+  外部通知失败持久化重试参数（默认最多 5 次、首次退避 30 秒；管理员端「通知队列」可查看与手动重试）
+- FEISHU_ENCRYPT_KEY / FEISHU_EVENT_MAX_AGE_SECONDS : 飞书回调签名校验与加密事件解密（强烈建议配置）
 - NOTIFY_WEBHOOK_URL : 可选真实推送通道（页面关闭也能收到决策卡与出行提醒）；
   填飞书/Lark 群机器人地址会自动识别并转换为 msg_type/content.text 格式，
   企微/钉钉/自建网关使用默认 msgtype/text 格式；飞书应用机器人交互卡片/对话式委托为规划项
@@ -85,8 +96,9 @@ Python   : 3.12.16
 - SOURCE_HEALTH_* : W3 数据源健康度/熔断阈值与退避上限（默认开启，无需新依赖）；
   SOURCE_HEALTH_ALERT_WEBHOOK_URL 为可选的管理员专用告警 Webhook
 - WAIT_INSIGHT_* : W3 等待洞察 v1 开关、历史窗口天数、24h 无命中阈值与起飞前提醒天数
-- 审计链（receipt_audit_chain / receipt_audit_state）与等待洞察历史报价（flight_offer_snapshots /
-  insight_reports）均为新增表，启动时自动建表，不修改旧表结构，无需数据库迁移命令
+- 审计链（receipt_audit_chain / receipt_audit_state，含迁移 0003 可选 signature 列）与等待洞察历史报价（flight_offer_snapshots /
+  insight_reports）均为新增表/列，启动时自动建表/迁移，无需手工执行迁移命令
+- 身份恢复：用户端「我的数据」可复制/粘贴 WW1: 身份恢复码，在换设备或清缓存后恢复同一匿名身份与数据
 - 真实模式（日常使用）：用户端 /u 只创建真实机票委托（条件内 live_only=true），只接受真实
   飞猪巡检事件、只走飞猪官方预订链接，管理端 Mock 演示注入不会影响真实委托，缺官方链接时
   绝不降级为模拟订单；未启用真实巡检时表单会显式告警。手机离开页面接收提醒需配置
