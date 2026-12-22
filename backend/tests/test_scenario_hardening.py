@@ -25,6 +25,7 @@ from app.enums import (
 from app.main import create_app
 from app.models import (
     DecisionCard,
+    DeferredEvent,
     DelegationOrder,
     FlightOfferSnapshot,
     FlightPriceSnapshot,
@@ -1010,6 +1011,69 @@ def test_poller_filters_max_duration_and_latest_arrival(session_factory, bus):
     with session_factory() as session:
         payload = session.scalars(select(MonitorEvent)).one().payload
         assert payload["flight_no"] == "OK001"
+
+
+def test_deferred_event_survives_restart_via_sqlite(session_factory, bus):
+    clock = {"now": datetime(2026, 12, 20, 23, 30)}
+    engine = MonitorEngine(
+        session_factory, bus, quiet_hours=(23, 7), local_now_fn=lambda: clock["now"]
+    )
+    order_id = _watching_order_id(session_factory, budget=1000, quantity=1)
+    with session_factory.begin() as session:
+        event = _real_event(
+            session,
+            event_id="evt-persist-1",
+            payload={
+                "flight_no": "ZH9494", "route": "福州-成都", "date": "2027-02-14",
+                "price": 900, "seats": 2, "depart_time": "10:00",
+                "booking_url": "https://router.feizhu.com/zh9494", "source_type": "real",
+            },
+        )
+        payload = event.payload
+    engine.handle_event(
+        {
+            "event_id": "evt-persist-1", "source": "flight", "channel": "official",
+            "type": "price_drop", "payload": payload, "occurred_at": now_utc().isoformat(),
+        }
+    )
+    assert engine.deferred_count == 1
+
+    # 模拟进程重启：新引擎内存队列为空，但早上能从事务库恢复并补发
+    clock["now"] = datetime(2026, 12, 21, 7, 0)
+    engine2 = MonitorEngine(
+        session_factory, bus, quiet_hours=(23, 7), local_now_fn=lambda: clock["now"]
+    )
+    assert engine2.flush_deferred() == 1
+    with session_factory() as session:
+        card = session.scalars(select(DecisionCard)).one()
+        assert card.order_id == order_id
+        assert session.scalars(select(DeferredEvent)).all() == []
+
+
+def test_roundtrip_forecast_switches_to_return_leg_after_outbound_paid(session_factory):
+    from app.services.price_forecast import PriceForecastService
+
+    with session_factory.begin() as session:
+        order = make_order(
+            category=OrderCategory.FLIGHT,
+            status=OrderStatus.WATCHING,
+            target="福州-成都 往返",
+            conditions=_rt_conditions(),
+            quantity=1,
+            leg_progress={"out": 1, "back": 0},
+        )
+        session.add(order)
+        session.flush()
+        order_id = order.id
+    base = now_utc() - timedelta(days=2)
+    _offer(session_factory, route="福州-成都", date="2027-02-14", flight_no="OUT1", price=500, observed_at=base)
+    _offer(session_factory, route="成都-福州", date="2027-02-21", flight_no="BACK1", price=700, observed_at=base)
+    _offer(session_factory, route="成都-福州", date="2027-02-21", flight_no="BACK1", price=650, observed_at=base + timedelta(days=1))
+    _offer(session_factory, route="成都-福州", date="2027-02-21", flight_no="BACK1", price=620, observed_at=base + timedelta(days=2))
+    report = PriceForecastService(session_factory, price_basis="final", now_fn=now_utc).build_forecast(order_id)
+    assert report["route"] == "成都-福州"
+    assert report["current_price"] == 620
+    assert report["history_low"] == 620
 
 
 def test_migration_0004_adds_columns_to_legacy_orders(tmp_path):

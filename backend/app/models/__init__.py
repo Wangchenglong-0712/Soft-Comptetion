@@ -5,6 +5,7 @@ from .audit_chain import ReceiptAuditChain, ReceiptAuditState
 from .base import Base
 from .channel_binding import ChannelBindCode, ChannelBinding
 from .decision_card import DecisionCard
+from .deferred_event import DeferredEvent
 from .delegation_order import DelegationOrder
 from .flight_poll_log import FlightPollLog
 from .flight_offer_snapshot import FlightOfferSnapshot
@@ -35,6 +36,7 @@ __all__ = [
     "RuntimeLock",
     "RateLimitEvent",
     "DecisionCard",
+    "DeferredEvent",
     "Receipt",
     "FlightPriceSnapshot",
     "FlightOfferSnapshot",

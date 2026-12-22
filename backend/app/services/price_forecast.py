@@ -22,6 +22,7 @@ from app.services.flight_fees import PRICE_BASIS_FINAL
 from app.services.local_ai import LocalAIEngine
 from app.services.price_history import load_preferred_offers
 from app.services.price_trend import _main_dates
+from app.services.trip_legs import is_round_trip, leg_remaining
 
 logger = logging.getLogger(__name__)
 
@@ -157,7 +158,16 @@ class PriceForecastService:
             if order.category.value != "flight":
                 raise PriceForecastError("仅机票委托支持 AI 价格预测")
             cond = order.conditions or {}
-            route = cond.get("route")
+            # 往返单：去程已付款后，预测对象切到仍在蹲守的回程航线/日期
+            selected_cond = cond
+            if is_round_trip(order) and leg_remaining(order, "out") <= 0:
+                if cond.get("back_route") and cond.get("back_date"):
+                    selected_cond = {
+                        **cond,
+                        "route": cond.get("back_route"),
+                        "date": cond.get("back_date"),
+                    }
+            route = selected_cond.get("route")
             if not route:
                 return self._empty_report(order, "委托单缺少航线信息，无法做价格预测")
             cutoff = self._now_fn() - timedelta(days=self._history_days)
@@ -165,7 +175,7 @@ class PriceForecastService:
             offers = load_preferred_offers(
                 session,
                 route=route,
-                dates=sorted(_main_dates(cond)),
+                dates=sorted(_main_dates(selected_cond)),
                 since=cutoff,
                 conditions=cond,
                 price_basis=self._price_basis,
@@ -181,7 +191,7 @@ class PriceForecastService:
                     )
                     .order_by(FlightPriceSnapshot.checked_at.asc(), FlightPriceSnapshot.id.asc())
                 )
-                wanted_dates = sorted(_main_dates(cond))
+                wanted_dates = sorted(_main_dates(selected_cond))
                 if wanted_dates:
                     stmt = stmt.where(FlightPriceSnapshot.date.in_(wanted_dates))
                 rows = list(session.scalars(stmt).all())

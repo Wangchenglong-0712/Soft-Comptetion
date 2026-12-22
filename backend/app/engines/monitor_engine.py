@@ -19,7 +19,7 @@ from app.engines.card_generator import CardGenerator
 from app.engines.rule_engine import RuleEngine
 from app.engines.state_machine import transition
 from app.enums import EventSource, OrderCategory, OrderStatus, ReceiptAction
-from app.models import DelegationOrder, DecisionCard, MonitorEvent
+from app.models import DecisionCard, DeferredEvent, DelegationOrder, MonitorEvent
 from app.services.clock import shanghai_now
 from app.services.event_bus import EventBus
 from app.services.live_mode import is_live_only, is_real_flight_event
@@ -98,15 +98,73 @@ class MonitorEngine:
         """清空暂存事件（演示重置时调用，避免旧现场的事件在之后误触发新委托单）。"""
         with self._deferred_lock:
             self._deferred.clear()
+        try:
+            with self._session_factory.begin() as session:
+                session.query(DeferredEvent).delete()
+        except Exception:  # noqa: BLE001
+            logger.exception("清理持久化暂存事件失败（忽略）")
+
+    def _persist_deferred(self, event: dict) -> None:
+        event_id = event.get("event_id")
+        if not event_id:
+            return
+        try:
+            with self._session_factory.begin() as session:
+                exists = session.scalars(
+                    select(DeferredEvent).where(DeferredEvent.event_id == str(event_id))
+                ).first()
+                if exists is None:
+                    session.add(DeferredEvent(event_id=str(event_id), payload=event))
+        except Exception:  # noqa: BLE001
+            logger.exception("持久化免打扰暂存事件失败（忽略）: %s", event_id)
+
+    def _delete_deferred_row(self, event_id: str | None) -> None:
+        if not event_id:
+            return
+        try:
+            with self._session_factory.begin() as session:
+                row = session.scalars(
+                    select(DeferredEvent).where(DeferredEvent.event_id == str(event_id))
+                ).first()
+                if row is not None:
+                    session.delete(row)
+        except Exception:  # noqa: BLE001
+            logger.exception("删除持久化暂存事件失败（忽略）: %s", event_id)
+
+    def _load_deferred_rows(self) -> list[dict]:
+        try:
+            with self._session_factory.begin() as session:
+                rows = session.scalars(
+                    select(DeferredEvent).order_by(DeferredEvent.id.asc())
+                ).all()
+                payloads = [dict(row.payload or {}) for row in rows]
+                for row in rows:
+                    session.delete(row)
+                return payloads
+        except Exception:  # noqa: BLE001
+            logger.exception("读取持久化暂存事件失败（忽略）")
+            return []
+
+    def _clear_deferred_rows(self) -> None:
+        try:
+            with self._session_factory.begin() as session:
+                session.query(DeferredEvent).delete()
+        except Exception:  # noqa: BLE001
+            logger.exception("清理持久化暂存事件失败（忽略）")
 
     def _defer_event(self, event: dict) -> None:
         event_id = event.get("event_id")
+        evicted_id = None
         with self._deferred_lock:
             if event_id and any(e.get("event_id") == event_id for e in self._deferred):
                 return
             if len(self._deferred) >= _MAX_DEFERRED_EVENTS:
-                self._deferred.pop(0)
+                evicted = self._deferred.pop(0)
+                evicted_id = evicted.get("event_id")
             self._deferred.append(event)
+        if evicted_id and evicted_id != event_id:
+            self._delete_deferred_row(evicted_id)
+        self._persist_deferred(event)
 
     def flush_deferred(self) -> int:
         """免打扰结束后补发暂存事件；仍在免打扰时段则原样保留。返回本次补处理的事件数。"""
@@ -115,11 +173,19 @@ class MonitorEngine:
         with self._deferred_lock:
             pending = list(self._deferred)
             self._deferred.clear()
+        if pending:
+            self._clear_deferred_rows()
+        else:
+            # 进程重启后内存队列为空：从 SQLite 恢复未补发的暂存事件
+            pending = self._load_deferred_rows()
         processed = 0
         for index, event in enumerate(pending):
-            if self._in_quiet_hours():  # 补发途中又进入免打扰：剩余事件放回队列
+            if self._in_quiet_hours():  # 补发途中又进入免打扰：剩余事件放回队列（并重新持久化）
+                remaining = pending[index:] + self._deferred
                 with self._deferred_lock:
-                    self._deferred = pending[index:] + self._deferred
+                    self._deferred = remaining
+                for item in remaining:
+                    self._persist_deferred(item)
                 break
             try:
                 latest = event

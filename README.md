@@ -63,7 +63,7 @@
 | **出行陪伴** | 已成交真实机票单自动生成乘机清单（结合目的地天气）、加日历、订票成功/出发前一天/当天提醒；回执审计链完整校验；等待体检/What-if 本地历史估算 |
 | **手机离开页面也能收** | 管理员在 `backend/.env` 配 `NOTIFY_WEBHOOK_URL` 为飞书/Lark、企业微信、钉钉群机器人或自建网关，决策卡与出行提醒会真实外推；否则保持站内 WS + 断线 15 秒轮询兜底 |
 
-**诚实边界**：当前“买票”是**真实比价盯守 + 官方链接直达 + 用户自行官方付款**，不是自动代付/全自动出票（主流 OTA/航司不向个人开放代下单与代付接口，且先问后买、不代付是合规红线）。若真实数据源未启用（`REAL_FLIGHT_ENABLED=false` 或 FlyAI CLI 不可用），用户端表单会明确警告，且不会用演示订单冒充真实结果。日常使用前按 `环境说明.txt` 配好 `.env` 并启动服务即可；真实飞猪价格与官方 `jumpUrl` 链路已用真实查询验证。**含税价说明**：FlyAI 搜索结果不含税费字段，机场建设费与燃油附加费为按公开标准（国内航线成人：民航发展基金 50 元/人/航段，燃油附加费 2026-12-05 起 800 公里及以下 80 元、800 公里以上 150 元/航段）做的本地估算，航段距离按城市球面距离估算、未知城市按长航线保守取值；实际金额以飞猪官方下单页为准，标准调整时请更新 `FLIGHT_*` 配置。
+**诚实边界**：当前“买票”是**真实比价盯守 + 官方链接直达 + 用户自行官方付款**，不是自动代付/全自动出票（主流 OTA/航司不向个人开放代下单与代付接口，且先问后买、不代付是合规红线）。若真实数据源未启用（`REAL_FLIGHT_ENABLED=false` 或 FlyAI CLI 不可用），用户端表单会明确警告，且不会用演示订单冒充真实结果。日常使用前按 `环境说明.txt` 配好 `.env` 并启动服务即可；真实飞猪价格与官方 `jumpUrl` 链路已用真实查询验证。**范围边界**：当前仅支持中国大陆通航城市成人票（国际/港澳台、多程/缺口程、儿童/婴儿票、行李额与退改签规则未建模，非大陆城市会被服务端明确拒绝；灵活日期窗口仅单程最长 14 天）；真实源轮询周期默认 30 分钟，免打扰暂存事件已持久化（重启不丢），早上补发前会重新查价复核，售罄/失效/无法核实的隔夜报价直接丢弃。**含税价说明**：FlyAI 搜索结果不含税费字段，机场建设费与燃油附加费为按公开标准（国内航线成人：民航发展基金 50 元/人/航段，燃油附加费 2026-12-05 起 800 公里及以下 80 元、800 公里以上 150 元/航段）做的本地估算，航段距离按城市球面距离估算、未知城市按长航线保守取值；实际金额以飞猪官方下单页为准，标准调整时请更新 `FLIGHT_*` 配置。
 
 ## 五分钟演示剧本（机票）
 
@@ -116,8 +116,8 @@ C:\miniconda3\envs\dasai\python.exe -X utf8 backend\scripts\smoke_demo.py
 
 ## 工程化与质量保障（详见 `docs/工程化说明.md`）
 
-- **一键质量门禁**：`powershell -ExecutionPolicy Bypass -File scripts\quality.ps1` → 编译检查 + 隔离临时 SQLite 的迁移 upgrade/check + 421 项零网络 pytest + 5 项前端 Node 单元测试 + 前端生产构建 + 浏览器 E2E 冒烟（无头 Chrome/Edge，原始 CDP 零新增依赖）；CI 同样包含 compileall、迁移检查、前端测试与浏览器 E2E，全部只用既有 conda/npm 依赖。
-- **版本化数据库迁移**：`schema_migrations` 记录版本（当前 `0004_roundtrip_payment_and_notify_tracking`）；`python -X utf8 -m app.migrate status|upgrade|check`；SQLite 显式事务性 DDL，失败整批回滚不记版本；新库/旧库统一由 `init_db` 自动建表并应用迁移。
+- **一键质量门禁**：`powershell -ExecutionPolicy Bypass -File scripts\quality.ps1` → 编译检查 + 隔离临时 SQLite 的迁移 upgrade/check + 423 项零网络 pytest + 5 项前端 Node 单元测试 + 前端生产构建 + 浏览器 E2E 冒烟（无头 Chrome/Edge，原始 CDP 零新增依赖）；CI 同样包含 compileall、迁移检查、前端测试与浏览器 E2E，全部只用既有 conda/npm 依赖。
+- **版本化数据库迁移**：`schema_migrations` 记录版本（当前 `0005_deferred_events_table`）；`python -X utf8 -m app.migrate status|upgrade|check`；SQLite 显式事务性 DDL，失败整批回滚不记版本；新库/旧库统一由 `init_db` 自动建表并应用迁移。
 - **可观测性**：每个 HTTP 请求生成/透传 `X-Request-ID`（响应头回写），访问日志只记方法/路径/状态/耗时（不记录凭据与查询串）；错误统一 JSON 信封（保留 `detail`，追加 `error` 与 `request_id`）；`LOG_JSON=true` 输出结构化 JSON 日志；新增 `GET /metrics`（Prometheus 文本：HTTP 请求/耗时、WS 连接、outbox、数据源状态、AI 本地模型可用性，路径归一化避免高基数标签）。
 - **运维探针**：`GET /health` 保持存活探针原契约；新增 `GET /ready` 检查数据库 + 迁移版本，返回 `version / schema_version / real_flight_ready / warnings`（失败 503）。生产环境使用 SQLite 单进程、未配置审计链 HMAC/飞书加密密钥等会在 `warnings` 提示。
 - **通知可靠性**：Webhook / 飞书应用私聊首次失败会写入 `notification_deliveries` 持久化 outbox，清扫器按指数退避自动重试（默认最多 5 次、首次 30s），超过上限标记 dead；管理员端「通知队列」/ `GET /api/ops/outbox` 可查看脱敏队列与手动重试，不阻塞站内通知与主链路。
@@ -190,7 +190,7 @@ C:\miniconda3\envs\dasai\python.exe -X utf8 backend\scripts\smoke_demo.py
 - **AI**：DeepSeek（`deepseek-chat` AI 帮填草稿/行程自然语言增强，JSON mode，失败自动降级；`deepseek-flash` 多模态识别，默认复用 `DEEPSEEK_API_KEY`）· 本地端侧小模型（字符哈希 + 多项逻辑回归意图分类 + 槽位抽取，离线可用）· 可选 OpenAI 兼容视觉模型 · 高德天气（真实世界点缀）· 本地统计学习（价格趋势/时机评分）· AI 调用审计与数字事实护栏
 - **前端**：Vue 3 · Vite（单工程两端 `/u` 用户端 + `/admin` 管理员端，构建产物由后端单端口托管；PWA manifest + 图标）
 - **安全**：匿名用户身份（`users` 表只存口令摘要）+ 资源归属校验 + 首帧 WS 鉴权 + 按 IP 限流 + 入参边界校验
-- **质量**：421 项后端 pytest（LLM/天气/Webhook 全部 MockTransport 零网络，内存 SQLite 零落盘；含 W3 审计链 HMAC/来源健康熔断/等待洞察/通知 outbox/指标/保留期清理/第二数据源故障切换/多设备身份迁移/跨进程锁/往返分程与时间守卫/免打扰复核/价格口径专项测试）+ 5 项前端 Node 单元测试 + 浏览器 E2E 冒烟；`smoke_demo.py` 真实服务冒烟（覆盖审计链、来源健康、等待体检、我的数据导出/删除、指标、outbox、分页、身份校验）；GitHub Actions CI（后端测试 + 冒烟 + 前端测试 + 浏览器 E2E + 前端构建）
+- **质量**：423 项后端 pytest（LLM/天气/Webhook 全部 MockTransport 零网络，内存 SQLite 零落盘；含 W3 审计链 HMAC/来源健康熔断/等待洞察/通知 outbox/指标/保留期清理/第二数据源故障切换/多设备身份迁移/跨进程锁/往返分程与时间守卫/免打扰复核/价格口径专项测试）+ 5 项前端 Node 单元测试 + 浏览器 E2E 冒烟；`smoke_demo.py` 真实服务冒烟（覆盖审计链、来源健康、等待体检、我的数据导出/删除、指标、outbox、分页、身份校验）；GitHub Actions CI（后端测试 + 冒烟 + 前端测试 + 浏览器 E2E + 前端构建）
 - **交互入口（Demo 样例）**：手机 H5/PWA + PC 管理端 + 飞书/Lark 群机器人推送；重点是交互适配器层（统一契约/渠道身份绑定/入站回调基座/扩展开发指南待 W1–W4 完善），开发者可扩展到任意交互界面
 - **扩展性**：票务/餐厅等品类引擎已验证（跨品类 mock 保留），本次聚焦机票深耕
 

@@ -85,6 +85,19 @@ def _migrate_roundtrip_payment_and_notify_tracking(conn: Connection) -> None:
     )
 
 
+def _migrate_deferred_events_table(conn: Connection) -> None:
+    """0005：免打扰暂存事件持久化表（重启不丢；新库已由模型建表，此迁移幂等）。"""
+    conn.execute(
+        text(
+            "CREATE TABLE IF NOT EXISTS deferred_events ("
+            "id INTEGER PRIMARY KEY, "
+            "event_id VARCHAR(64) NOT NULL UNIQUE, "
+            "payload JSON, "
+            "created_at DATETIME)"
+        )
+    )
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(version=BASELINE_VERSION, name="baseline schema managed by SQLAlchemy models"),
     Migration(
@@ -101,6 +114,11 @@ MIGRATIONS: tuple[Migration, ...] = (
         version="0004_roundtrip_payment_and_notify_tracking",
         name="round-trip leg progress + payment deadline + notification dedupe context",
         apply=_migrate_roundtrip_payment_and_notify_tracking,
+    ),
+    Migration(
+        version="0005_deferred_events_table",
+        name="persist quiet-hours deferred candidate events",
+        apply=_migrate_deferred_events_table,
     ),
 )
 
