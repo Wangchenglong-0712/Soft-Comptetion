@@ -24,7 +24,7 @@ export const CABIN_LABEL = { economy: '经济舱', business: '商务舱', first:
 export const CONDITION_ORDER = [
   'route', 'round_trip', 'date', 'date_start', 'date_end',
   'back_route', 'back_date', 'time_pref', 'direct_only', 'cabin',
-  'airline', 'flight_no', 'live_only',
+  'airline', 'flight_no', 'arrive_before', 'max_duration_hours', 'live_only',
 ]
 
 export const CONDITION_LABEL = {
@@ -40,6 +40,8 @@ export const CONDITION_LABEL = {
   cabin: '舱等',
   airline: '航司',
   flight_no: '航班号',
+  arrive_before: '最晚到达',
+  max_duration_hours: '最长总时长',
   live_only: '仅真实数据',
 }
 
@@ -61,6 +63,8 @@ export function formatConditionValue(key, raw) {
     return formatDate(value, '—')
   }
   if (key === 'flight_no') return value.replace(/,/g, '、')
+  if (key === 'arrive_before') return `${value} 前到达`
+  if (key === 'max_duration_hours') return `全程 ≤${value} 小时`
   return value
 }
 
@@ -83,6 +87,8 @@ export function prefParts(c) {
   if (c.cabin) parts.push(CABIN_LABEL[c.cabin] || c.cabin)
   if (c.airline) parts.push(c.airline)
   if (c.flight_no) parts.push(String(c.flight_no).replace(/,/g, '、'))
+  if (c.arrive_before) parts.push(`${c.arrive_before} 前到`)
+  if (c.max_duration_hours) parts.push(`全程≤${c.max_duration_hours}小时`)
   return parts
 }
 

@@ -115,7 +115,7 @@ def build_runtime(
 
     bus = EventBus()
     ws_manager = ConnectionManager()
-    ws_notifier = WSNotifier(ws_manager)
+    ws_notifier = WSNotifier(ws_manager, session_factory=session_factory)
     outbox = OutboxService(
         session_factory,
         base_backoff_seconds=settings.notification_outbox_base_backoff_seconds,

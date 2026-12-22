@@ -79,7 +79,7 @@ function diffText(c) {
       <ul>
         <li v-for="c in card.comparisons" :key="c.flight_no + c.depart_time" class="cmp-row">
           <span class="cmp-flight">{{ c.flight_no }}<em v-if="c.airline"> {{ c.airline }}</em></span>
-          <span class="cmp-time">{{ c.depart_time }}</span>
+          <span class="cmp-time">{{ c.depart_time }}<template v-if="c.arr_time">-{{ c.arr_time }}</template><template v-if="c.stops > 0"> · {{ c.stops }}次经停/中转</template><template v-else-if="c.journey_type && c.journey_type !== '直达'"> · {{ c.journey_type }}</template></span>
           <span class="cmp-price">¥{{ c.price }}</span>
           <span class="cmp-diff" :class="{ up: c.diff > 0, down: c.diff < 0 }">{{ diffText(c) }}</span>
         </li>

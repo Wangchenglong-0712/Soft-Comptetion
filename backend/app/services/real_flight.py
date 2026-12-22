@@ -73,6 +73,25 @@ def _to_int(value) -> int | None:
         return None
 
 
+def _to_minutes(value) -> int | None:
+    """'HH:MM' → 当日分钟数；非法返回 None。"""
+    text = str(value or "").strip()
+    if ":" not in text:
+        return None
+    try:
+        hour, minute = (int(x) for x in text.split(":", 1))
+    except (TypeError, ValueError):
+        return None
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        return None
+    return hour * 60 + minute
+
+
+def segment_dep_time(seg: dict) -> str:
+    """兼容不同字段名的起飞时间（FlyAI 不同版本可能返回 departDateTime/segDepartTime）。"""
+    return str(seg.get("departDateTime") or seg.get("departTime") or "")
+
+
 class FlyAISource:
     """飞猪 FlyAI CLI 封装：search-flight → 结构化航班列表（price = 含税估算价，另附票面价与税费明细）。"""
 
@@ -148,6 +167,7 @@ class FlyAISource:
         if not segments:
             return None
         seg = segments[0]
+        last_seg = segments[-1]
         ticket_price = _to_int(item.get("ticketPrice"))
         if ticket_price is None or ticket_price <= 0:
             return None
@@ -161,13 +181,46 @@ class FlyAISource:
         ]
         rule = fee_rule or FlightFeeRule()
         fees = compute_flight_fees(ticket_price, fee_segments, rule)
-        dep_dt = str(seg.get("depDateTime") or "")
+        dep_dt = str(seg.get("depDateTime") or segment_dep_time(seg) or "")
+        duration_min = _to_int(journeys[0].get("totalDuration")) or 0
+        arr_dt_text = str(last_seg.get("arrDateTime") or last_seg.get("arrivalDateTime") or "")
+        arr_time = arr_dt_text[11:16] if len(arr_dt_text) >= 16 else ""
+        if not arr_time and dep_dt and duration_min:
+            try:
+                arr_time = (
+                    datetime.strptime(dep_dt[:19], "%Y-%m-%d %H:%M:%S")
+                    + timedelta(minutes=duration_min)
+                ).strftime("%H:%M")
+            except ValueError:
+                arr_time = ""
+        layover_min: int | None = None
+        if len(segments) > 1:
+            gaps: list[int] = []
+            for prev, nxt in zip(segments, segments[1:]):
+                prev_arr = str(prev.get("arrDateTime") or "")
+                next_dep = str(nxt.get("depDateTime") or "")
+                try:
+                    gaps.append(
+                        int(
+                            (
+                                datetime.fromisoformat(next_dep[:19])
+                                - datetime.fromisoformat(prev_arr[:19])
+                            ).total_seconds()
+                            // 60
+                        )
+                    )
+                except ValueError:
+                    gaps = []
+                    break
+            if gaps:
+                layover_min = max(0, sum(gaps))
         breakdown = rule.include_fees
         return {
             "flight_no": str(seg.get("marketingTransportNo") or ""),
             "airline": str(seg.get("marketingTransportName") or "").replace("|", "/"),
             "journey_type": str(journeys[0].get("journeyType") or ""),
             "depart_time": dep_dt[11:16] if len(dep_dt) >= 16 else "",
+            "arr_time": arr_time,
             "date": dep_dt[:10] or fallback_date,
             # price = 用于预算比较/提醒/落库的最终口径：默认含税估算价（ticket_price + 两项费用）
             "price": fees.final_price,
@@ -176,9 +229,27 @@ class FlyAISource:
             "fuel_surcharge": fees.fuel_surcharge if breakdown else None,
             "seats": _to_int(seg.get("quantity")) or 0,
             "cabin_class": str(seg.get("seatClassName") or ""),
-            "duration_min": _to_int(journeys[0].get("totalDuration")) or 0,
-            "dep_airport": str(seg.get("depStationName") or ""),
-            "arr_airport": str(seg.get("arrStationName") or ""),
+            "duration_min": duration_min,
+            "stops": max(0, len(segments) - 1),
+            "layover_min": layover_min,
+            "dep_airport": str(
+                seg.get("depStationName") or seg.get("depAirportName") or ""
+            ),
+            "arr_airport": str(
+                last_seg.get("arrStationName") or last_seg.get("arrAirportName") or ""
+            ),
+            "segments": [
+                {
+                    "flight_no": str(s.get("marketingTransportNo") or ""),
+                    "dep_airport": str(s.get("depStationName") or s.get("depCityName") or ""),
+                    "arr_airport": str(s.get("arrStationName") or s.get("arrCityName") or ""),
+                    "dep_time": str(s.get("depDateTime") or "")[11:16],
+                    "arr_time": str(
+                        s.get("arrDateTime") or s.get("arrivalDateTime") or ""
+                    )[11:16],
+                }
+                for s in segments
+            ],
             "booking_url": str(item.get("jumpUrl") or ""),
         }
 
@@ -258,11 +329,28 @@ class HttpFlightSource:
             ticket_out = airport_fee = fuel = None
         if price <= 0:
             return None
+        duration_min = _to_int(self._first(item, "duration_min", "duration", "totalDuration")) or 0
+        stops_raw = self._first(item, "stops", "stop_count")
+        if stops_raw is None:
+            stops = 0 if journey_type == "直达" else None
+        else:
+            stops = max(0, _to_int(stops_raw) or 0)
+        arr_time_raw = str(self._first(item, "arr_time", "arrival_time", "arrTime") or "")
+        arr_time = arr_time_raw[11:16] if len(arr_time_raw) >= 16 else arr_time_raw[:5]
+        if not arr_time and depart_time and duration_min:
+            try:
+                arr_time = (
+                    datetime.strptime(f"2000-01-01 {depart_time}", "%Y-%m-%d %H:%M")
+                    + timedelta(minutes=duration_min)
+                ).strftime("%H:%M")
+            except ValueError:
+                arr_time = ""
         return {
             "flight_no": flight_no,
             "airline": str(self._first(item, "airline", "marketingTransportName") or "").replace("|", "/"),
             "journey_type": journey_type,
             "depart_time": depart_time,
+            "arr_time": arr_time,
             "date": date_value,
             "price": price,
             "ticket_price": ticket_out,
@@ -270,7 +358,9 @@ class HttpFlightSource:
             "fuel_surcharge": fuel,
             "seats": seats,
             "cabin_class": cabin,
-            "duration_min": _to_int(self._first(item, "duration_min", "duration", "totalDuration")) or 0,
+            "duration_min": duration_min,
+            "stops": stops,
+            "layover_min": _to_int(self._first(item, "layover_min", "layoverMin")),
             "dep_airport": origin,
             "arr_airport": dest,
             "booking_url": str(self._first(item, "booking_url", "bookingUrl", "jumpUrl") or ""),
@@ -604,6 +694,8 @@ class RealFlightPoller:
                     "last_flight": order.last_notified_flight,
                     "last_card_status": latest_card.status.value if latest_card else None,
                     "cooldown_seconds": self._re_alert_cooldown_seconds,
+                    "arrive_before": cond.get("arrive_before"),
+                    "max_duration_hours": cond.get("max_duration_hours"),
                 }
                 if is_round_trip(order):
                     out_date = str(cond.get("date") or "")
@@ -687,6 +779,26 @@ class RealFlightPoller:
             fa = str(flight.get("airline") or "")
             if not airline_matches(airline, fa):
                 return False
+        max_duration_hours = _to_int(leg.get("max_duration_hours"))
+        if max_duration_hours:
+            duration_min = _to_int(flight.get("duration_min")) or 0
+            if duration_min > 0 and duration_min > max_duration_hours * 60:
+                return False
+        arrive_before = leg.get("arrive_before")
+        if arrive_before:
+            deadline = _to_minutes(arrive_before)
+            dep = _to_minutes(str(flight.get("depart_time") or "")[:5])
+            arr = _to_minutes(str(flight.get("arr_time") or "")[:5])
+            duration_min = _to_int(flight.get("duration_min")) or 0
+            if deadline is not None and dep is not None:
+                if duration_min > 0:
+                    arrival_total = dep + duration_min
+                elif arr is not None:
+                    arrival_total = arr + (1440 if arr < dep else 0)
+                else:
+                    arrival_total = None
+                if arrival_total is not None and arrival_total > deadline:
+                    return False
         pref = leg["time_pref"]
         if pref:
             lo, hi = _TIME_WINDOWS.get(pref, (0, 24))
@@ -974,7 +1086,11 @@ class RealFlightPoller:
             "price": flight["price"],
             "seats": flight["seats"],
             "depart_time": flight["depart_time"],
+            "arr_time": flight.get("arr_time") or "",
             "duration_min": flight["duration_min"],
+            "stops": flight.get("stops"),
+            "layover_min": flight.get("layover_min"),
+            "segments": flight.get("segments") or [],
             "airline": flight["airline"],
             "journey_type": flight.get("journey_type") or "",
             "cabin_class": flight.get("cabin_class") or "",
@@ -987,6 +1103,9 @@ class RealFlightPoller:
                 {
                     "flight_no": c["flight_no"],
                     "depart_time": c["depart_time"],
+                    "arr_time": c.get("arr_time") or "",
+                    "duration_min": c.get("duration_min") or 0,
+                    "stops": c.get("stops"),
                     "price": c["price"],
                     "seats": c["seats"],
                     "airline": c.get("airline") or "",

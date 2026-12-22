@@ -102,6 +102,16 @@ class RuleEngine:
                 bits.append(str(flight_no))
             if journey and journey != "直达":
                 bits.append(str(journey))
+            duration_min = payload.get("duration_min")
+            if isinstance(duration_min, (int, float)) and duration_min > 0:
+                hours, minutes = divmod(int(duration_min), 60)
+                bits.append(f"全程约{hours}小时{minutes}分" if hours else f"全程约{minutes}分钟")
+            stops = payload.get("stops")
+            if isinstance(stops, int) and stops > 0 and (not journey or journey == "直达"):
+                bits.append(f"经停/中转{stops}次")
+            arr_time = payload.get("arr_time")
+            if arr_time:
+                bits.append(f"{arr_time} 到达")
             if bits:
                 reasons.append("航班 " + " ".join(bits))
 

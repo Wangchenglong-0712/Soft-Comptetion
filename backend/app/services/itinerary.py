@@ -27,9 +27,7 @@ def collect_bookings(session, order: DelegationOrder) -> list[dict]:
             return []
         paid = set()
 
-    cards = session.scalars(
-        select_confirmed_cards(order.id)
-    ).all()
+    cards = session.scalars(select_confirmed_cards(order.id)).all()
     bookings: dict[tuple, dict] = {}
     for card in cards:
         event = session.get(MonitorEvent, card.event_id)
@@ -39,8 +37,6 @@ def collect_bookings(session, order: DelegationOrder) -> list[dict]:
             leg = leg_for_event(order, payload)
             if leg not in paid:
                 continue
-        elif not leg_for_event(order, payload):
-            leg = None
         date_value = str(payload.get("date") or cond.get("date") or "")
         if not date_value and leg == "back":
             date_value = str(cond.get("back_date") or "")

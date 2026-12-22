@@ -140,6 +140,9 @@ class CardGenerator:
                 comparison = {
                     "flight_no": alt_no,
                     "depart_time": alt.get("depart_time") or "",
+                    "arr_time": alt.get("arr_time") or "",
+                    "duration_min": int(alt.get("duration_min") or 0),
+                    "stops": alt.get("stops"),
                     "price": alt_price,
                     "seats": int(alt.get("seats") or 0),
                     "diff": alt_price - price,

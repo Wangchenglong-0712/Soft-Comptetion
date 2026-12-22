@@ -1,4 +1,4 @@
-"""WebSocket 连接管理与实时广播桥（两端分离：管理员端 / 用户端）。
+﻿"""WebSocket 连接管理与实时广播桥（两端分离：管理员端 / 用户端）。
 
 - 管理员端连接（首帧鉴权为管理员）收全部消息：事件流、拦截审计、卡片、提醒、巡检；
 - 用户端连接（首帧鉴权为用户）只收属于自己的消息：决策卡、提醒、订单变更；
@@ -13,6 +13,7 @@ import logging
 from fastapi import WebSocket
 
 from app.models import DecisionCard, DelegationOrder
+from app.services.share_recipients import order_recipient_ids
 
 logger = logging.getLogger(__name__)
 
@@ -39,15 +40,23 @@ class ConnectionManager:
         self._active.pop(websocket, None)
 
     async def broadcast(
-        self, message: dict, *, admin_only: bool = False, user_id: str | None = None
+        self,
+        message: dict,
+        *,
+        admin_only: bool = False,
+        user_id: str | None = None,
+        user_ids: set[str] | list[str] | None = None,
     ) -> int:
-        """按角色投递：admin_only 只发管理员；带 user_id 发管理员 + 该用户；都不带发全部。"""
+        """按角色投递：admin_only 只发管理员；user_id/user_ids 发管理员 + 对应用户；都不带发全部。"""
         delivered = 0
         dead: list[WebSocket] = []
+        targets = set(user_ids) if user_ids is not None else None
         for websocket, (is_admin, uid) in list(self._active.items()):
             if admin_only and not is_admin:
                 continue
             if user_id is not None and not (is_admin or uid == user_id):
+                continue
+            if targets is not None and not (is_admin or uid in targets):
                 continue
             try:
                 await websocket.send_json(message)
@@ -71,9 +80,10 @@ class ConnectionManager:
 class WSNotifier:
     """实现 Notifier 协议；另提供事件流/卡片状态广播（按角色路由）。"""
 
-    def __init__(self, manager: ConnectionManager) -> None:
+    def __init__(self, manager: ConnectionManager, session_factory=None) -> None:
         self._manager = manager
         self._loop: asyncio.AbstractEventLoop | None = None
+        self._session_factory = session_factory
 
     def bind_loop(self, loop: asyncio.AbstractEventLoop) -> None:
         """应用 lifespan 启动时绑定事件循环。"""
@@ -81,10 +91,13 @@ class WSNotifier:
 
     # ---- Notifier 协议 ----
 
+    def _recipients(self, order: DelegationOrder) -> list[str]:
+        return order_recipient_ids(self._session_factory, order)
+
     def notify(self, order: DelegationOrder, card: DecisionCard) -> None:
         self._push(
             {"type": "card", "card": self._card_payload(card, order)},
-            user_id=order.user_id,
+            user_ids=self._recipients(order),
         )
 
     def notify_blocked(self, order: DelegationOrder, event: dict, violations: list[str]) -> None:
@@ -115,7 +128,7 @@ class WSNotifier:
                 "order_id": order.id,
                 "order_status": order.status.value,
             },
-            user_id=order.user_id,
+            user_ids=self._recipients(order),
         )
 
     def push_deadline_warning(self, order: DelegationOrder, hours_left: float) -> None:
@@ -127,7 +140,7 @@ class WSNotifier:
                 "target": order.target,
                 "hours_left": hours_left,
             },
-            user_id=order.user_id,
+            user_ids=self._recipients(order),
         )
 
     def push_order_update(self, order: DelegationOrder) -> None:
@@ -138,7 +151,7 @@ class WSNotifier:
                 "order_id": order.id,
                 "order_status": order.status.value,
             },
-            user_id=order.user_id,
+            user_ids=self._recipients(order),
         )
 
     def push_insight(self, order: DelegationOrder, report: dict) -> None:
@@ -150,7 +163,7 @@ class WSNotifier:
                 "target": order.target,
                 "report": report,
             },
-            user_id=order.user_id,
+            user_ids=self._recipients(order),
         )
 
     def push_source_alert(self, alert: dict) -> None:
@@ -166,7 +179,7 @@ class WSNotifier:
                 "target": order.target,
                 "days_left": days_left,
             },
-            user_id=order.user_id,
+            user_ids=self._recipients(order),
         )
 
     def notify_reminder(self, order: DelegationOrder, reminder: dict) -> None:
@@ -180,7 +193,7 @@ class WSNotifier:
                     **reminder,
                 },
             },
-            user_id=order.user_id,
+            user_ids=self._recipients(order),
         )
 
     # ---- 内部 ----
@@ -200,12 +213,20 @@ class WSNotifier:
         }
 
     def _push(
-        self, message: dict, *, admin_only: bool = False, user_id: str | None = None
+        self,
+        message: dict,
+        *,
+        admin_only: bool = False,
+        user_id: str | None = None,
+        user_ids: list[str] | set[str] | None = None,
     ) -> None:
         loop = self._loop
         if loop is None or loop.is_running() is False:
             logger.debug("WS 未绑定事件循环，跳过广播: %s", message.get("type"))
             return
         asyncio.run_coroutine_threadsafe(
-            self._manager.broadcast(message, admin_only=admin_only, user_id=user_id), loop
+            self._manager.broadcast(
+                message, admin_only=admin_only, user_id=user_id, user_ids=user_ids
+            ),
+            loop,
         )

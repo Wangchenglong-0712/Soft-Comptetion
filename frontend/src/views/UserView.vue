@@ -107,6 +107,8 @@ function emptyCreateForm() {
     cabin: '',
     airline: '',
     flightNo: '',
+    arriveBefore: '',
+    maxDurationHours: '',
     validUntil: addDaysIso(today, 7),
   }
 }
@@ -125,6 +127,8 @@ function emptyEditForm() {
     cabin: '',
     airline: '',
     flightNo: '',
+    arriveBefore: '',
+    maxDurationHours: '',
     validUntil: '',
   }
 }
@@ -777,6 +781,8 @@ const createSummary = computed(() => {
   if (f.cabin) parts.push(CABIN_LABEL[f.cabin] || f.cabin)
   if (f.airline) parts.push(f.airline)
   if (String(f.flightNo || '').trim()) parts.push(String(f.flightNo).trim().toUpperCase())
+  if (f.arriveBefore) parts.push(`${f.arriveBefore} 前到达`)
+  if (f.maxDurationHours) parts.push(`全程≤${f.maxDurationHours}小时`)
   parts.push(`${f.quantity || '—'} 张`)
   parts.push(f.budget !== '' && f.budget != null ? `预算 ¥${f.budget}/张` : '不限预算')
   return parts.join(' · ')
@@ -857,6 +863,16 @@ function buildCreateSpec() {
   if (f.directOnly) conditions.direct_only = 'true'
   if (f.cabin) conditions.cabin = f.cabin
   if (f.airline) conditions.airline = String(f.airline).trim()
+  const arriveBefore = String(f.arriveBefore || '').trim()
+  if (arriveBefore) {
+    if (!/^([01]?\d|2[0-3]):[0-5]\d$/.test(arriveBefore)) throw new Error('最晚到达时间格式应为 HH:MM')
+    conditions.arrive_before = arriveBefore.padStart(5, '0')
+  }
+  if (f.maxDurationHours !== '' && f.maxDurationHours != null) {
+    const hours = Number(f.maxDurationHours)
+    if (!Number.isInteger(hours) || hours < 1 || hours > 48) throw new Error('最长总时长请输入 1–48 的整数（小时）')
+    conditions.max_duration_hours = String(hours)
+  }
   return {
     target,
     category: 'flight',
@@ -1079,6 +1095,8 @@ function openEdit(order) {
     editForm.cabin = c.cabin || ''
     editForm.airline = c.airline || ''
     editForm.flightNo = c.flight_no || ''
+    editForm.arriveBefore = c.arrive_before || ''
+    editForm.maxDurationHours = c.max_duration_hours || ''
   } else {
     editForm.date = c.date || ''
   }
@@ -1097,6 +1115,7 @@ function formatChanges(changes) {
     budget_max: '预算', quantity: '数量', date: '出发日期', date_start: '起始日', date_end: '结束日',
     time_pref: '时段', direct_only: '只看直飞', cabin: '舱等', airline: '航司',
     flight_no: '航班号', valid_until: '有效期', back_date: '回程',
+    arrive_before: '最晚到达', max_duration_hours: '最长总时长(小时)',
   }
   const val = (k, v) => {
     if (v === null || v === undefined) return '不限'
@@ -1162,6 +1181,16 @@ function buildEditPatch() {
     if (newAirline !== (c.airline || '')) patch.airline = newAirline || null
     const flightNos = parseFlightNos(editForm.flightNo).join(',')
     if (flightNos !== String(c.flight_no || '').toUpperCase()) patch.flight_no = flightNos || null
+    const arriveBefore = String(editForm.arriveBefore || '').trim()
+    if (arriveBefore && !/^([01]?\d|2[0-3]):[0-5]\d$/.test(arriveBefore)) throw new Error('最晚到达时间格式应为 HH:MM')
+    const normalizedArrive = arriveBefore ? arriveBefore.padStart(5, '0') : ''
+    if (normalizedArrive !== String(c.arrive_before || '')) patch.arrive_before = normalizedArrive || null
+    const maxDurRaw = editForm.maxDurationHours === '' || editForm.maxDurationHours == null ? '' : String(editForm.maxDurationHours).trim()
+    if (maxDurRaw) {
+      const hours = Number(maxDurRaw)
+      if (!Number.isInteger(hours) || hours < 1 || hours > 48) throw new Error('最长总时长请输入 1–48 的整数（小时）')
+    }
+    if (maxDurRaw !== String(c.max_duration_hours || '')) patch.max_duration_hours = maxDurRaw || null
   } else {
     if (!editForm.date) throw new Error('请选择日期')
     if (editForm.date < today) throw new Error('日期不能早于今天')
@@ -1246,6 +1275,8 @@ function applyDraftSpecToForm(spec) {
   if (c.direct_only === 'true') createForm.directOnly = true
   if (c.cabin) createForm.cabin = String(c.cabin)
   if (c.airline) createForm.airline = String(c.airline)
+  if (c.arrive_before) createForm.arriveBefore = String(c.arrive_before)
+  if (c.max_duration_hours) createForm.maxDurationHours = String(c.max_duration_hours)
   if (spec.budget_max != null) createForm.budget = String(spec.budget_max)
   if (spec.quantity != null) createForm.quantity = Number(spec.quantity)
   const validDate = localDateFromUtcIso(spec.valid_until)
@@ -1865,7 +1896,7 @@ onUnmounted(() => {
           <span class="pay-pill">已帮你锁价</span>
           <span class="pay-amt">¥{{ po.payment.total }}<span class="pay-unit">（{{ po.payment.quantity }} 张）</span></span>
         </div>
-        <p class="pay-tip">{{ po.target }} · 请到飞猪官方页面完成下单并付款（在官方页面提交订单后平台通常会短暂保留座位/价格，以页面为准；AI 不会替你付钱）</p>
+        <p class="pay-tip">{{ po.target }} · 请到飞猪官方页面完成下单并付款（在官方页面提交订单后平台通常会短暂保留座位/价格，以页面为准；AI 不会替你付钱）<template v-if="po.payment.leg"> · {{ po.payment.leg === 'back' ? '回程' : '去程' }}</template><template v-if="po.payment.deadline_local"> · 请在 {{ po.payment.deadline_local }} 前完成付款，超时自动释放回蹲守</template></p>
         <a class="btn green block" :href="po.payment.url" target="_blank" rel="noopener">去飞猪官方付款 →</a>
         <input
           v-model.trim="payOrderNos[po.id]"
@@ -2123,7 +2154,16 @@ onUnmounted(() => {
                 <label for="f-flightno">指定航班号（可选）</label>
                 <input id="f-flightno" v-model.trim="createForm.flightNo" type="text" maxlength="80" placeholder="如 MU5108，多个用逗号" />
               </div>
+              <div class="field">
+                <label for="f-arrive">最晚到达时间（可选）</label>
+                <input id="f-arrive" v-model="createForm.arriveBefore" type="time" />
+              </div>
+              <div class="field">
+                <label for="f-duration">最长总时长（小时，可选）</label>
+                <input id="f-duration" v-model="createForm.maxDurationHours" type="number" inputmode="numeric" min="1" max="48" step="1" placeholder="留空 = 不限" />
+              </div>
             </div>
+            <p class="form-hint">当前仅支持中国大陆成人票（不含儿童/婴儿票、行李额与退改签规则）。</p>
             <label class="check-row">
               <input v-model="createForm.directOnly" type="checkbox" />
               <span>只看直飞（不接受中转）</span>
@@ -2244,6 +2284,14 @@ onUnmounted(() => {
               <div class="field">
                 <label for="e-flightno">指定航班号（可选）</label>
                 <input id="e-flightno" v-model.trim="editForm.flightNo" type="text" maxlength="80" placeholder="留空 = 不限航班" />
+              </div>
+              <div class="field">
+                <label for="e-arrive">最晚到达时间（可选）</label>
+                <input id="e-arrive" v-model="editForm.arriveBefore" type="time" />
+              </div>
+              <div class="field">
+                <label for="e-duration">最长总时长（小时，可选）</label>
+                <input id="e-duration" v-model="editForm.maxDurationHours" type="number" inputmode="numeric" min="1" max="48" step="1" placeholder="留空 = 不限" />
               </div>
             </div>
             <label class="check-row">

@@ -35,6 +35,7 @@ from app.models import (
 )
 from app.services.clock import now_utc, utc_to_local
 from app.services.flight_fees import PRICE_BASIS_FINAL
+from app.services.price_history import airline_matches
 
 logger = logging.getLogger(__name__)
 
@@ -256,7 +257,7 @@ def _evaluate_candidate(scenario: Scenario, cand: HistoryCandidate) -> list[str]
         blocked.add("direct")
     want_airline = str(cond.get("airline") or "")
     if want_airline and cand.airline:
-        if want_airline not in cand.airline and cand.airline not in want_airline:
+        if not airline_matches(want_airline, cand.airline):
             blocked.add("airline")
     cabin_cn = _CABIN_CN.get(str(cond.get("cabin") or ""))
     if cabin_cn and cand.cabin_class and cabin_cn not in cand.cabin_class:

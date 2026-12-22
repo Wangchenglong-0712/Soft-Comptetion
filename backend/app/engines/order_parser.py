@@ -494,6 +494,7 @@ class OrderParser:
         str_keys = {
             "date", "date_start", "date_end", "time_pref", "direct_only", "cabin",
             "airline", "flight_no", "route", "back_date", "back_route", "round_trip",
+            "arrive_before", "max_duration_hours",
         }
         patch: dict[str, Any] = {}
         for key, value in raw.items():

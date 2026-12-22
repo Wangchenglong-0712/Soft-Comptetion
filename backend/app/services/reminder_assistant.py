@@ -386,12 +386,16 @@ class ReminderAssistant:
 
     # ---------- 天气 ----------
 
-    def _weather_brief(self, order: DelegationOrder, trip_date: str | None) -> str | None:
+    def _weather_brief(
+        self, order: DelegationOrder, trip_date: str | None, leg_label: str = ""
+    ) -> str | None:
         """目的地天气摘要（仅高德预报范围 ±4 天内查询，失败/未配置返回 None）。"""
         client = self._weather_client
         if client is None or not trip_date:
             return None
-        adcode = route_destination_adcode((order.conditions or {}).get("route"))
+        cond = order.conditions or {}
+        route = cond.get("back_route") if leg_label == "回程" else cond.get("route")
+        adcode = route_destination_adcode(route)
         if not adcode:
             return None
         try:
@@ -423,7 +427,8 @@ class ReminderAssistant:
         """在给定事务内幂等同步清单：新增缺失项、刷新文案/排序、保留已勾选状态。"""
         trips = resolve_trip_dates(session, order)
         primary_date = trips[0]["date"] if trips else None
-        weather_brief = self._weather_brief(order, primary_date)
+        primary_label = trips[0].get("label", "") if trips else ""
+        weather_brief = self._weather_brief(order, primary_date, primary_label)
         specs = build_reminder_specs(order, weather_brief)
         generated_keys = {s["item_key"] for s in specs}
 
@@ -643,6 +648,8 @@ class ReminderAssistant:
                         return False  # 已起飞不再补发“出发当天”提醒
 
                 rows, weather_brief, _trips = self.ensure_checklist(session, order)
+                if stage in ("eve", "day"):
+                    weather_brief = self._weather_brief(order, trip_date, leg_label)
                 total = len(rows)
                 done_count = sum(1 for r in rows if r.done)
                 reminder = _build_reminder_message(

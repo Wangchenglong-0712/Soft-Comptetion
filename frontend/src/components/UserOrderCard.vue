@@ -45,6 +45,18 @@ const canRefresh = computed(
 const canShare = computed(() => ACTIVE.includes(props.order.status))
 const canEdit = computed(() => CAN_EDIT.includes(props.order.status))
 const canCancel = computed(() => CAN_CANCEL.includes(props.order.status))
+const legProgressText = computed(() => {
+  const c = props.order.conditions || {}
+  if (c.round_trip !== '1') return ''
+  const p = props.order.leg_progress || {}
+  return `去程已付 ${p.out || 0} 张 · 回程已付 ${p.back || 0} 张`
+})
+const hasBookedLegs = computed(() => {
+  if (props.order.status === 'executed') return true
+  const c = props.order.conditions || {}
+  const p = props.order.leg_progress || {}
+  return c.round_trip === '1' && ((p.out || 0) > 0 || (p.back || 0) > 0)
+})
 </script>
 
 <template>
@@ -53,6 +65,7 @@ const canCancel = computed(() => CAN_CANCEL.includes(props.order.status))
       <div class="o-main">
         <div class="o-title">{{ order.target }}</div>
         <div class="o-meta">{{ orderMeta(order) }}</div>
+        <div v-if="legProgressText" class="o-meta">{{ legProgressText }}</div>
       </div>
       <StatusBadge :status="order.status" />
     </div>
@@ -79,13 +92,13 @@ const canCancel = computed(() => CAN_CANCEL.includes(props.order.status))
       </template>
       <template v-else>
         <button
-          v-if="order.status === 'executed' && isFlight"
+          v-if="hasBookedLegs && isFlight"
           class="link-btn"
           @click="emit('reminders', order)"
         >提醒助手{{ reminderSummary ? ` ${reminderSummary}` : '' }}</button>
         <button v-if="isFlight" class="link-btn" @click="emit('forecast', order)">AI 时机预测</button>
         <button v-if="isFlight" class="link-btn" @click="emit('trip-plan', order)">AI 行程规划</button>
-        <button v-if="order.status === 'executed'" class="link-btn" @click="emit('calendar', order)">加日历</button>
+        <button v-if="hasBookedLegs" class="link-btn" @click="emit('calendar', order)">加日历</button>
         <button v-if="isFlight" class="link-btn" @click="emit('toggle-trend', order)">
           {{ expandedTrend ? '收起走势' : '看价格走势' }}
         </button>

@@ -1,4 +1,4 @@
-# 「望航」WingWatch —— 把无聊的守候外包出去
+﻿# 「望航」WingWatch —— 把无聊的守候外包出去
 
 > 赛题：AI 融入日常——面向移动终端的系统级智能体验创新
 > 聚焦场景：**机票价格蹲守**——价格天天变、余票随时没、时段各有偏好，最适合"望航"的长事务监视
@@ -116,8 +116,8 @@ C:\miniconda3\envs\dasai\python.exe -X utf8 backend\scripts\smoke_demo.py
 
 ## 工程化与质量保障（详见 `docs/工程化说明.md`）
 
-- **一键质量门禁**：`powershell -ExecutionPolicy Bypass -File scripts\quality.ps1` → 编译检查 + 隔离临时 SQLite 的迁移 upgrade/check + 395 项零网络 pytest + 5 项前端 Node 单元测试 + 前端生产构建 + 浏览器 E2E 冒烟（无头 Chrome/Edge，原始 CDP 零新增依赖）；CI 同样包含 compileall、迁移检查、前端测试与浏览器 E2E，全部只用既有 conda/npm 依赖。
-- **版本化数据库迁移**：`schema_migrations` 记录版本（当前 `0003_audit_chain_hmac_signature`）；`python -X utf8 -m app.migrate status|upgrade|check`；SQLite 显式事务性 DDL，失败整批回滚不记版本；新库/旧库统一由 `init_db` 自动建表并应用迁移。
+- **一键质量门禁**：`powershell -ExecutionPolicy Bypass -File scripts\quality.ps1` → 编译检查 + 隔离临时 SQLite 的迁移 upgrade/check + 421 项零网络 pytest + 5 项前端 Node 单元测试 + 前端生产构建 + 浏览器 E2E 冒烟（无头 Chrome/Edge，原始 CDP 零新增依赖）；CI 同样包含 compileall、迁移检查、前端测试与浏览器 E2E，全部只用既有 conda/npm 依赖。
+- **版本化数据库迁移**：`schema_migrations` 记录版本（当前 `0004_roundtrip_payment_and_notify_tracking`）；`python -X utf8 -m app.migrate status|upgrade|check`；SQLite 显式事务性 DDL，失败整批回滚不记版本；新库/旧库统一由 `init_db` 自动建表并应用迁移。
 - **可观测性**：每个 HTTP 请求生成/透传 `X-Request-ID`（响应头回写），访问日志只记方法/路径/状态/耗时（不记录凭据与查询串）；错误统一 JSON 信封（保留 `detail`，追加 `error` 与 `request_id`）；`LOG_JSON=true` 输出结构化 JSON 日志；新增 `GET /metrics`（Prometheus 文本：HTTP 请求/耗时、WS 连接、outbox、数据源状态、AI 本地模型可用性，路径归一化避免高基数标签）。
 - **运维探针**：`GET /health` 保持存活探针原契约；新增 `GET /ready` 检查数据库 + 迁移版本，返回 `version / schema_version / real_flight_ready / warnings`（失败 503）。生产环境使用 SQLite 单进程、未配置审计链 HMAC/飞书加密密钥等会在 `warnings` 提示。
 - **通知可靠性**：Webhook / 飞书应用私聊首次失败会写入 `notification_deliveries` 持久化 outbox，清扫器按指数退避自动重试（默认最多 5 次、首次 30s），超过上限标记 dead；管理员端「通知队列」/ `GET /api/ops/outbox` 可查看脱敏队列与手动重试，不阻塞站内通知与主链路。
@@ -129,6 +129,7 @@ C:\miniconda3\envs\dasai\python.exe -X utf8 backend\scripts\smoke_demo.py
 - **多设备身份迁移**：用户端「我的数据」在静态 `WW1:` 身份恢复码之外新增 6 位一次性设备迁移码（10 分钟有效）；新设备凭码换取独立设备令牌（只存 SHA-256 摘要），旧设备继续可用，支持同一匿名身份多设备访问与数据迁移。
 - **跨进程运行支持**：后台清扫/真实巡检使用 `runtime_locks` 租约锁避免多实例重复执行；`RATE_LIMIT_BACKEND=memory|database` 可选 SQLite 共享滑动窗口限流（`rate_limit_events`），跨进程计数一致；高并发生产仍建议 PostgreSQL/Redis。
 - **前端可维护性与 E2E**：订单展示/回执文案/筛选纯函数抽到 `frontend/src/utils/order.js` 并有 `node:test` 单元测试；管理员任务卡片与详情/回执面板拆为 `AdminOrderCard.vue`，用户端任务卡片拆为 `UserOrderCard.vue`，使用手册弹窗拆为 `UserManualSheet.vue`；新增零依赖浏览器 E2E 冒烟（临时后端 + 无头 Chrome/Edge + 原始 CDP：管理员登录/任务详情/搜索/通知队列 → 用户端生成设备迁移码 → 新设备清缓存 → 迁移码恢复同一身份与委托）；管理员端支持任务搜索、状态过滤、分页加载更多与「通知队列」面板。
+- **真实使用场景加固**：往返按程记录付款进度（去程付款后回程继续盯，不再一程成交整单结束，日历/提醒只包含已付款程）；待付款 60 分钟超时自动释放回蹲守并记录回执；出发日/航班起飞时刻过期不再推送，服务端强制校验日期/窗口/往返/航班号/城市边界（不支持国际/港澳台），普通用户机票委托强制写入 `live_only`；免打扰时段暂存事件在早上补发前重新查价查余票，已售罄/失效直接丢弃；错过的决策卡冷却 3 小时后同价可再次提醒，同价新航班/新日期也算新机会，用户主动拒绝同价不再打扰；历史最低/价格走势/AI 预测按直飞/舱等/航司/时段偏好过滤报价明细，灵活窗口按巡检时刻合并多日期最低价，往返走势含回程航线；日历 `.ics` 使用真实日期/起飞时间/航班号/到达机场/时长并支持往返两条事件，出发当天提醒按实际起飞前 3 小时触发（红眼航班不再起飞后提醒）；新增凌晨/红眼时段（00–05 点）、补全可选城市坐标与 adcode、中转航班解析全部航段并展示经停/总时长/到达时间；共享委托决策卡与状态变更同步推送给已加入成员（WS + 飞书私聊）。
 - **工程文档**：`docs/工程化说明.md`（迁移新增方式、错误信封、日志字段、就绪探针、指标、outbox、保留期清理、部署/备份建议、文件索引）。
 
 ## W3 高优先级创新 A 组（已实现，纯本地增量、零新依赖）
@@ -189,7 +190,7 @@ C:\miniconda3\envs\dasai\python.exe -X utf8 backend\scripts\smoke_demo.py
 - **AI**：DeepSeek（`deepseek-chat` AI 帮填草稿/行程自然语言增强，JSON mode，失败自动降级；`deepseek-flash` 多模态识别，默认复用 `DEEPSEEK_API_KEY`）· 本地端侧小模型（字符哈希 + 多项逻辑回归意图分类 + 槽位抽取，离线可用）· 可选 OpenAI 兼容视觉模型 · 高德天气（真实世界点缀）· 本地统计学习（价格趋势/时机评分）· AI 调用审计与数字事实护栏
 - **前端**：Vue 3 · Vite（单工程两端 `/u` 用户端 + `/admin` 管理员端，构建产物由后端单端口托管；PWA manifest + 图标）
 - **安全**：匿名用户身份（`users` 表只存口令摘要）+ 资源归属校验 + 首帧 WS 鉴权 + 按 IP 限流 + 入参边界校验
-- **质量**：395 项后端 pytest（LLM/天气/Webhook 全部 MockTransport 零网络，内存 SQLite 零落盘；含 W3 审计链 HMAC/来源健康熔断/等待洞察/通知 outbox/指标/保留期清理/第二数据源故障切换/多设备身份迁移/跨进程锁专项测试）+ 5 项前端 Node 单元测试 + 浏览器 E2E 冒烟；`smoke_demo.py` 真实服务冒烟（覆盖审计链、来源健康、等待体检、我的数据导出/删除、指标、outbox、分页、身份校验）；GitHub Actions CI（后端测试 + 冒烟 + 前端测试 + 浏览器 E2E + 前端构建）
+- **质量**：421 项后端 pytest（LLM/天气/Webhook 全部 MockTransport 零网络，内存 SQLite 零落盘；含 W3 审计链 HMAC/来源健康熔断/等待洞察/通知 outbox/指标/保留期清理/第二数据源故障切换/多设备身份迁移/跨进程锁/往返分程与时间守卫/免打扰复核/价格口径专项测试）+ 5 项前端 Node 单元测试 + 浏览器 E2E 冒烟；`smoke_demo.py` 真实服务冒烟（覆盖审计链、来源健康、等待体检、我的数据导出/删除、指标、outbox、分页、身份校验）；GitHub Actions CI（后端测试 + 冒烟 + 前端测试 + 浏览器 E2E + 前端构建）
 - **交互入口（Demo 样例）**：手机 H5/PWA + PC 管理端 + 飞书/Lark 群机器人推送；重点是交互适配器层（统一契约/渠道身份绑定/入站回调基座/扩展开发指南待 W1–W4 完善），开发者可扩展到任意交互界面
 - **扩展性**：票务/餐厅等品类引擎已验证（跨品类 mock 保留），本次聚焦机票深耕
 

@@ -873,6 +873,145 @@ def test_parser_and_rule_engine_support_red_eye_flights():
     assert RuleEngine().evaluate(order, event).passed is True
 
 
+def test_flyai_transfer_parsing_keeps_all_segments_and_final_arrival():
+    from app.services.real_flight import FlyAISource
+
+    item = {
+        "journeys": [
+            {
+                "journeyType": "中转",
+                "totalDuration": "400",
+                "segments": [
+                    {
+                        "depCityName": "福州", "arrCityName": "上海",
+                        "depStationName": "福州长乐", "arrStationName": "上海虹桥",
+                        "depDateTime": "2027-02-14 08:00:00", "arrDateTime": "2027-02-14 09:30:00",
+                        "marketingTransportName": "东航", "marketingTransportNo": "MU1001",
+                        "quantity": "5", "seatClassName": "经济舱",
+                    },
+                    {
+                        "depCityName": "上海", "arrCityName": "成都",
+                        "depStationName": "上海虹桥", "arrStationName": "成都天府",
+                        "depDateTime": "2027-02-14 11:00:00", "arrDateTime": "2027-02-14 14:40:00",
+                        "marketingTransportName": "东航", "marketingTransportNo": "MU2002",
+                        "quantity": "5", "seatClassName": "经济舱",
+                    },
+                ],
+            }
+        ],
+        "jumpUrl": "https://router.feizhu.com/transfer",
+        "ticketPrice": "700",
+    }
+    parsed = FlyAISource._parse_item(item, "2027-02-14")
+    assert parsed is not None
+    assert parsed["stops"] == 1
+    assert parsed["layover_min"] == 90
+    assert parsed["arr_time"] == "14:40"
+    assert parsed["dep_airport"] == "福州长乐"
+    assert parsed["arr_airport"] == "成都天府"  # 最后一段到达机场，而不是中转点
+    assert [s["flight_no"] for s in parsed["segments"]] == ["MU1001", "MU2002"]
+    # 两段各收一次机建+燃油（福州-上海短途 80 + 上海-成都长途 150）
+    assert parsed["airport_fee"] == 100
+    assert parsed["fuel_surcharge"] == 230
+    assert parsed["price"] == 1030
+
+
+def test_shared_order_recipients_include_joined_members_and_ws_broadcast():
+    import asyncio
+
+    from app.enums import OrderStatus as OS
+    from app.models import OrderMember, OrderShare
+    from app.services.share_recipients import order_recipient_ids
+    from app.services.ws_notifier import ConnectionManager
+
+    from factories import make_order
+
+    sf = None
+
+    # 用独立内存库构造共享委托
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    from app.db import init_db
+
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    init_db(engine)
+    sf = sessionmaker(bind=engine, expire_on_commit=False)
+    with sf.begin() as session:
+        order = make_order(
+            category=OrderCategory.FLIGHT,
+            status=OS.WATCHING,
+            target="福州-成都",
+            user_id="u_owner",
+            conditions={"route": "福州-成都", "date": "2027-02-14"},
+        )
+        session.add(order)
+        session.flush()
+        share = OrderShare(order_id=order.id, code="ABCDEFGH", created_by="u_owner", active=True)
+        session.add(share)
+        session.flush()
+        session.add_all(
+            [
+                OrderMember(order_id=order.id, user_id="u_owner", display_name="我", role="owner", status="joined"),
+                OrderMember(order_id=order.id, user_id="u_friend", display_name="搭子", role="member", status="joined"),
+                OrderMember(order_id=order.id, user_id="u_left", display_name="退出", role="member", status="left"),
+            ]
+        )
+        session.flush()
+        order_id = order.id
+    assert set(order_recipient_ids(sf, order)) == {"u_owner", "u_friend"}
+
+    class FakeWS:
+        def __init__(self):
+            self.messages = []
+
+        async def send_json(self, message):
+            self.messages.append(message)
+
+    async def run_broadcast():
+        manager = ConnectionManager()
+        owner_ws, friend_ws, stranger_ws, admin_ws = FakeWS(), FakeWS(), FakeWS(), FakeWS()
+        await manager.connect(owner_ws, user_id="u_owner", accepted=True)
+        await manager.connect(friend_ws, user_id="u_friend", accepted=True)
+        await manager.connect(stranger_ws, user_id="u_stranger", accepted=True)
+        await manager.connect(admin_ws, is_admin=True, accepted=True)
+        delivered = await manager.broadcast(
+            {"type": "card"}, user_ids=order_recipient_ids(sf, order)
+        )
+        return delivered, owner_ws, friend_ws, stranger_ws, admin_ws
+
+    delivered, owner_ws, friend_ws, stranger_ws, admin_ws = asyncio.run(run_broadcast())
+    assert delivered == 3  # 发起人 + 搭子 + 管理员
+    assert owner_ws.messages and friend_ws.messages and admin_ws.messages
+    assert stranger_ws.messages == []
+    engine.dispose()
+
+
+def test_poller_filters_max_duration_and_latest_arrival(session_factory, bus):
+    MonitorEngine(session_factory, bus)
+    order_id = _watching_order_id(
+        session_factory,
+        budget=2000,
+        quantity=1,
+        conditions={
+            "route": "福州-成都",
+            "date": "2027-02-14",
+            "max_duration_hours": "3",
+            "arrive_before": "12:00",
+        },
+    )
+    long_flight = _flight("LONG1", 500, depart="08:00")
+    long_flight["duration_min"] = 300  # 13:00 到，超时长且晚于 12:00
+    ok_flight = _flight("OK001", 900, depart="08:00")
+    ok_flight["duration_min"] = 180  # 11:00 到
+    source = FakeFlyAISource({("福州", "成都", "2027-02-14"): [long_flight, ok_flight]})
+    RealFlightPoller(session_factory, bus, source).poll_once()
+    with session_factory() as session:
+        payload = session.scalars(select(MonitorEvent)).one().payload
+        assert payload["flight_no"] == "OK001"
+
+
 def test_migration_0004_adds_columns_to_legacy_orders(tmp_path):
     from sqlalchemy import create_engine
 

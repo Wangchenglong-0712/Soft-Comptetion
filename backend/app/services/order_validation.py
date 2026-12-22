@@ -16,6 +16,7 @@ from app.services.flight_fees import CITY_COORDS, city_coordinates
 MAX_WINDOW_DAYS = 14
 TIME_PREFS = {"早", "午", "晚", "红眼"}
 CABINS = {"economy", "business", "first"}
+_HHMM_RE = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
 # 仅支持中国大陆通航城市（不含港澳台/国际：税费与时区模型不适用）
 _SUPPORTED_CITY_NAMES = set(CITY_COORDS) - {"香港", "澳门", "台北"}
 SUPPORTED_CITIES = frozenset(_SUPPORTED_CITY_NAMES)
@@ -102,6 +103,15 @@ def validate_flight_conditions(conditions: dict | None, *, today: date_cls | Non
     if len(airline) > 32:
         raise ValueError("航司名称过长")
     _validate_flight_nos(cond.get("flight_no"))
+
+    max_duration = str(cond.get("max_duration_hours") or "").strip()
+    if max_duration:
+        if not max_duration.isdigit() or not (1 <= int(max_duration) <= 48):
+            raise ValueError("最长总时长需为 1–48 的整数（小时）")
+    arrive_before = str(cond.get("arrive_before") or "").strip()
+    if arrive_before:
+        if not _HHMM_RE.match(arrive_before):
+            raise ValueError("最晚到达时间格式应为 HH:MM（24 小时制）")
 
     has_date = bool(str(cond.get("date") or "").strip())
     has_start = bool(str(cond.get("date_start") or "").strip())

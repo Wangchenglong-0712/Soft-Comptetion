@@ -9,6 +9,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app.models import ChannelBinding, DecisionCard, DelegationOrder
 from app.services.channel_bot import FeishuClient
+from app.services.share_recipients import order_recipient_ids
 from app.services.webhook import build_card_message, build_reminder_message
 
 logger = logging.getLogger(__name__)
@@ -75,12 +76,18 @@ class FeishuAppNotifier:
     def notify(self, order: DelegationOrder, card: DecisionCard) -> bool:
         payload = build_card_message(order, card)
         text = str((payload.get("text") or {}).get("content") or "")
-        return self._send(order.user_id, text, kind="decision_card")
+        sent = False
+        for user_id in order_recipient_ids(self._session_factory, order):
+            sent = self._send(user_id, text, kind="decision_card") or sent
+        return sent
 
     def notify_reminder(self, order: DelegationOrder, reminder: dict) -> bool:
         payload = build_reminder_message(order, reminder)
         text = str((payload.get("text") or {}).get("content") or "")
-        return self._send(order.user_id, text, kind="trip_reminder")
+        sent = False
+        for user_id in order_recipient_ids(self._session_factory, order):
+            sent = self._send(user_id, text, kind="trip_reminder") or sent
+        return sent
 
     def notify_blocked(self, order: DelegationOrder, event: dict, violations: list[str]) -> None:
         return None

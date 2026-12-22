@@ -21,7 +21,7 @@ from app.services.clock import now_utc, utc_to_local
 from app.services.flight_fees import PRICE_BASIS_FINAL
 from app.services.local_ai import LocalAIEngine
 from app.services.price_history import load_preferred_offers
-from app.services.price_trend import _main_dates, _order_dates
+from app.services.price_trend import _main_dates
 
 logger = logging.getLogger(__name__)
 

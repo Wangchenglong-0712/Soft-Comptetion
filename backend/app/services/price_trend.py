@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 
-from sqlalchemy import or_, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.enums import OrderCategory
@@ -108,20 +108,13 @@ def _build_from_snapshots(session, order, cond: dict, *, days: int, price_basis:
     wanted_dates = _main_dates(cond)
     if wanted_dates:
         stmt = stmt.where(FlightPriceSnapshot.date.in_(sorted(wanted_dates)))
+    rows = list(
+        session.scalars(
+            stmt.where(FlightPriceSnapshot.route == route)
+            .order_by(FlightPriceSnapshot.checked_at.asc(), FlightPriceSnapshot.id.asc())
+        ).all()
+    )
     if is_round_trip(order) and cond.get("back_route") and cond.get("back_date"):
-        stmt = stmt.where(
-            or_(
-                FlightPriceSnapshot.route == route,
-                FlightPriceSnapshot.route == str(cond["back_route"]),
-            )
-        )
-        # 上面 route==route 与 date 条件限制主航线；回程独立查询后合并排序
-        rows = list(
-            session.scalars(
-                stmt.where(FlightPriceSnapshot.route == route)
-                .order_by(FlightPriceSnapshot.checked_at.asc(), FlightPriceSnapshot.id.asc())
-            ).all()
-        )
         back_rows = list(
             session.scalars(
                 select(FlightPriceSnapshot)
@@ -135,12 +128,6 @@ def _build_from_snapshots(session, order, cond: dict, *, days: int, price_basis:
             ).all()
         )
         rows = sorted(rows + back_rows, key=lambda r: (r.checked_at, r.id))
-    else:
-        rows = list(
-            session.scalars(
-                stmt.order_by(FlightPriceSnapshot.checked_at.asc(), FlightPriceSnapshot.id.asc())
-            ).all()
-        )
     return [
         {
             "date": row.date,
