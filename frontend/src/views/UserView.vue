@@ -7,6 +7,7 @@ import DecisionCardItem from '../components/DecisionCardItem.vue'
 import UserOrderCard from '../components/UserOrderCard.vue'
 import UserManualSheet from '../components/UserManualSheet.vue'
 import UserDataSheet from '../components/UserDataSheet.vue'
+import AgentChatSheet from '../components/AgentChatSheet.vue'
 import { CABIN_LABEL, TIME_LABEL, formatDate } from '../utils/order'
 
 const wsOk = ref(false)
@@ -291,6 +292,7 @@ const manualOpen = ref(false)
 
 // 「我的数据」：导出 JSON 审计包 / 彻底删除（二次确认）/ 身份恢复码
 const dataSheetOpen = ref(false)
+const agentOpen = ref(false)
 const dataBusy = ref('')
 const deleteArmed = ref(false)
 const recoveryCodeInput = ref('')
@@ -2213,6 +2215,7 @@ onUnmounted(() => {
       </div>
       <div class="m-head-right">
         <button class="data-link" @click="openManual">使用手册</button>
+        <button class="data-link" data-testid="open-agent-sheet" @click="agentOpen = true">✨ AI 智能体</button>
         <button class="data-link" @click="openPrefs">AI 记忆</button>
         <button class="data-link" @click="openBindings">跨端</button>
         <button class="data-link" @click="openShareHub">搭子</button>
@@ -3021,6 +3024,9 @@ onUnmounted(() => {
         </template>
       </div>
     </div>
+
+    <!-- AI 智能体：自主规划、工具调用、多轮记忆与待确认方案（修改需人工确认） -->
+    <AgentChatSheet v-if="agentOpen" @close="agentOpen = false" @changed="refresh" />
 
     <!-- 我的数据：导出 JSON 审计包 / 身份迁移 / 彻底删除 -->
     <UserDataSheet

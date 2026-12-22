@@ -403,6 +403,25 @@ async function main() {
       label: 'migrated order visible on new device',
     })
     log('multi-device identity migration + order visibility OK')
+
+    // 3) AI 智能体弹层：本地规划器调用 list_orders → 展示回复与执行轨迹
+    await cdp.evaluate(`document.querySelector('[data-testid="open-agent-sheet"]').click()`)
+    await cdp.waitFor(`document.querySelector('[data-testid="agent-input"]') !== null`, {
+      label: 'agent sheet opened',
+    })
+    await cdp.evaluate(`(() => {
+      const el = document.querySelector('[data-testid="agent-input"]');
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
+      setter.call(el, '我的委托');
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      return true;
+    })()`)
+    await cdp.evaluate(`document.querySelector('[data-testid="agent-send"]').click()`)
+    await cdp.waitFor(
+      `(() => { const log = document.querySelector('[data-testid="agent-log"]'); return log && log.innerText.includes('你当前的委托') && log.innerText.includes('迁移测试-福州-成都') && log.innerText.includes('执行轨迹') })()`,
+      { timeout: 12000, label: 'agent reply rendered' }
+    )
+    log('AI agent sheet local planner roundtrip OK')
     log('E2E PASS')
   } finally {
     cdp?.close()

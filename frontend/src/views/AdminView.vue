@@ -173,10 +173,18 @@ function aiPurposeLabel(p) {
     trip_plan_narrative: '行程规划',
     trip_plan_vision: '行程图片识别',
     bot_order_draft: '飞书对话建单',
+    agent_run: 'AI 智能体运行',
   }[p] || p
 }
 function aiModeLabel(m) {
   return { cloud: '云端', local: '本地', fallback: '降级', rules: '规则' }[m] || m
+}
+function agentStepsText(detail) {
+  const steps = (detail && detail.steps) || []
+  return steps
+    .filter((s) => s.type === 'tool')
+    .map((s) => `${s.name}${s.status && s.status !== 'ok' ? `(${s.status})` : ''}`)
+    .join(' → ')
 }
 function healthStateLabel(s) {
   if (s === 'closed') return '正常'
@@ -645,7 +653,7 @@ onUnmounted(() => {
             <div><span>已采纳</span><b>{{ aiStats.adopted }}</b></div>
             <div><span>护栏未过</span><b>{{ aiStats.checks_failed }}</b></div>
           </div>
-          <div v-if="!aiInvocations.length" class="empty">还没有 AI 调用记录。到用户端试试「AI 帮填」或「AI 时机预测」。</div>
+          <div v-if="!aiInvocations.length" class="empty">还没有 AI 调用记录。到用户端试试「AI 帮填」「AI 智能体」或「AI 时机预测」。</div>
           <div v-for="inv in aiInvocations" :key="inv.id" class="ai-inv-row">
             <div class="ai-inv-top">
               <b>{{ aiPurposeLabel(inv.purpose) }}</b>
@@ -654,6 +662,9 @@ onUnmounted(() => {
             </div>
             <div class="ai-inv-line">输入：{{ inv.input_summary || '—' }}</div>
             <div class="ai-inv-line">输出：{{ inv.output_summary || '—' }}</div>
+            <div v-if="agentStepsText(inv.detail)" class="ai-inv-line">
+              工具轨迹：{{ agentStepsText(inv.detail) }}
+            </div>
             <div class="ai-inv-meta">
               <span>{{ inv.latency_ms }} ms</span>
               <span v-if="inv.order_id">委托 #{{ inv.order_id }}</span>

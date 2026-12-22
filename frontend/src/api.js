@@ -294,6 +294,23 @@ export const api = {
   myAiInvocations: (limit = 30) => request(`/ai/me/invocations?limit=${limit}`, userOpt()),
   aiInvocations: (limit = 50) => request(`/ai/invocations?limit=${limit}`),
   aiStats: () => request('/ai/stats'),
+  // ---- AI 智能体（工具调用 + 多轮记忆 + 待确认方案） ----
+  agentCapabilities: () => request('/agent/capabilities'),
+  agentRun: (payload) => request('/agent/run', userOpt({ method: 'POST', body: payload })),
+  agentListSessions: () => request('/agent/sessions', userOpt()),
+  agentGetSession: (sessionId) => request(`/agent/sessions/${q(sessionId)}`, userOpt()),
+  agentCloseSession: (sessionId) =>
+    request(`/agent/sessions/${q(sessionId)}`, userOpt({ method: 'DELETE' })),
+  agentConfirmProposal: (sessionId, proposalId) =>
+    request(
+      `/agent/sessions/${q(sessionId)}/proposals/${q(proposalId)}/confirm`,
+      userOpt({ method: 'POST' })
+    ),
+  agentRejectProposal: (sessionId, proposalId) =>
+    request(
+      `/agent/sessions/${q(sessionId)}/proposals/${q(proposalId)}/reject`,
+      userOpt({ method: 'POST' })
+    ),
   // P1-5 价格预测 / 时机评分
   orderForecast: (id) => request(`/orders/${id}/forecast`, userOpt()),
   // P1-6 偏好记忆
