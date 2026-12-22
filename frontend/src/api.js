@@ -235,6 +235,8 @@ export const api = {
       `/receipts?limit=${limit}${userId ? `&user_id=${q(userId)}` : ''}`,
       userId ? userOpt() : {},
     ),
+  /** 管理员端查看单条委托的全部回执（不触发用户端匿名注册） */
+  adminOrderReceipts: (id) => request(`/orders/${id}/receipts`),
   serviceStatus: () => request('/status'),
   listPolls: (limit = 20) => request(`/flight/polls?limit=${limit}`),
   flightHealth: () => request('/flight/health'),

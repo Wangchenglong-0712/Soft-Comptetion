@@ -15,6 +15,10 @@ const aiInvocations = ref([])
 const aiStats = ref(null)
 const wsOk = ref(false)
 const feed = reactive([])
+// 单条任务详情：展开后按需加载该委托的回执时间线
+const expandedOrder = ref(null)
+const receiptsByOrder = ref({})
+const loadingReceipts = ref(null)
 let offMsg = null
 let offStatus = null
 
@@ -36,6 +40,108 @@ const SCENARIOS = [
 
 async function refreshOrders() {
   orders.value = (await api.listOrders()).orders
+  if (expandedOrder.value && !orders.value.some((o) => o.id === expandedOrder.value)) {
+    expandedOrder.value = null
+  }
+}
+const CATEGORY_LABEL = { flight: '机票', ticket: '票务', restaurant: '餐厅', other: '其他' }
+const ORDER_STATUS_LABEL = {
+  draft: '待确认',
+  watching: '盯着中',
+  triggered: '等你确认',
+  executing: '处理中',
+  awaiting_payment: '待付款',
+  executed: '已订好',
+  expired: '已到期',
+  cancelled: '已取消',
+}
+const TIME_LABEL = { 早: '早班', 午: '中午', 晚: '晚班' }
+const CABIN_LABEL = { economy: '经济舱', business: '商务舱', first: '头等舱' }
+const CONDITION_ORDER = [
+  'route', 'round_trip', 'date', 'date_start', 'date_end',
+  'back_route', 'back_date', 'time_pref', 'direct_only', 'cabin',
+  'airline', 'flight_no', 'live_only',
+]
+const CONDITION_LABEL = {
+  route: '航线',
+  round_trip: '往返',
+  date: '出发日期',
+  date_start: '日期窗口起',
+  date_end: '日期窗口止',
+  back_route: '回程航线',
+  back_date: '回程日期',
+  time_pref: '时段偏好',
+  direct_only: '只看直飞',
+  cabin: '舱等',
+  airline: '航司',
+  flight_no: '航班号',
+  live_only: '仅真实数据',
+}
+
+function formatDate(dateStr) {
+  if (!dateStr) return '—'
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(dateStr))
+  return m ? `${Number(m[2])}月${Number(m[3])}日` : String(dateStr)
+}
+
+function formatConditionValue(key, raw) {
+  if (raw === null || raw === undefined || raw === '') return '—'
+  const value = String(raw)
+  if (key === 'time_pref') return TIME_LABEL[value] || value
+  if (key === 'cabin') return CABIN_LABEL[value] || value
+  if (key === 'direct_only') return value === 'true' ? '只看直飞' : '不限'
+  if (key === 'round_trip') return value === '1' || value === 'true' ? '往返' : value
+  if (key === 'live_only') return value === 'true' ? '是（真实飞猪数据）' : value
+  if (key === 'date' || key === 'date_start' || key === 'date_end' || key === 'back_date') {
+    return formatDate(value)
+  }
+  if (key === 'flight_no') return value.replace(/,/g, '、')
+  return value
+}
+
+function conditionRows(order) {
+  const c = order.conditions || {}
+  const keys = [
+    ...CONDITION_ORDER.filter((k) => Object.prototype.hasOwnProperty.call(c, k)),
+    ...Object.keys(c).filter((k) => !CONDITION_ORDER.includes(k)),
+  ]
+  return keys.map((key) => [
+    CONDITION_LABEL[key] || key,
+    formatConditionValue(key, typeof c[key] === 'object' ? JSON.stringify(c[key]) : c[key]),
+  ])
+}
+
+async function loadOrderReceipts(orderId) {
+  loadingReceipts.value = orderId
+  try {
+    const res = await api.adminOrderReceipts(orderId)
+    receiptsByOrder.value = { ...receiptsByOrder.value, [orderId]: res.receipts || [] }
+  } catch (e) {
+    pushFeed({ kind: 'error', title: `加载委托 #${orderId} 记录失败：${e.message}`, meta: '' })
+  } finally {
+    if (loadingReceipts.value === orderId) loadingReceipts.value = null
+  }
+}
+
+async function toggleOrderDetail(order) {
+  if (expandedOrder.value === order.id) {
+    expandedOrder.value = null
+    return
+  }
+  expandedOrder.value = order.id
+  await loadOrderReceipts(order.id)
+}
+
+function refreshExpandedReceipts() {
+  if (expandedOrder.value && receiptsByOrder.value[expandedOrder.value]) {
+    loadOrderReceipts(expandedOrder.value)
+  }
+}
+
+function clearOrderDetails() {
+  expandedOrder.value = null
+  receiptsByOrder.value = {}
+  loadingReceipts.value = null
 }
 async function refreshReceipts() {
   receipts.value = (await api.listReceipts(30)).receipts
@@ -166,6 +272,7 @@ async function pollRealFlights() {
       })
     }
     await Promise.all([refreshOrders(), refreshReceipts(), refreshPolls(), refreshHealth()])
+    refreshExpandedReceipts()
   } catch (e) {
     pushFeed({ kind: 'error', title: `真实巡检不可用：${e.message}`, meta: '' })
   }
@@ -175,6 +282,7 @@ async function resetDemo() {
   await api.resetDemo()
   feed.splice(0)
   auditResult.value = null
+  clearOrderDetails()
   await Promise.all([refreshOrders(), refreshReceipts(), refreshPolls(), refreshHealth()])
 }
 
@@ -182,6 +290,7 @@ async function seedDemo() {
   const res = await api.seedDemo()
   feed.splice(0)
   auditResult.value = null
+  clearOrderDetails()
   pushFeed({
     kind: 'info',
     title: `已预置 ${res.orders.length} 条示例任务`,
@@ -197,6 +306,8 @@ async function cancelOrder(id) {
     pushFeed({ kind: 'error', title: `取消失败：${e.message}`, meta: '' })
   }
   await refreshOrders()
+  await refreshReceipts()
+  refreshExpandedReceipts()
 }
 
 function _fmtChange(k, v) {
@@ -227,7 +338,9 @@ function receiptSummary(r) {
   if (r.action === 'price_locked') {
     return `已锁价 ¥${d.price} × ${d.quantity}，等用户去官方页面付款（AI 不代付）`
   }
-  if (r.action === 'payment_confirmed') return `用户已付款 · ${d.quantity} 张 · 共 ¥${d.total_price}`
+  if (r.action === 'payment_confirmed') {
+    return `用户已付款 · ${d.quantity} 张 · 共 ¥${d.total_price}${d.order_no ? ` · 飞猪订单 ${d.order_no}` : ''}`
+  }
   if (r.action === 'payment_abandoned') return '用户没付款，回蹲守继续盯'
   if (r.action === 'blocked') return (d.violations || []).join('；')
   if (r.action === 'updated') {
@@ -248,11 +361,38 @@ function receiptSummary(r) {
     const input = String(d.input || '')
     return input.length > 22 ? `「${input.slice(0, 22)}…」` : `「${input}」`
   }
+  if (r.action === 'activated') return '已开始盯守'
+  if (r.action === 'confirmed') return '用户确认了这次提醒'
+  if (r.action === 'rejected') return '用户不要了，继续蹲守'
+  if (r.action === 'expired') return '有效期到，自动结束'
+  if (r.action === 'cancelled') return '委托已取消'
+  if (r.action === 'card_expired') return '确认超时，已自动释放继续蹲守'
   return ''
 }
 
+function prefParts(c) {
+  const parts = []
+  if (c.time_pref) parts.push(TIME_LABEL[c.time_pref] || c.time_pref)
+  if (c.direct_only === 'true') parts.push('只看直飞')
+  if (c.cabin) parts.push(CABIN_LABEL[c.cabin] || c.cabin)
+  if (c.airline) parts.push(c.airline)
+  if (c.flight_no) parts.push(String(c.flight_no).replace(/,/g, '、'))
+  return parts
+}
+
 function orderMeta(o) {
-  const parts = [`${o.quantity} 张`]
+  const c = o.conditions || {}
+  const parts = []
+  if (c.round_trip === '1') {
+    parts.push(`去 ${formatDate(c.date)}`)
+    parts.push(`回 ${formatDate(c.back_date)}`)
+  } else if (c.date_start && c.date_end) {
+    parts.push(`${formatDate(c.date_start)}–${formatDate(c.date_end)} 任一天`)
+  } else if (c.date) {
+    parts.push(formatDate(c.date))
+  }
+  parts.push(...prefParts(c))
+  parts.push(`${o.quantity} 张`)
   if (o.budget_max != null) parts.push(`预算 ¥${o.budget_max}`)
   parts.push(`至 ${o.valid_until_local}`)
   return parts.join(' · ')
@@ -278,6 +418,7 @@ function bindWS() {
         meta: (msg.violations || []).join('；'),
       })
       refreshReceipts()
+      refreshExpandedReceipts()
     }
     if (msg.type === 'deadline_warning') {
       pushFeed({
@@ -300,6 +441,7 @@ function bindWS() {
         meta: msg.reminder.body,
       })
       refreshReceipts()
+      refreshExpandedReceipts()
     }
     if (msg.type === 'insight') {
       pushFeed({
@@ -322,6 +464,7 @@ function bindWS() {
     if (msg.type === 'card_update' || msg.type === 'order_update') {
       refreshOrders()
       refreshReceipts()
+      refreshExpandedReceipts()
     }
   })
   offStatus = onWSStatus((ok) => (wsOk.value = ok))
@@ -374,6 +517,7 @@ function logout() {
   polls.value = []
   health.value = null
   auditResult.value = null
+  clearOrderDetails()
   feed.splice(0)
 }
 
@@ -463,18 +607,71 @@ onUnmounted(() => {
           <span class="count">{{ orders.length }}</span>
         </div>
         <div v-if="!orders.length" class="empty">还没有任务。点上面「预置示例」开场，或到手机端说一句。</div>
-        <div v-for="o in orders" :key="o.id" class="o-card">
-          <div class="o-main">
-            <div class="o-title">{{ o.target }}</div>
-            <div class="o-meta">{{ orderMeta(o) }}</div>
+        <div v-for="o in orders" :key="o.id" class="o-item">
+          <div class="o-card" :class="{ open: expandedOrder === o.id }">
+            <div class="o-main">
+              <div class="o-title">{{ o.target }}</div>
+              <div class="o-meta">{{ orderMeta(o) }}</div>
+            </div>
+            <div class="o-side">
+              <StatusBadge :status="o.status" />
+              <div class="o-actions">
+                <button class="link-btn" @click="toggleOrderDetail(o)">
+                  {{ expandedOrder === o.id ? '收起' : '详情' }}
+                </button>
+                <button
+                  v-if="['draft', 'watching', 'triggered', 'awaiting_payment'].includes(o.status)"
+                  class="link-btn danger"
+                  @click="cancelOrder(o.id)"
+                >取消</button>
+              </div>
+            </div>
           </div>
-          <div class="o-side">
-            <StatusBadge :status="o.status" />
-            <button
-              v-if="['draft', 'watching', 'triggered', 'awaiting_payment'].includes(o.status)"
-              class="link-btn"
-              @click="cancelOrder(o.id)"
-            >取消</button>
+          <div v-if="expandedOrder === o.id" class="o-detail">
+            <div class="detail-head">
+              <b>委托 #{{ o.id }}</b>
+              <span class="detail-tag">{{ CATEGORY_LABEL[o.category] || o.category }}</span>
+              <span class="detail-tag">用户 {{ o.user_id }}</span>
+            </div>
+            <div class="detail-grid">
+              <div><span>蹲守目标</span><b>{{ o.target }}</b></div>
+              <div><span>数量</span><b>{{ o.quantity }} 张</b></div>
+              <div><span>单张预算</span><b>{{ o.budget_max != null ? `¥${o.budget_max} 以内` : '不限预算' }}</b></div>
+              <div><span>有效期至</span><b>{{ o.valid_until_local || '—' }}</b></div>
+              <div><span>创建时间</span><b>{{ o.created_at_local || '—' }}</b></div>
+              <div><span>状态</span><b>{{ ORDER_STATUS_LABEL[o.status] || o.status }}</b></div>
+            </div>
+            <div class="detail-sub">蹲守条件</div>
+            <div v-if="!conditionRows(o).length" class="detail-empty">未设置附加条件</div>
+            <div v-else class="detail-grid">
+              <div v-for="[label, value] in conditionRows(o)" :key="label">
+                <span>{{ label }}</span><b>{{ value }}</b>
+              </div>
+            </div>
+            <template v-if="o.alternatives && o.alternatives.length">
+              <div class="detail-sub">备选方案</div>
+              <div class="detail-tags">
+                <span v-for="a in o.alternatives" :key="a" class="detail-tag">{{ a }}</span>
+              </div>
+            </template>
+            <template v-if="o.payment">
+              <div class="detail-sub">待付款</div>
+              <div class="detail-pay">
+                <span>已锁价 ¥{{ o.payment.total }} × {{ o.payment.quantity }} 张（AI 不代付）</span>
+                <a v-if="o.payment.url" :href="o.payment.url" target="_blank" rel="noopener">打开官方付款链接 ↗</a>
+              </div>
+            </template>
+            <div class="detail-sub">
+              执行记录
+              <span class="count">{{ (receiptsByOrder[o.id] || []).length }}</span>
+            </div>
+            <div v-if="loadingReceipts === o.id && !receiptsByOrder[o.id]" class="detail-empty">正在加载记录…</div>
+            <div v-else-if="!(receiptsByOrder[o.id] || []).length" class="detail-empty">还没有执行记录</div>
+            <div v-for="r in receiptsByOrder[o.id] || []" :key="r.id" class="detail-receipt">
+              <StatusBadge :status="r.action" />
+              <div class="r-body">{{ receiptSummary(r) || r.action }}</div>
+              <span class="ts">{{ r.created_at_local }}</span>
+            </div>
           </div>
         </div>
       </section>
@@ -718,21 +915,66 @@ onUnmounted(() => {
 }
 .empty { color: var(--text-3); font-size: 13.5px; text-align: center; padding: 26px 8px; }
 
+.o-item { margin-bottom: 10px; }
 .o-card {
   display: flex;
   align-items: center;
   gap: 8px;
   padding: 11px 10px;
   border-radius: 12px;
-  margin-bottom: 8px;
   background: var(--bg);
 }
+.o-card.open { border-radius: 12px 12px 0 0; background: var(--primary-soft); }
 .o-main { flex: 1; min-width: 0; }
 .o-title { font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.o-meta { font-size: 12px; color: var(--text-3); margin-top: 2px; }
+.o-meta { font-size: 12px; color: var(--text-3); margin-top: 2px; word-break: break-word; }
 .o-side { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; flex: none; }
+.o-actions { display: flex; align-items: center; gap: 8px; }
 .link-btn { font-size: 12px; color: var(--text-3); }
-.link-btn:hover { color: var(--red); }
+.link-btn:hover { color: var(--primary); }
+.link-btn.danger:hover { color: var(--red); }
+.o-detail {
+  border: 1px solid var(--line);
+  border-top: none;
+  border-radius: 0 0 12px 12px;
+  background: #fff;
+  padding: 10px 11px 12px;
+}
+.detail-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.detail-head b { font-size: 12.5px; color: var(--text); }
+.detail-tag {
+  font-size: 11px;
+  color: var(--text-2);
+  background: var(--bg-soft);
+  border-radius: 999px;
+  padding: 1px 7px;
+  line-height: 1.6;
+  word-break: break-all;
+}
+.detail-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 7px 10px; }
+.detail-grid > div { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.detail-grid span { font-size: 11px; color: var(--text-3); }
+.detail-grid b { font-size: 12px; font-weight: 600; color: var(--text-2); word-break: break-word; }
+.detail-sub {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--text-3);
+  margin: 11px 0 6px;
+}
+.detail-empty { font-size: 12px; color: var(--text-3); padding: 2px 0; }
+.detail-tags { display: flex; flex-wrap: wrap; gap: 5px; }
+.detail-pay { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-2); word-break: break-word; }
+.detail-receipt {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 6px 0;
+  border-top: 1px solid var(--line);
+}
+.detail-sub + .detail-receipt { border-top: none; }
 
 .feed-row {
   display: flex;
