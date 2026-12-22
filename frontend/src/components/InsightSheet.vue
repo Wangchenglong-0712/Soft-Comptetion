@@ -19,10 +19,10 @@ function blockedRules(report) {
 <template>
 <!-- 等待体检 / What-if 弹层 -->
 <div v-if="order" class="sheet-mask" @click.self="emit('close')">
-  <div class="sheet insight-sheet">
+  <div class="sheet insight-sheet" role="dialog" aria-modal="true" aria-label="等待体检与 What-if">
     <div class="sheet-head">
       <h2>🩺 等待体检 · What-if</h2>
-      <button class="x" @click="emit('close')">✕</button>
+      <button class="x" aria-label="关闭" @click="emit('close')">✕</button>
     </div>
     <p class="ins-sub">{{ order.target }}</p>
     <div v-if="loading && !report" class="r-empty">正在基于历史数据做体检…</div>

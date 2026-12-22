@@ -1,6 +1,8 @@
 // 零依赖前端轻量 lint：
 // 1) 所有 .js/.mjs 与 Vue SFC <script setup> 做语法检查（node --check，临时文件用完即删）；
-// 2) 基础卫生：src 内禁止 debugger / console.log / eval(。
+// 2) 基础卫生：src 内禁止 debugger / console.log / eval(；
+// 3) 基础可访问性/安全门禁：禁止 v-html、<img> 必须有 alt、关闭图标按钮必须有 aria-label、
+//    弹层 .sheet 容器必须有 role="dialog" 与 aria-label。
 import { spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
@@ -69,6 +71,21 @@ function main() {
         if (/\bdebugger\b/.test(trimmed)) errors.push(`${file}:${index + 1}: 禁止遗留 debugger`)
         if (/\bconsole\.log\s*\(/.test(trimmed)) errors.push(`${file}:${index + 1}: src 禁止 console.log`)
         if (/\beval\s*\(/.test(trimmed)) errors.push(`${file}:${index + 1}: 禁止使用 eval()`)
+        if (file.endsWith('.vue')) {
+          if (/\bv-html\b/.test(trimmed)) errors.push(`${file}:${index + 1}: 禁止使用 v-html（XSS 风险）`)
+          if (/<img\b/i.test(trimmed) && !/\balt\s*=/.test(trimmed)) {
+            errors.push(`${file}:${index + 1}: <img> 必须提供 alt 属性`)
+          }
+          if (/<button\b/i.test(trimmed) && /\bclass="[^"]*\bx\b/.test(trimmed) && !/\baria-label\s*=/.test(trimmed)) {
+            errors.push(`${file}:${index + 1}: 关闭图标按钮必须有 aria-label`)
+          }
+          if (/<div\b[^>]*\bclass="[^"]*\bsheet\b(?![-\w])/.test(trimmed) && !/<div\b[^>]*\bsheet\b[^>]*\brole="dialog"/.test(trimmed)) {
+            errors.push(`${file}:${index + 1}: 弹层 .sheet 容器必须有 role="dialog" 与 aria-label`)
+          }
+          if (/<div\b[^>]*\bclass="[^"]*\bsheet\b(?![-\w])/.test(trimmed) && !/\baria-label\s*=/.test(trimmed)) {
+            errors.push(`${file}:${index + 1}: 弹层 .sheet 容器必须提供 aria-label`)
+          }
+        }
       })
     }
   } finally {

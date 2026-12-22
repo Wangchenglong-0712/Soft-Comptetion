@@ -6,6 +6,7 @@
 const BASE = '/api'
 
 let adminToken = ''
+let adminTotp = ''
 let userCreds = null
 let userPromise = null
 // 演示沙箱模式（/demo）：独立 localStorage 键与 demo_ 身份，不覆盖真实用户身份
@@ -67,12 +68,40 @@ export function setDemoMode(enabled) {
   userPromise = null
 }
 
-export function setAdminToken(token) {
+export function setAdminToken(token, totp = '') {
   adminToken = token || ''
+  adminTotp = totp || ''
 }
 
 export function getAdminToken() {
   return adminToken
+}
+
+export function getAdminTotp() {
+  return adminTotp
+}
+
+/** 管理员登录：口令（+可选 TOTP）换取 12 小时会话令牌（不把口令长期放在浏览器里校验）。 */
+export async function adminLogin(token, totp = '') {
+  const res = await fetch(`${BASE}/admin/session`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token, ...(totp ? { totp } : {}) }),
+  })
+  const text = await res.text()
+  let data = null
+  try {
+    data = text ? JSON.parse(text) : null
+  } catch {
+    data = null
+  }
+  if (!res.ok) {
+    const detail = data && data.detail ? data.detail : res.statusText
+    const err = new Error(typeof detail === 'string' ? detail : JSON.stringify(detail))
+    err.status = res.status
+    throw err
+  }
+  return data
 }
 
 export function getUserCreds() {
@@ -135,6 +164,7 @@ export async function ensureUser() {
 function authHeaders() {
   const headers = { 'Content-Type': 'application/json' }
   if (adminToken) headers['X-Admin-Token'] = adminToken
+  if (adminToken && adminTotp) headers['X-Admin-TOTP'] = adminTotp
   const creds = getUserCreds()
   if (creds) {
     headers['X-User-Id'] = creds.userId
@@ -262,20 +292,33 @@ export const api = {
     request(`/orders/${id}/insights${days ? `?days=${days}` : ''}`, userOpt()),
   fareProbeOrder: (id, refresh = false) =>
     request(`/orders/${id}/fare-probe${refresh ? '?refresh=1' : ''}`, userOpt({ method: 'POST' })),
-  confirmPayment: (id, orderNo) =>
-    request(
+  confirmPayment: (id, orderNo, paidAmount) => {
+    const body = {}
+    if (orderNo) body.order_no = orderNo
+    if (paidAmount !== null && paidAmount !== undefined && paidAmount !== '') {
+      body.paid_amount = Number(paidAmount)
+    }
+    return request(
       `/orders/${id}/payment/confirm`,
       userOpt({
         method: 'POST',
-        ...(orderNo ? { body: { order_no: orderNo } } : {}),
+        ...(Object.keys(body).length ? { body } : {}),
       })
-    ),
+    )
+  },
   abandonPayment: (id) => request(`/orders/${id}/payment/abandon`, userOpt({ method: 'POST' })),
   orderReceipts: (id) => request(`/orders/${id}/receipts`, userOpt()),
   verifyOrderReceipts: (id) => request(`/orders/${id}/receipts/verify`, userOpt()),
   priceTrend: (id) => request(`/orders/${id}/price-trend`, userOpt()),
   downloadMyData,
   deleteMyData: () => request('/me/data', userOpt({ method: 'DELETE', body: { confirm: true } })),
+  rotateRecoveryCode: () => request('/me/recovery-code/rotate', userOpt({ method: 'POST' })),
+  // Web Push 系统通知（VAPID）
+  pushStatus: () => request('/me/push/status', userOpt()),
+  pushSubscribe: (payload) =>
+    request('/me/push/subscribe', userOpt({ method: 'POST', body: payload })),
+  pushUnsubscribe: (endpoint) =>
+    request('/me/push/unsubscribe', userOpt({ method: 'POST', body: { endpoint } })),
   // 出行提醒助手（已成交机票单：乘机必备清单 + 定时提醒）
   getReminders: (id) => request(`/orders/${id}/reminders`, userOpt()),
   addReminderItem: (id, title, note = '') =>
@@ -313,6 +356,7 @@ export const api = {
   inject: (scenario) => request(`/demo/inject/${scenario}`, { method: 'POST' }),
   resetDemo: () => request('/demo/reset', { method: 'POST' }),
   seedDemo: () => request('/demo/seed', { method: 'POST' }),
+  seedDemoMulticategory: () => request('/demo/seed-multicategory', { method: 'POST' }),
   pollRealFlights: () => request('/demo/poll', { method: 'POST' }),
   // ---- AI+ 能力（P1/P2） ----
   aiStatus: () => request('/ai/status'),

@@ -64,3 +64,45 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(handleShareTarget(event.request))
   }
 })
+
+// Web Push 系统通知：展示服务端推送的决策卡/待付款变化/出行提醒；点击聚焦或打开用户端
+self.addEventListener('push', (event) => {
+  let payload = {}
+  try {
+    payload = event.data ? event.data.json() : {}
+  } catch (err) {
+    payload = { title: '望航', body: event.data ? event.data.text() : '有新的提醒' }
+  }
+  const title = String(payload.title || '望航 · 有新的提醒')
+  const options = {
+    body: String(payload.body || ''),
+    tag: String(payload.tag || 'wingwatch'),
+    data: payload.data || { url: '/u' },
+    icon: '/icon-192.png',
+    badge: '/icon-192.png',
+  }
+  event.waitUntil(self.registration.showNotification(title, options))
+})
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close()
+  const data = event.notification.data || {}
+  const targetUrl = new URL(String(data.url || '/u'), self.location.origin).href
+  event.waitUntil(
+    (async () => {
+      const clientsList = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
+      for (const client of clientsList) {
+        if (client.url && client.url.startsWith(self.location.origin)) {
+          try {
+            await client.focus()
+            if (typeof client.navigate === 'function') await client.navigate(targetUrl)
+          } catch (err) {
+            /* 聚焦失败则尝试打开新窗口 */
+          }
+          return
+        }
+      }
+      await self.clients.openWindow(targetUrl)
+    })()
+  )
+})

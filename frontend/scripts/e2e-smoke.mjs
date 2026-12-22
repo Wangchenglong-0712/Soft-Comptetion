@@ -59,14 +59,18 @@ function findBrowser() {
 }
 
 function findPython() {
+  const condaPython = process.env.CONDA_PREFIX
+    ? path.join(process.env.CONDA_PREFIX, process.platform === 'win32' ? 'python.exe' : 'bin/python')
+    : ''
   if (process.platform === 'win32') {
     return findExecutable([
       process.env.WINGWATCH_PYTHON,
+      condaPython,
       'C:/miniconda3/envs/dasai/python.exe',
       'python',
     ])
   }
-  return findExecutable([process.env.WINGWATCH_PYTHON, 'python3', 'python'])
+  return findExecutable([process.env.WINGWATCH_PYTHON, condaPython, 'python3', 'python'])
 }
 
 async function freePort() {
@@ -209,6 +213,9 @@ class CDP {
 async function main() {
   const browserPath = findBrowser()
   if (!browserPath) {
+    if (process.env.WINGWATCH_E2E_REQUIRE_BROWSER === '1') {
+      throw new Error('no Chrome/Edge found (CHROME_PATH required when WINGWATCH_E2E_REQUIRE_BROWSER=1)')
+    }
     log('SKIP: no Chrome/Edge found (set CHROME_PATH to enable browser E2E)')
     return
   }
@@ -314,6 +321,13 @@ async function main() {
       { timeout: 15000, label: 'admin task list' }
     )
     log('admin login + task list OK')
+    // 跨品类 Mock 演示入口：预置 5 条（机票 3 + 展览/餐厅各 1）
+    await cdp.evaluate(`document.querySelector('[data-testid="seed-multicategory"]').click()`)
+    await cdp.waitFor(`document.body.innerText.includes('已预置多品类 Mock 演示')`, {
+      timeout: 10000,
+      label: 'admin multi-category seed',
+    })
+    log('admin multi-category mock seed OK')
     await cdp.clickText('详情', '.o-item button')
     await cdp.waitFor(
       `document.body.innerText.includes('执行记录') && document.body.innerText.includes('蹲守条件')`,
@@ -491,8 +505,21 @@ async function main() {
       `document.body.innerText.includes('仅本地 AI（不上传云端模型）')`,
       { timeout: 8000, label: 'local-only AI policy saved' }
     )
+    // Web Push 系统通知入口（安全上下文/浏览器能力检测由页面提示）
+    await cdp.waitFor(`document.querySelector('[data-testid="push-notify-block"]') !== null`, {
+      timeout: 5000,
+      label: 'web push block rendered',
+    })
+    // 重新生成恢复码：旧恢复码/迁移设备令牌立即失效，本地凭证同步更新
+    const oldDemoSecret = await cdp.evaluate(`localStorage.getItem('ww_demo_secret')`)
+    await cdp.evaluate(`window.confirm = () => true; true`)
+    await cdp.evaluate(`document.querySelector('[data-testid="rotate-recovery-btn"]').click()`)
+    await cdp.waitFor(
+      `(() => { const s = localStorage.getItem('ww_demo_secret'); return Boolean(s) && s !== ${JSON.stringify(oldDemoSecret)} })()`,
+      { timeout: 10000, label: 'recovery code rotated and stored' }
+    )
     await cdp.evaluate(`document.querySelector('.sheet-head .x').click(); true`)
-    log('mobile local-only AI toggle OK')
+    log('mobile local-only AI toggle + Web Push block + recovery-code rotation OK')
     log('E2E PASS')
   } finally {
     cdp?.close()

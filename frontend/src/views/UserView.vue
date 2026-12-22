@@ -16,7 +16,18 @@ import TripPlanSheet from '../components/TripPlanSheet.vue'
 import InsightSheet from '../components/InsightSheet.vue'
 import FareProbeSheet from '../components/FareProbeSheet.vue'
 import ShareSheet from '../components/ShareSheet.vue'
-import { CABIN_LABEL, TIME_LABEL, formatDate } from '../utils/order'
+import {
+  CABIN_LABEL,
+  TIME_LABEL,
+  formatDate,
+  formatPaymentProof,
+  validatePaymentProof,
+} from '../utils/order'
+import {
+  pushSupportReason,
+  subscriptionToPayload,
+  urlBase64ToUint8Array,
+} from '../utils/push'
 import {
   AIRLINE_OPTIONS,
   CABIN_OPTIONS,
@@ -219,6 +230,7 @@ const createForm = reactive(emptyCreateForm())
 const serviceStatus = ref(null)
 const refreshingOrder = ref(null)
 const payOrderNos = reactive({})
+const payAmounts = reactive({})
 
 async function loadServiceStatus() {
   try {
@@ -282,6 +294,8 @@ const manualOpen = ref(false)
 const dataSheetOpen = ref(false)
 const aiPolicy = ref(null)
 const aiPolicyBusy = ref(false)
+const pushStatus = ref(null)
+const pushBusy = ref(false)
 const agentOpen = ref(false)
 // 顶部「✨ AI 智能体」首次引导提示：点开一次后消失并记住
 const AGENT_ENTRY_SEEN_KEY = 'ww_agent_entry_seen_v1'
@@ -700,6 +714,96 @@ async function loadAiPolicy() {
   }
 }
 
+async function loadPushStatus() {
+  try {
+    pushStatus.value = await api.pushStatus()
+  } catch {
+    pushStatus.value = null
+  }
+}
+
+async function enablePushNotify() {
+  if (pushBusy.value) return
+  const reason = pushSupportReason({
+    isSecureContext: window.isSecureContext === true,
+    hasServiceWorker: 'serviceWorker' in navigator,
+    hasPushManager: 'PushManager' in window,
+    hasNotification: 'Notification' in window,
+  })
+  if (reason) {
+    showToast(reason)
+    return
+  }
+  pushBusy.value = true
+  try {
+    const status = await api.pushStatus()
+    pushStatus.value = status
+    if (!status.enabled || !status.public_key) {
+      showToast('服务端未启用 Web Push')
+      return
+    }
+    const permission = await Notification.requestPermission()
+    if (permission !== 'granted') {
+      showToast('系统通知权限未授予；可在浏览器站点设置中允许通知')
+      return
+    }
+    const registration = await navigator.serviceWorker.ready
+    let subscription = await registration.pushManager.getSubscription()
+    if (!subscription) {
+      subscription = await registration.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(status.public_key),
+      })
+    }
+    const payload = subscriptionToPayload(subscription)
+    await api.pushSubscribe(payload)
+    await loadPushStatus()
+    showToast('本机系统通知已开启：页面关闭后也会收到决策卡/提醒（需浏览器保持允许通知）')
+  } catch (e) {
+    showToast(e.message || '开启系统通知失败')
+  } finally {
+    pushBusy.value = false
+  }
+}
+
+async function disablePushNotify() {
+  if (pushBusy.value) return
+  pushBusy.value = true
+  try {
+    if ('serviceWorker' in navigator) {
+      const registration = await navigator.serviceWorker.ready
+      const subscription = await registration.pushManager.getSubscription()
+      if (subscription) {
+        await api.pushUnsubscribe(subscription.endpoint)
+        await subscription.unsubscribe().catch(() => {})
+      }
+    }
+    await loadPushStatus()
+    showToast('已关闭本机系统通知')
+  } catch (e) {
+    showToast(e.message || '关闭系统通知失败')
+  } finally {
+    pushBusy.value = false
+  }
+}
+
+async function rotateRecoveryCode() {
+  if (recoveryBusy.value) return
+  if (!window.confirm('重新生成后旧恢复码与已迁移设备令牌立即失效，确定继续吗？')) return
+  recoveryBusy.value = true
+  try {
+    const res = await api.rotateRecoveryCode()
+    setUserCreds(res.user_id, res.user_secret)
+    recoveryCopied.value = false
+    connectWS({ userId: res.user_id, userSecret: res.user_secret })
+    showToast('恢复码已重新生成，旧恢复码与已迁移设备已失效；请立即复制保存新恢复码')
+  } catch (e) {
+    showToast(e.message || '重新生成恢复码失败')
+  } finally {
+    recoveryBusy.value = false
+  }
+}
+
 async function toggleAiPolicy() {
   if (aiPolicyBusy.value || !aiPolicy.value) return
   aiPolicyBusy.value = true
@@ -723,6 +827,7 @@ function openDataSheet() {
   deleteArmed.value = false
   dataSheetOpen.value = true
   loadAiPolicy()
+  loadPushStatus()
 }
 
 function closeDataSheet() {
@@ -1329,10 +1434,26 @@ async function onReject(card) {
 async function confirmPay(order) {
   try {
     const orderNo = String(payOrderNos[order.id] || '').trim()
-    const { order: updated, done } = await api.confirmPayment(order.id, orderNo)
+    const proof = validatePaymentProof(
+      orderNo,
+      payAmounts[order.id],
+      order.payment ? order.payment.total : null
+    )
+    if (!proof.ok) {
+      showToast(proof.message)
+      return
+    }
+    const { order: updated, done, payment_receipt: paymentReceipt } = await api.confirmPayment(
+      order.id,
+      proof.body.order_no,
+      proof.body.paid_amount
+    )
     delete payOrderNos[order.id]
-    if (done) showToast(orderNo ? `已确认付款，订好了（订单 ${orderNo}）` : '已确认付款，订好了')
-    else showToast(`已确认付款，继续帮你盯剩下的 ${updated.quantity} 张`)
+    delete payAmounts[order.id]
+    const verifiedNote = formatPaymentProof(paymentReceipt && paymentReceipt.proof)
+    const suffix = `${orderNo ? `（订单 ${orderNo}）` : ''}${verifiedNote ? ` · ${verifiedNote}` : ''}`
+    if (done) showToast(`已确认付款，订好了${suffix}`)
+    else showToast(`已确认付款，继续帮你盯剩下的 ${updated.quantity} 张${suffix}`)
     await refresh()
   } catch (e) {
     showToast(e.message)
@@ -2458,7 +2579,16 @@ onUnmounted(() => {
           class="pay-order-input"
           type="text"
           maxlength="64"
-          placeholder="付款后回填飞猪订单号（可选，写入回执/日历）"
+          placeholder="付款后回填飞猪订单号（可选，6–32 位字母/数字/短横线，写入可核验支付回执）"
+        />
+        <input
+          v-model.trim="payAmounts[po.id]"
+          class="pay-order-input"
+          type="number"
+          inputmode="numeric"
+          min="1"
+          :max="po.payment.total"
+          :placeholder="`回填实付金额（可选，应与锁定金额 ¥${po.payment.total} 一致，用于一致性核对）`"
         />
         <div class="pay-actions">
           <button class="btn ghost small" @click="abandonPay(po)">没付，继续盯</button>
@@ -2804,10 +2934,10 @@ onUnmounted(() => {
 
     <!-- 出行提醒助手弹层 -->
     <div v-if="reminderOrder" class="sheet-mask" @click.self="closeReminders">
-      <div class="sheet reminder-sheet">
+      <div class="sheet reminder-sheet" role="dialog" aria-modal="true" aria-label="出行提醒助手">
         <div class="sheet-head">
           <h2>🧳 出行提醒助手</h2>
-          <button class="x" @click="closeReminders">✕</button>
+          <button class="x" aria-label="关闭出行提醒" @click="closeReminders">✕</button>
         </div>
         <p class="rm-sub">
           {{ reminderOrder.target }}
@@ -2911,13 +3041,18 @@ onUnmounted(() => {
         :transfer-claim-busy="transferClaimBusy"
         :ai-policy="aiPolicy"
         :ai-policy-busy="aiPolicyBusy"
+        :push-status="pushStatus"
+        :push-busy="pushBusy"
         @close="closeDataSheet"
         @export="exportMyData"
         @copy-recovery="copyRecoveryCode"
         @restore-recovery="restoreIdentity"
+        @rotate-recovery="rotateRecoveryCode"
         @generate-transfer="generateTransferCode"
         @claim-transfer="claimTransferIdentity"
         @toggle-ai-policy="toggleAiPolicy"
+        @enable-push="enablePushNotify"
+        @disable-push="disablePushNotify"
         @delete="deleteMyData"
       />
     </Transition>
@@ -2947,10 +3082,10 @@ onUnmounted(() => {
     <!-- P1-6 AI 记忆弹层 -->
     <Transition name="sheet">
       <div v-if="prefOpen" class="sheet-mask" @click.self="prefOpen = false">
-        <div class="sheet">
+        <div class="sheet" role="dialog" aria-modal="true" aria-label="AI 记忆与长期偏好">
           <div class="sheet-head">
             <h2>🧠 AI 记忆 · 长期偏好</h2>
-            <button class="x" @click="prefOpen = false">✕</button>
+            <button class="x" aria-label="关闭 AI 记忆" @click="prefOpen = false">✕</button>
           </div>
           <p class="data-tip">从你的委托里学习长期偏好（至少 2 条证据），全部显式可见、可改、可清空；只在字段缺失时作为默认建议，不覆盖你明确选择。</p>
           <div v-if="prefLoading" class="r-empty">正在读取偏好记忆…</div>
@@ -3018,10 +3153,10 @@ onUnmounted(() => {
     <!-- P1-7 跨端连接弹层 -->
     <Transition name="sheet">
       <div v-if="bindOpen" class="sheet-mask" @click.self="bindOpen = false">
-        <div class="sheet">
+        <div class="sheet" role="dialog" aria-modal="true" aria-label="跨端连接">
           <div class="sheet-head">
             <h2>🔗 跨端连接</h2>
-            <button class="x" @click="bindOpen = false">✕</button>
+            <button class="x" aria-label="关闭跨应用绑定" @click="bindOpen = false">✕</button>
           </div>
           <p class="data-tip">把望航连接到手机系统分享和飞书机器人：在手机上把文本/截图「分享到望航」会自动生成 AI 草稿；在飞书绑定后可用对话查委托、建草稿、确认。</p>
           <div class="data-block">

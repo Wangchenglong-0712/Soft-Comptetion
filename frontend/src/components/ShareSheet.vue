@@ -25,10 +25,10 @@ const emit = defineEmits(['close'])
 <!-- P2-3 搭子共享委托弹层 -->
 <Transition name="sheet">
   <div v-if="true" class="sheet-mask" @click.self="emit('close')">
-    <div class="sheet insight-sheet">
+    <div class="sheet insight-sheet" role="dialog" aria-modal="true" aria-label="共享委托">
       <div class="sheet-head">
         <h2>👥 搭子共享委托</h2>
-        <button class="x" @click="emit('close')">✕</button>
+        <button class="x" aria-label="关闭" @click="emit('close')">✕</button>
       </div>
       <p v-if="shareError" class="err">{{ shareError }}</p>
       <template v-if="!shareOrder && !shareData">

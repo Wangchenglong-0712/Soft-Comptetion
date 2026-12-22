@@ -16,7 +16,13 @@ function emitStatus(ok) {
 
 function authFrame() {
   if (!role) return null
-  if (role.adminToken) return { type: 'auth', admin_token: role.adminToken }
+  if (role.adminToken) {
+    return {
+      type: 'auth',
+      admin_token: role.adminToken,
+      ...(role.adminTotp ? { admin_totp: role.adminTotp } : {}),
+    }
+  }
   if (role.userId) {
     return { type: 'auth', user_id: role.userId, user_secret: role.userSecret || '' }
   }

@@ -1,7 +1,11 @@
 <script setup>
+import { computed } from 'vue'
 const deleteArmed = defineModel('deleteArmed', { type: Boolean, default: false })
 const recoveryCodeInput = defineModel('recoveryCodeInput', { type: String, default: '' })
 const transferClaimInput = defineModel('transferClaimInput', { type: String, default: '' })
+const windowSecureContext = computed(
+  () => typeof window !== 'undefined' && window.isSecureContext === true
+)
 
 defineProps({
   dataBusy: { type: String, default: '' },
@@ -12,25 +16,30 @@ defineProps({
   transferClaimBusy: { type: Boolean, default: false },
   aiPolicy: { type: Object, default: null },
   aiPolicyBusy: { type: Boolean, default: false },
+  pushStatus: { type: Object, default: null },
+  pushBusy: { type: Boolean, default: false },
 })
 const emit = defineEmits([
   'close',
   'export',
   'copy-recovery',
   'restore-recovery',
+  'rotate-recovery',
   'generate-transfer',
   'claim-transfer',
   'toggle-ai-policy',
+  'enable-push',
+  'disable-push',
   'delete',
 ])
 </script>
 
 <template>
   <div class="sheet-mask" @click.self="emit('close')">
-    <div class="sheet">
+    <div class="sheet" role="dialog" aria-modal="true" aria-label="我的数据">
       <div class="sheet-head">
         <h2>我的数据</h2>
-        <button class="x" @click="emit('close')">✕</button>
+        <button class="x" aria-label="关闭" @click="emit('close')">✕</button>
       </div>
       <p class="data-tip">你的委托、回执、决策卡与提醒只属于这个匿名身份。你可以随时带走，也可以彻底删除。</p>
       <div class="data-block">
@@ -46,6 +55,13 @@ const emit = defineEmits([
         <button class="btn ghost block" :disabled="!!dataBusy" @click="emit('copy-recovery')">
           {{ recoveryCopied ? '已复制 ✓' : '复制身份恢复码' }}
         </button>
+        <button
+          class="btn ghost block"
+          data-testid="rotate-recovery-btn"
+          :disabled="!!dataBusy || recoveryBusy"
+          style="margin-top: 6px"
+          @click="emit('rotate-recovery')"
+        >{{ recoveryBusy ? '正在重新生成…' : '重新生成恢复码（旧码立即失效）' }}</button>
         <div class="recovery-row">
           <input
             v-model.trim="recoveryCodeInput"
@@ -110,6 +126,32 @@ const emit = defineEmits([
                 : '当前：仅本地 AI（不上传云端模型）'
           }}</span>
         </label>
+      </div>
+      <div class="data-block" data-testid="push-notify-block">
+        <b>系统通知（Web Push，手机页面关闭也能收提醒）</b>
+        <p>
+          在 HTTPS 安全上下文下订阅浏览器系统通知：决策卡、待付款变化与出行提醒可直达手机通知栏，
+          不依赖飞书。当前已订阅 {{ (pushStatus && pushStatus.subscriptions && pushStatus.subscriptions.length) || 0 }} 台设备。
+        </p>
+        <p v-if="pushStatus && !pushStatus.enabled" class="push-tip">服务端未启用 Web Push（WEB_PUSH_ENABLED=false）。</p>
+        <p v-else-if="!windowSecureContext" class="push-tip">
+          当前不是 HTTPS 安全上下文：请使用 .\启动演示.ps1 -Https 或受信任反向代理后再开启。
+        </p>
+        <div class="sheet-actions">
+          <button
+            class="btn ghost grow"
+            data-testid="enable-push-btn"
+            :disabled="pushBusy || !pushStatus || !pushStatus.enabled"
+            @click="emit('enable-push')"
+          >{{ pushBusy ? '处理中…' : '开启本机系统通知' }}</button>
+          <button
+            v-if="pushStatus && pushStatus.subscriptions && pushStatus.subscriptions.length"
+            class="btn ghost"
+            data-testid="disable-push-btn"
+            :disabled="pushBusy"
+            @click="emit('disable-push')"
+          >关闭本机通知</button>
+        </div>
       </div>
       <div class="data-block danger-zone">
         <b>删除我的全部数据</b>
@@ -198,6 +240,7 @@ const emit = defineEmits([
   cursor: pointer;
 }
 .ai-policy-toggle input { width: 16px; height: 16px; accent-color: var(--primary); }
+.push-tip { color: var(--text-2); font-size: 12px; line-height: 1.5; }
 .data-block.danger-zone { background: var(--red-soft); }
 .data-block.danger-zone b { color: var(--red); }
 .data-confirm { font-size: 13px; color: var(--red); font-weight: 600; line-height: 1.5; }

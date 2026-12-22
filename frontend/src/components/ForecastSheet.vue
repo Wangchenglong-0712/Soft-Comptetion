@@ -13,10 +13,10 @@ const emit = defineEmits(['close'])
 <template>
 <!-- P1-5 AI 时机预测弹层 -->
 <div v-if="order" class="sheet-mask" @click.self="emit('close')">
-  <div class="sheet insight-sheet">
+  <div class="sheet insight-sheet" role="dialog" aria-modal="true" aria-label="价格时机预测">
     <div class="sheet-head">
       <h2>📈 AI 时机预测</h2>
-      <button class="x" @click="emit('close')">✕</button>
+      <button class="x" aria-label="关闭" @click="emit('close')">✕</button>
     </div>
     <p class="ins-sub">{{ order.target }}</p>
     <div v-if="loading && !forecast" class="r-empty">正在基于本地历史报价计算…</div>

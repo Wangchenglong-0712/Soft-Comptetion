@@ -208,10 +208,13 @@ export function receiptSummary(r, mode = 'user') {
       return admin
         ? `已锁价 ¥${d.price} × ${d.quantity}，等用户去官方页面付款（AI 不代付）`
         : `已锁价 ¥${d.price} × ${d.quantity}，请到飞猪官方页面付款（AI 不代付）`
-    case 'payment_confirmed':
+    case 'payment_confirmed': {
+      const proofNote = formatPaymentProof(d.payment_proof)
+      const suffix = `${d.order_no ? ` · 飞猪订单 ${d.order_no}` : ''}${proofNote ? ` · ${proofNote}` : ''}`
       return admin
-        ? `用户已付款 · ${d.quantity} 张 · 共 ¥${d.total_price}${d.order_no ? ` · 飞猪订单 ${d.order_no}` : ''}`
-        : `已确认付款 · ${d.quantity} 张 · 共 ¥${d.total_price}${d.order_no ? ` · 飞猪订单 ${d.order_no}` : ''}`
+        ? `用户已付款 · ${d.quantity} 张 · 共 ¥${d.total_price}${suffix}`
+        : `已确认付款 · ${d.quantity} 张 · 共 ¥${d.total_price}${suffix}`
+    }
     case 'payment_abandoned':
       return admin ? '用户没付款，回蹲守继续盯' : '这次没付款，继续帮你盯'
     case 'executed':
@@ -261,6 +264,45 @@ export function receiptSummary(r, mode = 'user') {
     default:
       return ''
   }
+}
+
+/** 校验付款回填凭证（订单号格式 + 实付金额一致性），返回可提交的请求体。 */
+export function validatePaymentProof(orderNo, paidAmountInput, lockedTotal) {
+  const order_no = String(orderNo || '').trim()
+  if (order_no && !/^[A-Za-z0-9-]{6,32}$/.test(order_no)) {
+    return { ok: false, message: '订单号需为 6–32 位字母/数字/短横线（以飞猪官方页面为准）', body: {} }
+  }
+  let paid_amount = null
+  const rawAmount = paidAmountInput === null || paidAmountInput === undefined ? '' : String(paidAmountInput).trim()
+  if (rawAmount !== '') {
+    const value = Number(rawAmount)
+    if (!Number.isInteger(value) || value <= 0) {
+      return { ok: false, message: '实付金额需为正整数（元）', body: {} }
+    }
+    if (lockedTotal !== null && lockedTotal !== undefined && value !== Number(lockedTotal)) {
+      return {
+        ok: false,
+        message: `实付金额 ¥${value} 与锁定金额 ¥${lockedTotal} 不一致，请核对官方页面`,
+        body: {},
+      }
+    }
+    paid_amount = value
+  }
+  const body = {}
+  if (order_no) body.order_no = order_no
+  if (paid_amount !== null) body.paid_amount = paid_amount
+  return { ok: true, message: '', body }
+}
+
+export function formatPaymentProof(proof) {
+  if (!proof || typeof proof !== 'object') return ''
+  const labels = {
+    order_no_and_amount: '订单号与金额已核对',
+    order_no_format: '订单号格式已核对',
+    amount_only: '金额一致性已核对',
+    unverified: '仅确认已付款（未回填凭证）',
+  }
+  return labels[proof.verification] || ''
 }
 
 export function filterOrders(orders, { search = '', status = '' } = {}) {

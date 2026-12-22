@@ -15,10 +15,10 @@ const emit = defineEmits(['close', 'image-change', 'generate'])
 <template>
 <!-- P2-2 多模态 AI 行程规划弹层 -->
 <div v-if="order" class="sheet-mask" @click.self="emit('close')">
-  <div class="sheet insight-sheet">
+  <div class="sheet insight-sheet" role="dialog" aria-modal="true" aria-label="AI 行程规划">
     <div class="sheet-head">
       <h2>🧭 AI 行程规划</h2>
-      <button class="x" @click="emit('close')">✕</button>
+      <button class="x" aria-label="关闭" @click="emit('close')">✕</button>
     </div>
     <p class="ins-sub">{{ order.target }}</p>
     <div class="form-block compact">

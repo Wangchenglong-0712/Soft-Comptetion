@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
-import { api, getAdminToken, setAdminToken } from '../api'
+import { adminLogin, api, getAdminToken, setAdminToken } from '../api'
 import { closeWS, connectWS, onWSMessage, onWSStatus } from '../ws'
 import StatusBadge from '../components/StatusBadge.vue'
 import AdminOrderCard from '../components/AdminOrderCard.vue'
@@ -39,6 +39,7 @@ const filteredOrders = computed(() =>
 // 管理员端登录态：口令存 localStorage（刷新免重登）；管理员接口自动带 X-Admin-Token
 const authed = ref(false)
 const tokenInput = ref('')
+const totpInput = ref('')
 const loginBusy = ref(false)
 const loginError = ref('')
 const rememberToken = ref(false)
@@ -51,6 +52,8 @@ const SCENARIOS = [
   ['flight_wrong_time', '早班时段不符'],
   ['flight_soon', '后天航班·带天气'],
   ['scalper_flight', '黄牛低价票'],
+  ['refund_exhibition', '跨品类·展览退票'],
+  ['hotpot_vacancy', '跨品类·餐厅空位'],
 ]
 
 async function refreshOrders() {
@@ -403,16 +406,19 @@ async function submitLogin() {
   if (!token) return
   loginBusy.value = true
   loginError.value = ''
-  setAdminToken(token)
   try {
+    // 先用口令（+可选 TOTP 动态码）换取 12 小时短期会话令牌，再访问管理员接口
+    const loginRes = await adminLogin(token, totpInput.value.trim())
+    const sessionToken = loginRes.admin_session_token
+    setAdminToken(sessionToken)
     await enter()
     try {
       if (rememberToken.value) {
-        localStorage.setItem('ww_admin_token', token)
+        localStorage.setItem('ww_admin_token', sessionToken)
         localStorage.removeItem('w4u_admin_token')
       } else {
-        // 默认只保存在当前标签页会话，避免公共电脑长期留存管理员口令
-        sessionStorage.setItem('ww_admin_token', token)
+        // 默认只保存在当前标签页会话，避免公共电脑长期留存管理员会话
+        sessionStorage.setItem('ww_admin_token', sessionToken)
         localStorage.removeItem('ww_admin_token')
         localStorage.removeItem('w4u_admin_token')
       }
@@ -420,13 +426,29 @@ async function submitLogin() {
       /* 隐私模式可能不可写，忽略 */
     }
     tokenInput.value = ''
+    totpInput.value = ''
   } catch (e) {
     setAdminToken('')
     authed.value = false
     closeWS()
-    loginError.value = e.status === 401 ? '口令不对，再试一次' : e.message || '连接失败'
+    loginError.value =
+      e.status === 401 ? e.message || '口令或动态码不对，再试一次' : e.message || '连接失败'
   } finally {
     loginBusy.value = false
+  }
+}
+
+async function seedDemoMulticategory() {
+  try {
+    const res = await api.seedDemoMulticategory()
+    pushFeed({
+      kind: 'ok',
+      title: `已预置多品类 Mock 演示（${res.orders.length} 条委托）`,
+      meta: '机票 3 条 + 展览退票 / 餐厅空位各 1 条，可注入跨品类事件',
+    })
+    await refreshOrders()
+  } catch (e) {
+    pushFeed({ kind: 'error', title: `预置多品类演示失败：${e.message}`, meta: '' })
   }
 }
 
@@ -472,6 +494,13 @@ onMounted(async () => {
   } catch {
     setAdminToken('')
     authed.value = false
+    try {
+      sessionStorage.removeItem('ww_admin_token')
+      localStorage.removeItem('ww_admin_token')
+      localStorage.removeItem('w4u_admin_token')
+    } catch {
+      /* ignore */
+    }
   }
 })
 
@@ -501,15 +530,26 @@ onUnmounted(() => {
         placeholder="请输入管理员口令"
         @keyup.enter="submitLogin"
       />
+      <label class="login-label" for="admin-totp">动态口令（可选）</label>
+      <input
+        id="admin-totp"
+        v-model="totpInput"
+        type="text"
+        inputmode="numeric"
+        autocomplete="one-time-code"
+        maxlength="6"
+        placeholder="启用 ADMIN_TOTP_SECRET 时输入 6 位动态码"
+        @keyup.enter="submitLogin"
+      />
       <p v-if="loginError" class="login-error">{{ loginError }}</p>
       <label class="remember-row">
         <input v-model="rememberToken" type="checkbox" />
-        <span>在本机记住口令（仅私人电脑勾选）</span>
+        <span>在本机记住会话（12 小时有效，仅私人电脑勾选）</span>
       </label>
       <button class="btn primary block" :disabled="loginBusy || !tokenInput.trim()" @click="submitLogin">
         {{ loginBusy ? '正在验证…' : '进入管理员端' }}
       </button>
-      <p class="login-hint">口令来自 backend/.env 的 ADMIN_TOKEN（部署前请修改默认值）</p>
+      <p class="login-hint">口令来自 backend/.env 的 ADMIN_TOKEN（部署前请修改默认值）；登录后颁发 12 小时短期会话令牌</p>
       <p class="login-hint">普通用户请走 <a href="/u">用户端 →</a></p>
     </div>
   </div>
@@ -537,6 +577,7 @@ onUnmounted(() => {
         <button v-for="[s, text] in SCENARIOS" :key="s" class="chip-btn" @click="inject(s)">{{ text }}</button>
         <button class="chip-btn accent" @click="pollRealFlights">真实巡检（飞猪）</button>
         <button class="chip-btn" @click="seedDemo">预置示例</button>
+        <button class="chip-btn" data-testid="seed-multicategory" @click="seedDemoMulticategory">预置多品类 Mock</button>
         <button class="chip-btn" @click="resetDemo">清空</button>
       </div>
     </section>
