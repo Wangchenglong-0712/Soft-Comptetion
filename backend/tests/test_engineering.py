@@ -300,6 +300,10 @@ def test_config_rejects_invalid_bounds_and_normalizes_log_level():
         )
     with pytest.raises(ValidationError):
         Settings(_env_file=None, log_level="verbose")
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, env="prod", admin_token="wingwatch-admin")
+    # 生产环境使用自定义强口令可加载
+    assert Settings(_env_file=None, env="prod", admin_token="strong-custom-token").env == "prod"
     # 合法免打扰时段（支持跨夜）可加载
     assert Settings(_env_file=None, quiet_hours_start=23, quiet_hours_end=7).quiet_hours_end == 7
 

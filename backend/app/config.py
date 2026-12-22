@@ -143,6 +143,11 @@ class Settings(BaseSettings):
             raise ValueError(
                 "SOURCE_HEALTH_WINDOW_MIN_SAMPLES 不能大于 SOURCE_HEALTH_WINDOW_SIZE"
             )
+        if self.env.lower() in ("prod", "production") and self.admin_token in {
+            "wingwatch-admin",
+            "wait4you-admin",
+        }:
+            raise ValueError("生产环境禁止使用默认 ADMIN_TOKEN，请先设置强口令")
         return self
 
 

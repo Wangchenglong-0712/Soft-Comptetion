@@ -768,7 +768,7 @@ onUnmounted(() => {
   margin: -2px 0 12px;
   cursor: pointer;
 }
-.remember-row input { width: auto; margin: 0; padding: 0; }
+.remember-row input { width: auto; margin: 0; padding: 0; background: initial; border: none; }
 .login-hint { font-size: 12px; color: var(--text-3); margin-top: 12px; text-align: center; }
 
 .role-tag {
