@@ -43,6 +43,7 @@ from app.services.outbox import OutboxService
 from app.services.preference_memory import PreferenceMemoryService
 from app.services.price_forecast import PriceForecastService
 from app.services.rate_limit import RateLimiter
+from app.services.retention import RetentionScheduler, database_size_bytes
 from app.services.scheduler_lock import SchedulerLock
 from app.services.real_flight import (
     FailoverFlightSource,
@@ -108,6 +109,7 @@ class Runtime:
     outbox_senders: dict[str, Any]
     llm: DeepSeekClient | None
     vision: VisionClient | None
+    retention_scheduler: RetentionScheduler
 
 
 def build_runtime(
@@ -284,6 +286,26 @@ def build_runtime(
     if feishu_client.configured:
         outbox_senders["feishu_app"] = feishu_notifier.send_text
 
+    retention_scheduler = RetentionScheduler(
+        session_factory,
+        enabled=settings.retention_auto_enabled,
+        days=settings.retention_days,
+        interval_seconds=settings.retention_interval_seconds,
+    )
+    capacity_warned = {"value": False}
+
+    def _check_db_capacity() -> None:
+        size = database_size_bytes(settings.database_url)
+        limit_bytes = int(settings.retention_db_warn_mb) * 1024 * 1024
+        if size > limit_bytes and not capacity_warned["value"]:
+            capacity_warned["value"] = True
+            logger.warning(
+                "database capacity warning: %.1f MB exceeds RETENTION_DB_WARN_MB=%s MB "
+                "(consider backup + prune)",
+                size / (1024 * 1024),
+                settings.retention_db_warn_mb,
+            )
+
     def _after_sweep() -> None:
         monitor_engine.flush_deferred()
         reminder_assistant.tick()
@@ -295,6 +317,11 @@ def build_runtime(
             outbox.retry_due(outbox_senders)
         except Exception:  # noqa: BLE001  # 通知重试失败不影响清扫结果
             logger.exception("通知 outbox 重试异常（忽略）")
+        try:
+            retention_scheduler.maybe_run()
+        except Exception:  # noqa: BLE001  # 自动清理失败不影响清扫结果
+            logger.exception("自动保留期清理异常（忽略）")
+        _check_db_capacity()
 
     sweeper = Sweeper(
         session_factory,
@@ -475,4 +502,5 @@ def build_runtime(
         outbox_senders=outbox_senders,
         llm=llm,
         vision=vision,
+        retention_scheduler=retention_scheduler,
     )

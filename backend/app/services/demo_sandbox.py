@@ -7,9 +7,12 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import date as _date
 from datetime import timedelta
 from typing import Any
+
+from app.services.backup import auto_backup_before_demo_reset
 
 from sqlalchemy import delete, select
 
@@ -22,6 +25,7 @@ from app.services.live_mode import DEMO_OWNER_IDS
 ROUTE = "福州-成都"
 FLIGHT_DATE = "2027-02-14"
 DEFAULT_SEED_USER_ID = "u_seed"
+logger = logging.getLogger(__name__)
 
 
 def demo_owner_ids(rt: Any) -> list[str]:
@@ -47,11 +51,20 @@ def reset_demo_data(
     rt: Any, *, owner_ids: list[str] | None = None, delete_users: bool = True
 ) -> dict:
     """清空演示数据（不影响真实用户）；可指定仅清理某个演示身份（保留其登录凭证）。"""
+    backup_path = None
+    if getattr(rt.settings, "demo_backup_enabled", True):
+        backup_path = auto_backup_before_demo_reset(
+            rt.settings.database_url,
+            keep=getattr(rt.settings, "demo_backup_keep", 5),
+        )
     rt.mock_ticket.reset()
     rt.mock_restaurant.reset()
     rt.mock_flight.reset()
     ids = sorted(set(owner_ids)) if owner_ids is not None else demo_owner_ids(rt)
     counts = rt.audit_chain.purge_demo_users(ids, delete_users=delete_users)
+    if backup_path:
+        counts["backup"] = backup_path
+        logger.info("demo reset auto backup: %s", backup_path)
     with rt.session_factory.begin() as session:
         session.execute(
             delete(FlightOfferSnapshot)

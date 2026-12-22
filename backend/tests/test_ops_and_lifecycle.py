@@ -257,6 +257,7 @@ def test_retention_prune_dry_run_then_delete(session_factory):
         "flight_price_snapshots": 1,
         "flight_offer_snapshots": 1,
         "notification_deliveries": 1,
+        "monitor_events": 0,
     }
     # dry-run 不删除
     assert prune_old_data(session_factory, days=90, dry_run=True, now_fn=lambda: now)["total"] == 4

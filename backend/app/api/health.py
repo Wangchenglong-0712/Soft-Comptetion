@@ -13,6 +13,7 @@ from app.api.deps import get_runtime
 from app.diagnostics import collect_config_warnings
 from app.migrations import LATEST_VERSION, current_schema_version, pending_versions
 from app.runtime import Runtime
+from app.services.retention import database_size_bytes
 
 logger = logging.getLogger(__name__)
 
@@ -94,6 +95,22 @@ def metrics(request: Request, rt: Runtime = Depends(get_runtime)) -> PlainTextRe
     lines.append(
         f"wingwatch_ai_local_model_available {1 if rt.local_ai.available else 0}"
     )
+    db_bytes = database_size_bytes(rt.settings.database_url)
+    lines.append("# TYPE wingwatch_db_size_bytes gauge")
+    lines.append(f"wingwatch_db_size_bytes {db_bytes}")
+    warn_bytes = int(rt.settings.retention_db_warn_mb) * 1024 * 1024
+    lines.append("# TYPE wingwatch_db_capacity_warning gauge")
+    lines.append(f"wingwatch_db_capacity_warning {1 if db_bytes > warn_bytes else 0}")
+    lines.append("# TYPE wingwatch_retention_auto_enabled gauge")
+    lines.append(f"wingwatch_retention_auto_enabled {1 if rt.settings.retention_auto_enabled else 0}")
+    db_bytes = database_size_bytes(rt.settings.database_url)
+    lines.append("# TYPE wingwatch_db_size_bytes gauge")
+    lines.append(f"wingwatch_db_size_bytes {db_bytes}")
+    warn_bytes = int(rt.settings.retention_db_warn_mb) * 1024 * 1024
+    lines.append("# TYPE wingwatch_db_capacity_warning gauge")
+    lines.append(f"wingwatch_db_capacity_warning {1 if db_bytes > warn_bytes else 0}")
+    lines.append("# TYPE wingwatch_retention_auto_enabled gauge")
+    lines.append(f"wingwatch_retention_auto_enabled {1 if rt.settings.retention_auto_enabled else 0}")
     return PlainTextResponse(
         "\n".join(lines) + "\n",
         media_type="text/plain; version=0.0.4; charset=utf-8",

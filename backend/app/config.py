@@ -31,6 +31,14 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     log_json: bool = False
 
+    # 数据生命周期：自动保留期清理 + SQLite 容量告警 + 演示重置前自动备份
+    retention_auto_enabled: bool = True
+    retention_days: int = Field(default=90, ge=1, le=3650)
+    retention_interval_seconds: float = Field(default=86400.0, ge=60.0, le=2592000.0)
+    retention_db_warn_mb: int = Field(default=512, ge=1, le=1_000_000)
+    demo_backup_enabled: bool = True
+    demo_backup_keep: int = Field(default=5, ge=1, le=100)
+
     # DeepSeek（委托单解析用，W2 接入；key 只从环境变量或 .env 读取）
     deepseek_api_key: str | None = None
     deepseek_base_url: str = "https://api.deepseek.com"
