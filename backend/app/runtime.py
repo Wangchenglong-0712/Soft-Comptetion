@@ -30,11 +30,13 @@ from app.services.ai_audit import AIAuditService
 from app.services.audit_chain import AuditChainService
 from app.services.channel_bot import ChannelBotService, FeishuClient
 from app.services.event_bus import EventBus
+from app.services.feishu_notifier import FeishuAppNotifier
 from app.services.flight_fees import PRICE_BASIS_FINAL, PRICE_BASIS_TICKET, FlightFeeRule
 from app.services.llm_client import DeepSeekClient, VisionClient
 from app.services.local_ai import LocalAIEngine
 from app.services.notifier import MultiNotifier
 from app.services.order_service import OrderService
+from app.services.outbox import OutboxService
 from app.services.preference_memory import PreferenceMemoryService
 from app.services.price_forecast import PriceForecastService
 from app.services.rate_limit import RateLimiter
@@ -89,6 +91,9 @@ class Runtime:
     shared_delegation: SharedDelegationService
     channel_bot: ChannelBotService
     feishu_client: FeishuClient
+    feishu_notifier: FeishuAppNotifier | None
+    outbox: OutboxService
+    outbox_senders: dict[str, Any]
     llm: DeepSeekClient | None
     vision: VisionClient | None
 
@@ -104,6 +109,19 @@ def build_runtime(
     bus = EventBus()
     ws_manager = ConnectionManager()
     ws_notifier = WSNotifier(ws_manager)
+    outbox = OutboxService(
+        session_factory,
+        base_backoff_seconds=settings.notification_outbox_base_backoff_seconds,
+        default_max_attempts=settings.notification_outbox_max_attempts,
+    )
+    feishu_client = FeishuClient(settings)
+    feishu_notifier = FeishuAppNotifier(
+        session_factory,
+        feishu_client,
+        outbox=outbox,
+        max_attempts=settings.notification_outbox_max_attempts,
+        retry_base_seconds=settings.notification_outbox_base_backoff_seconds,
+    )
 
     # 没配 DeepSeek key 时直接走规则解析，不发起注定失败的外网调用（也避免等待超时）
     if with_llm:
@@ -131,10 +149,22 @@ def build_runtime(
     quiet_hours = None
     if settings.quiet_hours_start is not None and settings.quiet_hours_end is not None:
         quiet_hours = (int(settings.quiet_hours_start), int(settings.quiet_hours_end))
-    # 通知扇出：站内 WebSocket 必选；配置了 NOTIFY_WEBHOOK_URL 时再推一份到外部通道
-    notifier: Any = ws_notifier
+    # 通知扇出：站内 WebSocket 必选；可选外部通道（Webhook 群机器人 / 飞书应用私聊）
+    notifier_channels: list[Any] = [ws_notifier]
     if settings.notify_webhook_url:
-        notifier = MultiNotifier([ws_notifier, WebhookNotifier(settings.notify_webhook_url)])
+        notifier_channels.append(
+            WebhookNotifier(
+                settings.notify_webhook_url,
+                outbox=outbox,
+                max_attempts=settings.notification_outbox_max_attempts,
+                retry_base_seconds=settings.notification_outbox_base_backoff_seconds,
+            )
+        )
+    if feishu_client.configured:
+        notifier_channels.append(feishu_notifier)
+    notifier: Any = (
+        MultiNotifier(notifier_channels) if len(notifier_channels) > 1 else ws_notifier
+    )
     monitor_engine = MonitorEngine(
         session_factory,
         bus,
@@ -145,7 +175,7 @@ def build_runtime(
 
     # 数据源健康度与熔断（全进程共享；真实巡检与 Mock 注入互不影响）
     source_alert_webhook = (
-        WebhookNotifier(settings.source_health_alert_webhook_url)
+        WebhookNotifier(settings.source_health_alert_webhook_url, outbox=outbox)
         if settings.source_health_alert_webhook_url
         else None
     )
@@ -211,7 +241,14 @@ def build_runtime(
     )
 
     # 清扫器：卡片超时释放 / 有效期自动放弃 / 临近截止提醒；
-    # 每轮后补发免打扰暂存事件 + 扫描并推送出行提醒 + 等待洞察自动触发
+    # 每轮后补发免打扰暂存事件 + 扫描并推送出行提醒 + 等待洞察自动触发 + 重试失败通知
+    outbox_webhook_sender = WebhookNotifier(
+        settings.notify_webhook_url or "https://outbox.invalid", outbox=None
+    )
+    outbox_senders = {"webhook": outbox_webhook_sender.send_raw}
+    if feishu_client.configured:
+        outbox_senders["feishu_app"] = feishu_notifier.send_text
+
     def _after_sweep() -> None:
         monitor_engine.flush_deferred()
         reminder_assistant.tick()
@@ -219,6 +256,10 @@ def build_runtime(
             wait_insight.tick()
         except Exception:  # noqa: BLE001  # 等待洞察失败不影响清扫结果
             logger.exception("等待洞察自动触发异常（忽略）")
+        try:
+            outbox.retry_due(outbox_senders)
+        except Exception:  # noqa: BLE001  # 通知重试失败不影响清扫结果
+            logger.exception("通知 outbox 重试异常（忽略）")
 
     sweeper = Sweeper(session_factory, ws_notifier, after_sweep=_after_sweep)
 
@@ -273,7 +314,6 @@ def build_runtime(
         enabled=settings.ai_shared_delegation_enabled,
         code_ttl_hours=settings.share_code_ttl_hours,
     )
-    feishu_client = FeishuClient(settings)
     channel_bot = ChannelBotService(
         session_factory,
         settings,
@@ -317,6 +357,9 @@ def build_runtime(
         shared_delegation=shared_delegation,
         channel_bot=channel_bot,
         feishu_client=feishu_client,
+        feishu_notifier=feishu_notifier if feishu_client.configured else None,
+        outbox=outbox,
+        outbox_senders=outbox_senders,
         llm=llm,
         vision=vision,
     )

@@ -31,6 +31,7 @@ from app.api import (
     flight,
     health,
     me,
+    ops,
     orders,
     receipts,
     reminders,
@@ -118,6 +119,7 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
     # 管理员端专用：演示工具、真实巡检查询（需 X-Admin-Token）
     app.include_router(demo.router, prefix="/api", dependencies=[Depends(require_admin)])
     app.include_router(flight.router, prefix="/api", dependencies=[Depends(require_admin)])
+    app.include_router(ops.router, prefix="/api", dependencies=[Depends(require_admin)])
     app.include_router(ws.router)
 
     _mount_spa(app)

@@ -11,6 +11,7 @@ from .flight_offer_snapshot import FlightOfferSnapshot
 from .flight_reminder import FlightReminder
 from .insight_report import InsightReport
 from .monitor_event import MonitorEvent
+from .notification_delivery import NotificationDelivery
 from .price_snapshot import FlightPriceSnapshot
 from .receipt import Receipt
 from .share import OrderMember, OrderMemberVote, OrderShare
@@ -28,6 +29,7 @@ __all__ = [
     "SourceHealth",
     "DelegationOrder",
     "MonitorEvent",
+    "NotificationDelivery",
     "DecisionCard",
     "Receipt",
     "FlightPriceSnapshot",

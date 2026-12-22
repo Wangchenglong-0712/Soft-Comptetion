@@ -9,11 +9,16 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
 import json
 import logging
 import re
 import secrets
+import threading
 import time
+from collections import OrderedDict
 from datetime import timedelta
 
 import httpx
@@ -38,6 +43,57 @@ _RE_CANCEL = re.compile(r"^取消\s*#?(\d+)\s*$")
 
 class FeishuError(RuntimeError):
     """飞书开放平台调用失败。"""
+
+
+def verify_feishu_signature(
+    encrypt_key: str, timestamp: str, nonce: str, body: str, signature: str
+) -> bool:
+    """校验飞书事件回调签名：sha256(timestamp + nonce + encrypt_key + body)。"""
+    if not encrypt_key or not timestamp or not nonce or not signature:
+        return False
+    material = f"{timestamp}{nonce}{encrypt_key}{body}"
+    expected = hashlib.sha256(material.encode("utf-8")).hexdigest()
+    return hmac.compare_digest(expected, str(signature))
+
+
+def verify_feishu_timestamp(
+    timestamp: str, max_age_seconds: int = 300, *, now: float | None = None
+) -> bool:
+    """限制事件时间戳窗口，降低重放风险；允许少量时钟偏差。"""
+    try:
+        ts = float(timestamp)
+    except (TypeError, ValueError):
+        return False
+    current = time.time() if now is None else float(now)
+    return abs(current - ts) <= max(30, int(max_age_seconds))
+
+
+def decrypt_feishu_event(encrypt_key: str, encrypted_b64: str) -> dict:
+    """解密飞书 Encrypt Key 加密事件（AES-256-CBC，key=sha256(encrypt_key)，前 16 字节为 IV）。"""
+    try:
+        from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+        from cryptography.hazmat.primitives import padding
+    except ImportError as exc:  # pragma: no cover - 环境缺少可选加密库时明确报错
+        raise ValueError("当前环境缺少 cryptography，无法解密飞书加密事件") from exc
+    try:
+        encrypted = base64.b64decode(encrypted_b64)
+    except Exception as exc:  # noqa: BLE001
+        raise ValueError("飞书加密事件不是合法 base64") from exc
+    if len(encrypted) < 32:
+        raise ValueError("飞书加密事件长度不合法")
+    key = hashlib.sha256(encrypt_key.encode("utf-8")).digest()
+    iv, ciphertext = encrypted[:16], encrypted[16:]
+    try:
+        decryptor = Cipher(algorithms.AES(key), modes.CBC(iv)).decryptor()
+        padded = decryptor.update(ciphertext) + decryptor.finalize()
+        unpadder = padding.PKCS7(128).unpadder()
+        plain = unpadder.update(padded) + unpadder.finalize()
+        data = json.loads(plain.decode("utf-8"))
+    except Exception as exc:  # noqa: BLE001
+        raise ValueError("飞书加密事件解密失败") from exc
+    if not isinstance(data, dict):
+        raise ValueError("飞书加密事件内容格式不正确")
+    return data
 
 
 class FeishuClient:
@@ -100,6 +156,32 @@ class FeishuClient:
             logger.warning("飞书回复失败（忽略，返回文本兜底）: %s", exc)
             return {"sent": False, "reason": str(exc)[:160]}
 
+    def send_text(self, open_id: str, text: str) -> dict:
+        """主动向已绑定的飞书用户发文本消息（用于决策卡/出行提醒私聊推送）。"""
+        if not self.configured:
+            return {"sent": False, "reason": "not_configured"}
+        base = self._settings.feishu_api_base_url.rstrip("/")
+        try:
+            token = self._tenant_token()
+            resp = self._http.post(
+                f"{base}/open-apis/im/v1/messages",
+                params={"receive_id_type": "open_id"},
+                headers={"Authorization": f"Bearer {token}"},
+                json={
+                    "receive_id": open_id,
+                    "msg_type": "text",
+                    "content": json.dumps({"text": text}, ensure_ascii=False),
+                },
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            if int(data.get("code", -1)) != 0:
+                raise FeishuError(f"飞书发送失败: {data.get('msg')}")
+            return {"sent": True, "message_id": (data.get("data") or {}).get("message_id")}
+        except (httpx.HTTPError, ValueError, FeishuError) as exc:
+            logger.warning("飞书主动发送失败（忽略，返回失败状态）: %s", exc)
+            return {"sent": False, "reason": str(exc)[:160]}
+
 
 class ChannelBotService:
     def __init__(
@@ -120,6 +202,11 @@ class ChannelBotService:
         self._audit = audit
         self._feishu = feishu or FeishuClient(settings)
         self._now_fn = now_fn or now_utc
+        # 飞书事件重试去重：同一 event_id 只处理一次（内存有界，重启后由飞书重试兜底）
+        self._seen_events: OrderedDict[str, float] = OrderedDict()
+        self._seen_lock = threading.Lock()
+        self._seen_event_ttl = 600.0
+        self._seen_event_max = 500
 
     # ---------- 绑定码 ----------
 
@@ -207,6 +294,24 @@ class ChannelBotService:
             return {"sent": False, "reason": "no_message_id"}
         return self._feishu.reply_text(message_id, text)
 
+    def _mark_event_seen(self, event_id: str) -> bool:
+        """返回 True 表示重复事件（应跳过）；同时清理过期条目。"""
+        now = time.monotonic()
+        with self._seen_lock:
+            expired = [
+                key
+                for key, seen_at in self._seen_events.items()
+                if now - seen_at > self._seen_event_ttl
+            ]
+            for key in expired:
+                self._seen_events.pop(key, None)
+            if event_id in self._seen_events:
+                return True
+            self._seen_events[event_id] = now
+            while len(self._seen_events) > self._seen_event_max:
+                self._seen_events.popitem(last=False)
+            return False
+
     def handle_feishu_event(self, payload: dict) -> dict:
         token = payload.get("token") or (payload.get("header") or {}).get("token")
         expected = self._settings.feishu_verification_token
@@ -220,6 +325,15 @@ class ChannelBotService:
         message = event.get("message") or {}
         if event_type not in ("im.message.receive_v1", "message"):
             return {"handled": False, "reason": "unsupported_event"}
+        event_id = str(header.get("event_id") or payload.get("uuid") or "").strip()
+        if event_id and self._mark_event_seen(event_id):
+            return {
+                "handled": True,
+                "duplicate": True,
+                "reply": "",
+                "reply_sent": False,
+                "reply_result": {"sent": False, "reason": "duplicate_event"},
+            }
         if message.get("message_type") not in (None, "text", "post"):
             return {"handled": False, "reason": "unsupported_message_type"}
         sender = event.get("sender") or {}
@@ -387,4 +501,11 @@ class ChannelBotService:
         return "没听懂。发送「帮助」查看可用命令，或直接说「帮我蹲 明天福州飞成都 预算800 两张」。"
 
 
-__all__ = ["ChannelBotService", "FeishuClient", "FeishuError"]
+__all__ = [
+    "ChannelBotService",
+    "FeishuClient",
+    "FeishuError",
+    "decrypt_feishu_event",
+    "verify_feishu_signature",
+    "verify_feishu_timestamp",
+]

@@ -30,4 +30,8 @@ def collect_config_warnings(settings) -> list[str]:
             )
     if settings.env.lower() in ("prod", "production") and not settings.log_json:
         warnings.append("生产环境建议设置 LOG_JSON=true 便于结构化日志采集")
+    if (settings.feishu_app_id or settings.feishu_verification_token) and not settings.feishu_encrypt_key:
+        warnings.append(
+            "飞书回调未配置 FEISHU_ENCRYPT_KEY：仅校验 verification token，生产环境建议启用签名校验与加密事件"
+        )
     return warnings

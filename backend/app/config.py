@@ -64,8 +64,14 @@ class Settings(BaseSettings):
     feishu_verification_token: str | None = None
     feishu_app_id: str | None = None
     feishu_app_secret: str | None = None
+    # 飞书事件签名校验密钥（配置后强制校验 X-Lark-Signature 与时间戳，防伪造/重放）
+    feishu_encrypt_key: str | None = None
+    feishu_event_max_age_seconds: int = Field(default=300, ge=30, le=3600)
     feishu_api_base_url: str = "https://open.feishu.cn"
     feishu_timeout_seconds: float = Field(default=8.0, ge=0.1, le=60.0)
+    # 外部通知失败持久化重试（outbox）
+    notification_outbox_max_attempts: int = Field(default=5, ge=1, le=20)
+    notification_outbox_base_backoff_seconds: float = Field(default=30.0, ge=1.0, le=3600.0)
     # 本地轻量意图模型（端侧降级推理，随仓库提供权重文件）
     local_ai_enabled: bool = True
 

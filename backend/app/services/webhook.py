@@ -99,12 +99,25 @@ class WebhookNotifier:
     """把决策卡与出行提醒推送到 NOTIFY_WEBHOOK_URL（不推拦截/内部事件）。
 
     支持企业微信/钉钉/自建网关（默认格式）与飞书/Lark 群机器人（按 URL 自动转换格式）。
+    配置 outbox 后：首次发送失败会持久化，由清扫器按指数退避重试，避免通知静默丢失。
     """
 
-    def __init__(self, url: str, *, http: httpx.Client | None = None, timeout: float = 3.0) -> None:
+    def __init__(
+        self,
+        url: str,
+        *,
+        http: httpx.Client | None = None,
+        timeout: float = 3.0,
+        outbox=None,
+        max_attempts: int = 5,
+        retry_base_seconds: float = 30.0,
+    ) -> None:
         self._url = url
         self._http = http or httpx.Client(timeout=timeout)
         self._feishu = is_feishu_webhook(url)
+        self._outbox = outbox
+        self._max_attempts = max(1, int(max_attempts))
+        self._retry_base_seconds = max(1.0, float(retry_base_seconds))
 
     def _format_payload(self, payload: dict) -> dict:
         if not self._feishu:
@@ -112,20 +125,42 @@ class WebhookNotifier:
         content = str(((payload.get("text") or {}).get("content")) or "")
         return build_feishu_text_message(content)
 
-    def _post(self, payload: dict) -> bool:
+    def send_raw(self, target: str, payload: dict) -> tuple[bool, str | None]:
+        """按已格式化的最终协议体直接投递（outbox 重试使用）。"""
         try:
-            response = self._http.post(self._url, json=self._format_payload(payload))
+            response = self._http.post(target, json=payload)
             response.raise_for_status()
-            return True
+            return True, None
         except (httpx.HTTPError, ValueError) as exc:
-            logger.warning("Webhook 推送失败（忽略，不影响站内通知）: %s", exc)
-            return False
+            return False, str(exc)[:500]
+
+    def _post(self, payload: dict, *, kind: str = "decision_card") -> bool:
+        formatted = self._format_payload(payload)
+        ok, error = self.send_raw(self._url, formatted)
+        if ok:
+            return True
+        logger.warning("Webhook 推送失败（忽略主链路，%s）: %s", kind, error)
+        if self._outbox is not None:
+            try:
+                self._outbox.enqueue(
+                    channel="webhook",
+                    target=self._url,
+                    payload=formatted,
+                    kind=kind,
+                    error=error,
+                    attempts=1,
+                    max_attempts=self._max_attempts,
+                    retry_base_seconds=self._retry_base_seconds,
+                )
+            except Exception:  # noqa: BLE001  # outbox 异常也不影响主链路
+                logger.exception("Webhook 失败记录写入 outbox 异常（忽略）")
+        return False
 
     def notify(self, order: DelegationOrder, card: DecisionCard) -> bool:
-        return self._post(build_card_message(order, card))
+        return self._post(build_card_message(order, card), kind="decision_card")
 
     def notify_reminder(self, order: DelegationOrder, reminder: dict) -> bool:
-        return self._post(build_reminder_message(order, reminder))
+        return self._post(build_reminder_message(order, reminder), kind="trip_reminder")
 
     def notify_blocked(self, order: DelegationOrder, event: dict, violations: list[str]) -> None:
         """拦截审计只留在站内，不外发。"""
@@ -145,4 +180,4 @@ class WebhookNotifier:
                 "health": alert.get("health"),
             },
         }
-        return self._post(payload)
+        return self._post(payload, kind="source_alert")
