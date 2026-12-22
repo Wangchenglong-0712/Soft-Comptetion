@@ -432,6 +432,67 @@ async function main() {
       { timeout: 12000, label: 'agent reply rendered' }
     )
     log('AI agent sheet local planner roundtrip OK')
+
+    // 4) 手机视口演示沙箱：/demo 独立身份 → 管理员 Mock 注入 → 手机决策卡一键确认 → 重置演示
+    await cdp.send('Emulation.setDeviceMetricsOverride', {
+      width: 390,
+      height: 844,
+      deviceScaleFactor: 2,
+      mobile: true,
+    })
+    await cdp.navigate(`${baseUrl}/demo`)
+    await cdp.waitFor(
+      `document.querySelector('[data-testid="demo-banner"]') !== null && document.body.innerText.includes('MU5108 福州-成都') && localStorage.getItem('ww_demo_uid') && localStorage.getItem('ww_demo_uid').startsWith('demo_')`,
+      { timeout: 15000, label: 'demo sandbox page + seeded orders' }
+    )
+    const realUidBefore = await cdp.evaluate(`localStorage.getItem('ww_uid')`)
+    if (realUidBefore !== creds.uid) throw new Error('demo mode must not overwrite real user identity')
+    log('mobile /demo sandbox identity + seeded mock orders OK')
+
+    const injectRes = await fetch(`${baseUrl}/api/demo/inject/flight_price_drop`, {
+      method: 'POST',
+      headers: { 'X-Admin-Token': ADMIN_TOKEN, 'Content-Type': 'application/json' },
+    })
+    if (!injectRes.ok) throw new Error(`demo inject failed: HTTP ${injectRes.status}`)
+    await cdp.waitFor(
+      `(() => [...document.querySelectorAll('.d-actions button')].some((b) => (b.innerText || '').includes('同意购买')))()`,
+      { timeout: 12000, label: 'mobile demo decision card rendered' }
+    )
+    await cdp.clickText('同意购买', '.d-actions button')
+    await cdp.waitFor(`document.body.innerText.includes('已订好')`, {
+      timeout: 12000,
+      label: 'mobile demo card confirmed and executed',
+    })
+    log('mobile demo decision card confirm OK')
+
+    await cdp.evaluate(`document.querySelector('[data-testid="reset-demo-sandbox"]').click()`)
+    await cdp.waitFor(
+      `document.body.innerText.includes('演示数据已重置') && document.querySelectorAll('.d-actions button').length === 0`,
+      { timeout: 10000, label: 'demo sandbox reset' }
+    )
+    log('demo sandbox reset (isolated from real data) OK')
+
+    // 手机视口：Pareto 备选弹层 + 我的数据中的仅本地 AI 开关
+    await cdp.clickText('Pareto 备选', '.o-foot button')
+    await cdp.waitFor(
+      `document.body.innerText.includes('Pareto 前沿') && document.body.innerText.includes('邻近日期价差')`,
+      { timeout: 8000, label: 'Pareto alternatives sheet' }
+    )
+    await cdp.clickText('关闭', '.sheet-actions button')
+    log('mobile Pareto alternatives sheet OK')
+
+    await cdp.evaluate(`document.querySelector('[data-testid="open-data-sheet"]').click()`)
+    await cdp.waitFor(
+      `(() => { const el = document.querySelector('[data-testid="ai-policy-toggle"] input'); return Boolean(el) && !el.disabled })()`,
+      { label: 'AI policy toggle loaded' }
+    )
+    await cdp.evaluate(`document.querySelector('[data-testid="ai-policy-toggle"] input').click()`)
+    await cdp.waitFor(
+      `document.body.innerText.includes('仅本地 AI（不上传云端模型）')`,
+      { timeout: 8000, label: 'local-only AI policy saved' }
+    )
+    await cdp.evaluate(`document.querySelector('.sheet-head .x').click(); true`)
+    log('mobile local-only AI toggle OK')
     log('E2E PASS')
   } finally {
     cdp?.close()

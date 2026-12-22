@@ -24,6 +24,7 @@ from starlette.middleware.gzip import GZipMiddleware
 
 from app import __version__
 from app.api import (
+    adapters,
     agent,
     ai,
     bots,
@@ -120,6 +121,7 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
     app.include_router(agent.router, prefix="/api")
     app.include_router(shares.router, prefix="/api")
     app.include_router(bots.router, prefix="/api")
+    app.include_router(adapters.router, prefix="/api")
     app.include_router(sandbox.router, prefix="/api")
     app.include_router(status.router, prefix="/api")
     # 管理员端专用：演示工具、真实巡检查询（需 X-Admin-Token）

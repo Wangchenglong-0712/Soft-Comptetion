@@ -9,7 +9,24 @@ import UserOrderCard from '../components/UserOrderCard.vue'
 import UserManualSheet from '../components/UserManualSheet.vue'
 import UserDataSheet from '../components/UserDataSheet.vue'
 import AgentChatSheet from '../components/AgentChatSheet.vue'
+import NewOrderSheet from '../components/NewOrderSheet.vue'
+import AlternativesSheet from '../components/AlternativesSheet.vue'
+import ForecastSheet from '../components/ForecastSheet.vue'
+import TripPlanSheet from '../components/TripPlanSheet.vue'
+import InsightSheet from '../components/InsightSheet.vue'
+import FareProbeSheet from '../components/FareProbeSheet.vue'
+import ShareSheet from '../components/ShareSheet.vue'
 import { CABIN_LABEL, TIME_LABEL, formatDate } from '../utils/order'
+import {
+  AIRLINE_OPTIONS,
+  CABIN_OPTIONS,
+  CITY_OPTIONS,
+  FARE_TIER_OPTIONS,
+  QUICK_BUDGETS,
+  SOURCE_LABEL,
+  TIME_OPTIONS,
+} from '../utils/options'
+import { appendTranscript, createVoiceRecognizer, getSpeechRecognitionCtor } from '../utils/voice'
 
 const wsOk = ref(false)
 const orders = ref([])
@@ -29,43 +46,10 @@ let offVisibility = null
 const userId = ref('')
 
 // 结构化条件选择 + 可选 AI 帮填草稿（所有字段最终由用户确认提交）
-const CITY_OPTIONS = [
-  '福州', '成都', '北京', '上海', '广州', '深圳', '杭州', '重庆', '西安', '厦门',
-  '昆明', '南京', '武汉', '长沙', '青岛', '三亚', '海口', '天津', '郑州', '济南',
-  '大连', '沈阳', '哈尔滨', '长春', '贵阳', '南宁', '兰州', '太原', '乌鲁木齐',
-  '呼和浩特', '银川', '西宁', '南昌', '合肥', '石家庄', '宁波', '温州', '珠海',
-  '无锡', '桂林', '丽江', '泉州', '揭阳', '绵阳', '泸州', '宜宾', '南充', '万州',
-  '香港', '澳门', '台北', '东京', '大阪', '首尔', '新加坡', '曼谷', '吉隆坡',
-  '伦敦', '巴黎', '法兰克福', '纽约', '洛杉矶', '悉尼', '墨尔本', '迪拜',
-]
-const AIRLINE_OPTIONS = [
-  '国航', '东航', '南航', '海航', '川航', '厦航', '深航', '山航', '吉祥', '春秋',
-  '奥凯', '天津航空', '首都航空', '西部航空', '成都航空', '长龙航空',
-]
-const TIME_OPTIONS = [
-  { value: '', label: '不限时段' },
-  { value: '早', label: '早班（05–12 点）' },
-  { value: '午', label: '午间（12–16 点）' },
-  { value: '晚', label: '晚班（16–24 点）' },
-  { value: '红眼', label: '凌晨/红眼（00–05 点）' },
-]
-const FARE_TIER_OPTIONS = [
-  { value: '', label: '不限票价档位' },
-  { value: 'economy_full', label: '经济舱全价档' },
-  { value: 'economy_standard', label: '经济舱标准/折扣档' },
-  { value: 'economy_discount', label: '经济舱特价档' },
-  { value: 'business_flex', label: '商务舱（灵活）' },
-  { value: 'first_flex', label: '头等舱（灵活）' },
-  { value: 'basic', label: '特价基础档（不可退改）' },
-]
-const CABIN_OPTIONS = [
-  { value: '', label: '不限舱等' },
-  { value: 'economy', label: '经济舱' },
-  { value: 'business', label: '商务舱' },
-  { value: 'first', label: '头等舱' },
-]
-const QUICK_BUDGETS = [600, 800, 1000, 1500]
 const todayIso = ref('')
+const voiceSupported = ref(false)
+const voiceListening = ref(false)
+let voiceRecognizer = null
 
 function isoFromDate(d) {
   const pad = (n) => String(n).padStart(2, '0')
@@ -397,6 +381,11 @@ const fareProbeOrder = ref(null)
 const fareProbeLoading = ref(false)
 const fareProbeError = ref('')
 const fareProbeResult = ref(null)
+// P-03 往返/日期组合 Pareto 备选
+const altOrder = ref(null)
+const altData = ref(null)
+const altLoading = ref(false)
+const altError = ref('')
 
 // AI 帮填（创建表单内）
 const aiDraftText = ref('')
@@ -407,13 +396,6 @@ const aiDraftImageBase64 = ref('')
 const aiDraftImageType = ref('image/png')
 const aiDraftImageName = ref('')
 const aiStatus = ref(null)
-const SOURCE_LABEL = {
-  cloud_llm: '云端大模型',
-  cloud_vision: '多模态识别',
-  local_model: '本地端侧模型',
-  rules: '规则兜底',
-  none: '—',
-}
 const reminderProgress = computed(() => {
   const r = activeReminder.value
   if (!r || !r.total) return 0
@@ -661,6 +643,48 @@ function openAgent() {
     }
   }
   agentOpen.value = true
+}
+
+async function openAlternatives(order) {
+  altOrder.value = order
+  altData.value = null
+  altError.value = ''
+  altLoading.value = true
+  try {
+    const res = await api.orderAlternatives(order.id)
+    altData.value = res.alternatives || null
+  } catch (e) {
+    altError.value = e.message || '加载 Pareto 备选失败'
+  } finally {
+    altLoading.value = false
+  }
+}
+
+function toggleVoiceDraft() {
+  if (voiceListening.value) {
+    voiceRecognizer?.stop()
+    return
+  }
+  const rec = createVoiceRecognizer({
+    lang: 'zh-CN',
+    onResult: (text) => {
+      aiDraftText.value = appendTranscript(aiDraftText.value, text, 500)
+      showToast('语音已转文字并回填草稿，请核对后再点 AI 帮填 / 提交')
+    },
+    onError: (err) => {
+      showToast(`语音识别失败：${err}（可改用文字或截图）`)
+    },
+    onEnd: () => {
+      voiceListening.value = false
+    },
+  })
+  if (!rec.supported) {
+    showToast('当前浏览器不支持语音识别，请使用文字或截图输入')
+    return
+  }
+  voiceRecognizer = rec
+  voiceListening.value = true
+  rec.start()
 }
 
 function onManualKeydown(event) {
@@ -2219,6 +2243,7 @@ async function resetDemoSandbox() {
 
 onMounted(async () => {
   document.addEventListener('keydown', onManualKeydown)
+  voiceSupported.value = Boolean(getSpeechRecognitionCtor(window))
   setDemoMode(demoMode.value)
   loadServiceStatus()
   notifyPerm.value = detectNotifyPerm()
@@ -2339,11 +2364,15 @@ onMounted(async () => {
     shareError.value = ''
     shareOpen.value = true
     window.history.replaceState({}, '', window.location.pathname)
+  } else if (params.get('action') === 'new') {
+    openSheet()
+    window.history.replaceState({}, '', window.location.pathname)
   }
 })
 
 onUnmounted(() => {
   document.removeEventListener('keydown', onManualKeydown)
+  voiceRecognizer?.stop()
   offMsg?.()
   offStatus?.()
   if (pollTimer) clearInterval(pollTimer)
@@ -2465,6 +2494,7 @@ onUnmounted(() => {
         @forecast="openForecast"
         @trip-plan="openTripPlan"
         @fare-probe="openFareProbe"
+        @alternatives="openAlternatives"
         @share="openShare"
         @toggle-trend="toggleTrend"
         @edit="openEdit"
@@ -2491,6 +2521,7 @@ onUnmounted(() => {
         @forecast="openForecast"
         @trip-plan="openTripPlan"
         @fare-probe="openFareProbe"
+        @alternatives="openAlternatives"
         @calendar="addToCalendar"
         @reminders="openReminders"
         @toggle-trend="toggleTrend"
@@ -2520,317 +2551,35 @@ onUnmounted(() => {
       <button class="btn primary block" @click="openSheet">{{ demoMode ? '＋ 新建演示委托（Mock 数据）' : '＋ 选条件，盯真实机票' }}</button>
     </div>
 
-    <!-- 新建委托弹层：结构化条件选择 + 可选 AI 帮填草稿 -->
-    <div v-if="sheetOpen" class="sheet-mask" @click.self="closeSheet">
-      <div class="sheet form-sheet" role="dialog" aria-modal="true" aria-label="新建蹲守条件">
-        <div class="sheet-head form-head">
-          <h2>新建蹲守 · 自己选条件</h2>
-          <button class="x" aria-label="关闭新建弹层" @click="closeSheet">✕</button>
-        </div>
-        <p class="form-lead">只盯<b>真实飞猪机票价格</b>：可以自己逐项选条件，也可以让 AI 先帮你填好草稿；<b>最终条件必须由你确认后才会提交</b>，绝不会用模拟订单代替真实结果。</p>
-        <div class="live-status" :class="{ off: serviceStatus && !liveReady }">
-          <template v-if="!serviceStatus">正在确认真实价格源状态…</template>
-          <template v-else-if="liveReady">
-            ✓ 真实飞猪价格源已启用 · 每 {{ Math.round((serviceStatus.interval_seconds || 1800) / 60) }} 分钟自动巡检
-            <template v-if="serviceStatus.source_state === 'open'">（数据源熔断中，稍后自动重试）</template>
-            <template v-else-if="serviceStatus.source_state === 'half_open'">（数据源试探恢复中）</template>
-          </template>
-          <template v-else>
-            ⚠ 真实价格源未启用：请联系管理员在 backend/.env 开启 REAL_FLIGHT_ENABLED=true 并安装 FlyAI CLI 后重启；未启用时不会产生真实提醒，也不会生成演示订单。
-          </template>
-        </div>
-
-        <div class="ai-draft-box">
-          <div class="ai-draft-head">
-            <b>✨ AI 帮填</b>
-            <span class="ai-mode">{{ serviceStatus && serviceStatus.ai_cloud_available ? ('云端大模型' + (serviceStatus.ai_vision_available ? ' + 多模态 ' + (serviceStatus.ai_vision_model || 'deepseek-flash') : '') + (serviceStatus.weather_available ? ' + 高德天气' : '') + '已启用 · 失败自动降级本地端侧模型') : ('云端未配置 · 使用本地端侧模型（离线可用）' + (serviceStatus && serviceStatus.weather_available ? ' · 高德天气已启用' : '')) }}</span>
-          </div>
-          <textarea
-            v-model="aiDraftText"
-            class="ai-draft-input"
-            rows="2"
-            maxlength="500"
-            placeholder="一句话，例如：明天福州飞成都，预算 800 两张，晚班直飞"
-          ></textarea>
-          <div class="ai-draft-row">
-            <label class="ai-file-btn">
-              📷 截图/图片
-              <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" @change="onAiDraftImageChange" />
-            </label>
-            <span v-if="aiDraftImageName" class="ai-file-name">{{ aiDraftImageName }} <button type="button" @click="clearAiDraftImage">移除</button></span>
-            <button type="button" class="btn primary small" :disabled="aiDraftBusy" @click="runAiDraft">{{ aiDraftBusy ? 'AI 思考中…' : 'AI 帮填表单' }}</button>
-            <button type="button" class="btn ghost small" @click="applyPreferenceDefaultsToForm">按 AI 记忆预填</button>
-          </div>
-          <p v-if="aiDraftError" class="err">{{ aiDraftError }}</p>
-          <div v-if="aiDraftResult" class="ai-draft-result">
-            <div><b>{{ SOURCE_LABEL[aiDraftResult.source] || aiDraftResult.source }}</b> · {{ aiDraftResult.reply }}</div>
-            <div v-if="(aiDraftResult.preference_applied || []).length" class="ai-draft-meta">
-              AI 记忆补全：{{ aiDraftResult.preference_applied.map((p) => p.label).join('、') }}
-            </div>
-            <div v-if="(aiDraftResult.follow_up_questions || []).length" class="ai-draft-meta warn">
-              待确认：{{ aiDraftResult.follow_up_questions.join('；') }}
-            </div>
-            <div v-if="aiDraftResult.image_note" class="ai-draft-meta warn">{{ aiDraftResult.image_note }}</div>
-            <div class="ai-draft-disclaimer">{{ aiDraftResult.disclaimer }}</div>
-          </div>
-        </div>
-
-        <div class="form-block">
-            <div class="form-block-title">行程</div>
-            <div class="seg">
-              <button type="button" :class="{ active: createForm.tripType === 'oneway' }" @click="createForm.tripType = 'oneway'">单程</button>
-              <button type="button" :class="{ active: createForm.tripType === 'roundtrip' }" @click="createForm.tripType = 'roundtrip'">往返</button>
-              <button type="button" :class="{ active: createForm.tripType === 'multicity' }" @click="createForm.tripType = 'multicity'">多程/缺口程</button>
-            </div>
-            <div v-if="createForm.tripType !== 'multicity'" class="route-grid">
-              <div class="field">
-                <label for="f-origin">出发地</label>
-                <input id="f-origin" v-model.trim="createForm.origin" list="city-options" type="text" maxlength="20" placeholder="选择或输入城市" />
-              </div>
-              <button type="button" class="swap-btn" title="交换出发地和目的地" aria-label="交换出发地和目的地" @click="swapRoute">⇄</button>
-              <div class="field">
-                <label for="f-dest">目的地</label>
-                <input id="f-dest" v-model.trim="createForm.destination" list="city-options" type="text" maxlength="20" placeholder="选择或输入城市" />
-              </div>
-            </div>
-            <div v-else class="form-block" style="padding:0;box-shadow:none">
-              <div v-for="(leg, idx) in createForm.legs" :key="idx" class="leg-row" style="border:1px solid #e5e7eb;border-radius:10px;padding:8px;margin-bottom:8px">
-                <div class="form-block-title">第{{ idx + 1 }}程
-                  <button v-if="createForm.legs.length > 2" type="button" class="link-btn danger" @click="removeCreateLeg(idx)">移除</button>
-                </div>
-                <div class="form-grid two">
-                  <div class="field">
-                    <label :for="`f-leg-origin-${idx}`">出发地</label>
-                    <input :id="`f-leg-origin-${idx}`" v-model.trim="leg.origin" list="city-options" type="text" maxlength="20" placeholder="城市" />
-                  </div>
-                  <div class="field">
-                    <label :for="`f-leg-dest-${idx}`">目的地</label>
-                    <input :id="`f-leg-dest-${idx}`" v-model.trim="leg.destination" list="city-options" type="text" maxlength="20" placeholder="城市" />
-                  </div>
-                  <div class="field">
-                    <label :for="`f-leg-date-${idx}`">日期</label>
-                    <input :id="`f-leg-date-${idx}`" v-model="leg.date" type="date" :min="todayIso" />
-                  </div>
-                  <div class="field">
-                    <label :for="`f-leg-budget-${idx}`">本程单张预算（可选）</label>
-                    <input :id="`f-leg-budget-${idx}`" v-model="leg.budget" type="number" inputmode="numeric" min="1" step="1" placeholder="留空=用默认预算" />
-                  </div>
-                  <div class="field">
-                    <label :for="`f-leg-qty-${idx}`">本程张数（可选）</label>
-                    <input :id="`f-leg-qty-${idx}`" v-model="leg.quantity" type="number" inputmode="numeric" min="1" max="99" step="1" placeholder="留空=用默认数量" />
-                  </div>
-                </div>
-              </div>
-              <button v-if="createForm.legs.length < 4" type="button" class="btn ghost small" @click="addCreateLeg">＋ 添加一程（最多 4 程）</button>
-              <p class="form-hint">缺口程示例：第1程 福州→成都，第2程 西安→福州（不走回头路）。每程可单独设置预算/张数。</p>
-            </div>
-          </div>
-
-          <div v-if="createForm.tripType !== 'multicity'" class="form-block">
-            <div class="form-block-title">日期</div>
-            <template v-if="createForm.tripType === 'roundtrip'">
-              <label class="check-row">
-                <input v-model="createForm.roundtripWindow" type="checkbox" />
-                <span>去程/回程都支持灵活日期窗口（各自最长 14 天，哪天便宜哪天走）</span>
-              </label>
-              <template v-if="createForm.roundtripWindow">
-                <div class="form-grid two">
-                  <div class="field">
-                    <label for="f-start">去程最早日期</label>
-                    <input id="f-start" v-model="createForm.dateStart" type="date" :min="todayIso" />
-                  </div>
-                  <div class="field">
-                    <label for="f-end">去程最晚日期</label>
-                    <input id="f-end" v-model="createForm.dateEnd" type="date" :min="createForm.dateStart || todayIso" />
-                  </div>
-                  <div class="field">
-                    <label for="f-back-start">回程最早日期</label>
-                    <input id="f-back-start" v-model="createForm.backDateStart" type="date" :min="createForm.dateStart || todayIso" />
-                  </div>
-                  <div class="field">
-                    <label for="f-back-end">回程最晚日期</label>
-                    <input id="f-back-end" v-model="createForm.backDateEnd" type="date" :min="createForm.backDateStart || todayIso" />
-                  </div>
-                </div>
-              </template>
-              <div v-else class="form-grid two">
-                <div class="field">
-                  <label for="f-date">去程日期</label>
-                  <input id="f-date" v-model="createForm.date" type="date" :min="todayIso" />
-                </div>
-                <div class="field">
-                  <label for="f-back">回程日期</label>
-                  <input id="f-back" v-model="createForm.backDate" type="date" :min="createForm.date || todayIso" />
-                </div>
-              </div>
-            </template>
-            <template v-else>
-              <div class="seg">
-                <button type="button" :class="{ active: createForm.dateMode === 'single' }" @click="createForm.dateMode = 'single'">指定日期</button>
-                <button type="button" :class="{ active: createForm.dateMode === 'window' }" @click="createForm.dateMode = 'window'">灵活日期 · 哪天便宜哪天走</button>
-              </div>
-              <div v-if="createForm.dateMode === 'single'" class="field">
-                <label for="f-date">出发日期</label>
-                <input id="f-date" v-model="createForm.date" type="date" :min="todayIso" />
-              </div>
-              <div v-else class="form-grid two">
-                <div class="field">
-                  <label for="f-start">最早出发</label>
-                  <input id="f-start" v-model="createForm.dateStart" type="date" :min="todayIso" />
-                </div>
-                <div class="field">
-                  <label for="f-end">最晚出发</label>
-                  <input id="f-end" v-model="createForm.dateEnd" type="date" :min="createForm.dateStart || todayIso" />
-                </div>
-              </div>
-              <p v-if="createForm.dateMode === 'window'" class="form-hint">窗口最长 14 天，系统会逐日查询并挑最便宜的一天。</p>
-            </template>
-          </div>
-
-          <div class="form-block">
-            <div class="form-block-title">乘客构成与预算</div>
-            <div class="form-grid three" style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px">
-              <div class="field">
-                <label for="f-adults">成人（≥1）</label>
-                <input id="f-adults" v-model.number="createForm.adults" type="number" inputmode="numeric" min="1" max="99" step="1" />
-              </div>
-              <div class="field">
-                <label for="f-children">儿童（2–12 岁）</label>
-                <input id="f-children" v-model.number="createForm.children" type="number" inputmode="numeric" min="0" max="99" step="1" />
-              </div>
-              <div class="field">
-                <label for="f-infants">婴儿（<2 岁不占座）</label>
-                <input id="f-infants" v-model.number="createForm.infants" type="number" inputmode="numeric" min="0" max="99" step="1" />
-              </div>
-            </div>
-            <p v-if="createPassengerMix.active" class="form-hint">
-              共 {{ createPassengerMix.adults }} 成人 + {{ createPassengerMix.children }} 儿童 + {{ createPassengerMix.infants }} 婴儿（占座 {{ createPassengerMix.seats }} 人）；预算按<b>整单估算总价</b>比较：成人全价 + 儿童 50% + 婴儿 10%，儿童免机建、婴儿免机建燃油（实际以官方页面为准）。
-            </p>
-            <div class="form-grid two">
-              <div class="field">
-                <label for="f-budget">{{ createPassengerMix.active ? '整单总预算上限（元）' : '每张预算上限（元）' }}</label>
-                <input id="f-budget" v-model="createForm.budget" type="number" inputmode="numeric" min="1" step="1" :placeholder="createPassengerMix.active ? '留空 = 整单不限预算' : '留空 = 不限预算'" />
-                <div class="quick-chips">
-                  <button
-                    v-for="b in QUICK_BUDGETS"
-                    :key="b"
-                    type="button"
-                    class="chip-mini"
-                    :class="{ active: String(createForm.budget) === String(b) }"
-                    @click="setQuickBudget(b)"
-                  >¥{{ b }}</button>
-                </div>
-                <p class="form-hint">预算按<b>含税估算价</b>比较：票面价 + 机场建设费 + 燃油附加费（以飞猪官方页面为准）。</p>
-              </div>
-              <div class="field">
-                <label for="f-qty">需要几张{{ createPassengerMix.active ? '（由乘客构成自动计算）' : '' }}</label>
-                <input id="f-qty" v-model.number="createForm.quantity" type="number" inputmode="numeric" min="1" max="99" step="1" :disabled="createPassengerMix.active" :value="createPassengerMix.active ? createPassengerMix.seats : createForm.quantity" />
-              </div>
-            </div>
-          </div>
-
-          <div class="form-block">
-            <div class="form-block-title">偏好（可选，不选 = 不限）</div>
-            <div class="form-grid two">
-              <div class="field">
-                <label for="f-time">起飞时段</label>
-                <select id="f-time" v-model="createForm.timePref">
-                  <option v-for="o in TIME_OPTIONS" :key="o.value" :value="o.value">{{ o.label }}</option>
-                </select>
-              </div>
-              <div class="field">
-                <label for="f-cabin">舱等</label>
-                <select id="f-cabin" v-model="createForm.cabin">
-                  <option v-for="o in CABIN_OPTIONS" :key="o.value" :value="o.value">{{ o.label }}</option>
-                </select>
-              </div>
-              <div class="field">
-                <label for="f-airline">航司</label>
-                <select id="f-airline" v-model="createForm.airline">
-                  <option value="">不限航司</option>
-                  <option v-for="a in AIRLINE_OPTIONS" :key="a" :value="a">{{ a }}</option>
-                </select>
-              </div>
-              <div class="field">
-                <label for="f-flightno">指定航班号（可选）</label>
-                <input id="f-flightno" v-model.trim="createForm.flightNo" type="text" maxlength="80" placeholder="如 MU5108，多个用逗号" />
-              </div>
-              <div class="field">
-                <label for="f-faretier">票价档位（可选）</label>
-                <select id="f-faretier" v-model="createForm.fareTier">
-                  <option v-for="o in FARE_TIER_OPTIONS" :key="o.value" :value="o.value">{{ o.label }}</option>
-                </select>
-              </div>
-              <div class="field">
-                <label for="f-arrive">最晚到达时间（可选）</label>
-                <input id="f-arrive" v-model="createForm.arriveBefore" type="time" />
-              </div>
-              <div class="field">
-                <label for="f-duration">最长总时长（小时，可选）</label>
-                <input id="f-duration" v-model="createForm.maxDurationHours" type="number" inputmode="numeric" min="1" max="48" step="1" placeholder="留空 = 不限" />
-              </div>
-              <div class="field">
-                <label for="f-baggage">免费托运行李额至少（kg，可选）</label>
-                <input id="f-baggage" v-model="createForm.minBaggageKg" type="number" inputmode="numeric" min="0" max="50" step="1" placeholder="如 20；0 = 需可带手提" />
-              </div>
-            </div>
-            <div class="check-row" style="gap:16px;flex-wrap:wrap">
-              <label class="check-row" style="margin:0"><input v-model="createForm.refundable" type="checkbox" /><span>要求可退票</span></label>
-              <label class="check-row" style="margin:0"><input v-model="createForm.changeable" type="checkbox" /><span>要求可改签</span></label>
-            </div>
-            <p class="form-hint">支持成人/儿童/婴儿、港澳台与国际航线（国际/地区航线按跨境税费估算并附带护照/签证/时区提示，实际以官方页面为准）；行李额/退改签按数据源返回字段过滤，源未返回时设置该条件可能不命中。</p>
-            <label class="check-row">
-              <input v-model="createForm.directOnly" type="checkbox" />
-              <span>只看直飞（不接受中转）</span>
-            </label>
-          </div>
-
-        <div class="form-block compact">
-          <div class="form-block-title">有效至</div>
-          <div class="field">
-            <label for="f-valid">有效至（到期自动结束）</label>
-            <input id="f-valid" v-model="createForm.validUntil" type="date" :min="todayIso" />
-          </div>
-        </div>
-
-        <div class="form-block compact">
-          <div class="form-block-title">通知设置（可选，留空沿用全局）</div>
-          <div class="form-grid two">
-            <div class="field">
-              <label for="f-quiet-start">免打扰开始（0–23 点）</label>
-              <input id="f-quiet-start" v-model="createForm.quietStart" type="number" inputmode="numeric" min="0" max="23" step="1" placeholder="如 23" />
-            </div>
-            <div class="field">
-              <label for="f-quiet-end">免打扰结束（0–23 点）</label>
-              <input id="f-quiet-end" v-model="createForm.quietEnd" type="number" inputmode="numeric" min="0" max="23" step="1" placeholder="如 7" />
-            </div>
-          </div>
-          <label class="check-row">
-            <input v-model="createForm.notifyExternal" type="checkbox" />
-            <span>允许站外提醒（Webhook / 飞书私聊；关闭后仅站内 WS 与页面提醒）</span>
-          </label>
-          <label class="check-row">
-            <input v-model="createForm.priorityHigh" type="checkbox" />
-            <span>高优先级巡检（更短轮询间隔，适合限时/稀缺票；临近出发会自动加快）</span>
-          </label>
-        </div>
-
-        <div class="form-summary">
-          <span>将按以下条件盯守</span>
-          <b>{{ createSummary }}</b>
-        </div>
-        <p v-if="createError" class="err">{{ createError }}</p>
-        <div class="sheet-actions">
-          <button class="btn ghost" :disabled="submitting" @click="closeSheet">取消</button>
-          <button class="btn primary grow" :disabled="submitting" @click="submitOrder">
-            {{ submitting ? '正在开始…' : '就按这些条件，开始盯' }}
-          </button>
-        </div>
-        <datalist id="city-options">
-          <option v-for="c in CITY_OPTIONS" :key="c" :value="c" />
-        </datalist>
-      </div>
-    </div>
+    <NewOrderSheet
+      v-if="sheetOpen"
+      v-model:ai-draft-text="aiDraftText"
+      :form="createForm"
+      :service-status="serviceStatus"
+      :live-ready="liveReady"
+      :today-iso="todayIso"
+      :submitting="submitting"
+      :create-error="createError"
+      :create-summary="createSummary"
+      :create-passenger-mix="createPassengerMix"
+      :ai-draft-busy="aiDraftBusy"
+      :ai-draft-error="aiDraftError"
+      :ai-draft-result="aiDraftResult"
+      :ai-draft-image-name="aiDraftImageName"
+      :voice-supported="voiceSupported"
+      :voice-listening="voiceListening"
+      :close-sheet="closeSheet"
+      :submit-order="submitOrder"
+      :swap-route="swapRoute"
+      :on-ai-draft-image-change="onAiDraftImageChange"
+      :clear-ai-draft-image="clearAiDraftImage"
+      :run-ai-draft="runAiDraft"
+      :apply-preference-defaults-to-form="applyPreferenceDefaultsToForm"
+      :add-create-leg="addCreateLeg"
+      :remove-create-leg="removeCreateLeg"
+      :set-quick-budget="setQuickBudget"
+      :toggle-voice-draft="toggleVoiceDraft"
+    />
 
     <!-- 结构化改委托弹层（表单回填，只提交改动项） -->
     <div v-if="editOrder" class="sheet-mask" @click.self="closeEdit">
@@ -3131,68 +2880,16 @@ onUnmounted(() => {
       <UserManualSheet v-if="manualOpen" @close="closeManual" />
     </Transition>
 
-    <!-- 等待体检 / What-if 弹层 -->
-    <div v-if="insightOrder" class="sheet-mask" @click.self="closeInsight">
-      <div class="sheet insight-sheet">
-        <div class="sheet-head">
-          <h2>🩺 等待体检 · What-if</h2>
-          <button class="x" @click="closeInsight">✕</button>
-        </div>
-        <p class="ins-sub">{{ insightOrder.target }}</p>
-        <div v-if="insightLoading && !activeInsight" class="r-empty">正在基于历史数据做体检…</div>
-        <p v-else-if="insightError" class="err">{{ insightError }}</p>
-        <template v-else-if="activeInsight">
-          <div class="ins-disclaimer">⚠ {{ activeInsight.disclaimer }}</div>
-          <div class="ins-summary">{{ activeInsight.summary }}</div>
-          <p class="ins-sub">预算与历史命中均按含税估算价（票面价 + 机场建设费 + 燃油附加费）统计；升级前只含票面价的旧快照不参与分析。</p>
-
-          <div class="ins-block">
-            <div class="ins-block-title">为什么还没蹲到（基于近 {{ activeInsight.history.days }} 天 {{ activeInsight.history.candidate_count }} 条历史候选）</div>
-            <div v-if="!blockedRules(activeInsight).length" class="r-empty">当前条件下历史样本均可命中，或暂无足够历史数据</div>
-            <div v-for="r in blockedRules(activeInsight)" :key="r.key" class="ins-rule">
-              <span class="ins-rule-label">{{ r.label }}</span>
-              <span class="ins-rule-count">拦下 {{ r.blocked_count }} 次</span>
-              <span v-if="r.latest" class="ins-rule-latest">
-                最近 ¥{{ r.latest.price }} · {{ formatDate(r.latest.date) }}<template v-if="r.latest.flight_no"> · {{ r.latest.flight_no }}</template>
-              </span>
-            </div>
-          </div>
-
-          <div class="ins-block">
-            <div class="ins-block-title">放宽什么更容易蹲到（历史命中估算）</div>
-            <div v-if="!(activeInsight.what_if || []).length" class="r-empty">暂无可模拟的放宽项</div>
-            <div
-              v-for="s in activeInsight.what_if || []"
-              :key="s.id"
-              class="ins-sim"
-              :class="{ combo: s.is_combo, disabled: !s.applicable }"
-            >
-              <div class="ins-sim-top">
-                <b>{{ s.title }}</b>
-                <span class="ins-hits" :class="{ plus: s.delta_hits > 0 }">
-                  历史可命中 {{ s.hits }} 次<template v-if="s.delta_hits > 0">（+{{ s.delta_hits }}）</template>
-                </span>
-              </div>
-              <div class="ins-sim-desc">{{ s.description }}</div>
-              <div v-if="s.latest_hit" class="ins-sim-latest">
-                最近一次：¥{{ s.latest_hit.price }} · {{ formatDate(s.latest_hit.date) }}<template v-if="s.latest_hit.flight_no"> · {{ s.latest_hit.flight_no }}</template>
-              </div>
-              <div class="ins-sim-foot">
-                <span class="ins-est">历史估算 · 不构成保证</span>
-                <button
-                  v-if="s.applicable"
-                  class="btn primary small"
-                  :disabled="!!insightAdopting"
-                  @click="adoptInsight(s)"
-                >{{ insightAdopting === s.id ? '正在改单…' : '确认采纳' }}</button>
-                <span v-else class="ins-na">当前条件已满足</span>
-              </div>
-            </div>
-          </div>
-          <p class="ins-tip">AI 只给出建议，不会自动改单；点「确认采纳」并在系统弹窗确认后，才会通过改单接口更新委托条件。</p>
-        </template>
-      </div>
-    </div>
+    <InsightSheet
+      v-if="insightOrder"
+      :order="insightOrder"
+      :loading="insightLoading"
+      :error="insightError"
+      :report="activeInsight"
+      :adopting="insightAdopting"
+      @close="closeInsight"
+      @adopt="adoptInsight"
+    />
 
     <!-- AI 智能体：自主规划、工具调用、多轮记忆与待确认方案（修改需人工确认） -->
     <Transition name="sheet">
@@ -3225,128 +2922,27 @@ onUnmounted(() => {
       />
     </Transition>
 
-    <!-- P1-5 AI 时机预测弹层 -->
-    <div v-if="forecastOrder" class="sheet-mask" @click.self="forecastOrder = null">
-      <div class="sheet insight-sheet">
-        <div class="sheet-head">
-          <h2>📈 AI 时机预测</h2>
-          <button class="x" @click="forecastOrder = null">✕</button>
-        </div>
-        <p class="ins-sub">{{ forecastOrder.target }}</p>
-        <div v-if="forecastLoading && !activeForecast" class="r-empty">正在基于本地历史报价计算…</div>
-        <p v-else-if="forecastError" class="err">{{ forecastError }}</p>
-        <template v-else-if="activeForecast">
-          <div class="ai-score-row">
-            <div class="ai-score"><b>{{ activeForecast.buy_score ?? '—' }}</b><span>/100 时机评分</span></div>
-            <div class="ai-rec">{{ activeForecast.recommendation_label }}</div>
-          </div>
-          <div class="ins-disclaimer">⚠ {{ activeForecast.disclaimer }}</div>
-          <div class="ins-summary">{{ activeForecast.narrative }}</div>
-          <div class="ai-kv">
-            <span>当前 ¥{{ activeForecast.current_price ?? '—' }}</span>
-            <span>历史最低 ¥{{ activeForecast.history_low ?? '—' }}</span>
-            <span>历史中位 ¥{{ activeForecast.history_median ?? '—' }}</span>
-            <span>样本 {{ activeForecast.sample_count }} 条 · 置信度 {{ activeForecast.confidence }}</span>
-          </div>
-          <div class="ins-block">
-            <div class="ins-block-title">评分依据（可解释因子）</div>
-            <div v-for="f in activeForecast.factors || []" :key="f.key" class="ai-factor">
-              <b>{{ f.label }}</b>
-              <span>{{ f.value }}</span>
-              <em>{{ f.detail }}</em>
-            </div>
-          </div>
-          <div v-if="activeForecast.backtest" class="ins-block">
-            <div class="ins-block-title">历史回测（滚动一步预测，仅供参考）</div>
-            <div v-if="activeForecast.backtest.evaluated_days" class="ai-kv">
-              <span>评估 {{ activeForecast.backtest.evaluated_days }} 天</span>
-              <span>MAE ¥{{ activeForecast.backtest.mae }}</span>
-              <span v-if="activeForecast.backtest.mape_pct != null">MAPE {{ activeForecast.backtest.mape_pct }}%</span>
-              <span v-if="activeForecast.backtest.direction_accuracy != null">方向准确率 {{ Math.round(activeForecast.backtest.direction_accuracy * 100) }}%</span>
-            </div>
-            <p class="ins-tip">{{ activeForecast.backtest.note }}</p>
-          </div>
-          <div v-if="(activeForecast.forecast_next_days || []).length" class="ins-block">
-            <div class="ins-block-title">未来 5 天趋势外推（线性回归，仅供参考）</div>
-            <div class="ai-forecast-days">
-              <span v-for="d in activeForecast.forecast_next_days" :key="d.date">{{ formatDate(d.date) }} · ¥{{ d.predicted_price }}</span>
-            </div>
-          </div>
-          <p class="ins-tip">模型：{{ activeForecast.model }}（本地统计学习，零网络）；仅提供参考，不会自动改单或下单。</p>
-        </template>
-      </div>
-    </div>
+    <ForecastSheet
+      v-if="forecastOrder"
+      :order="forecastOrder"
+      :loading="forecastLoading"
+      :error="forecastError"
+      :forecast="activeForecast"
+      @close="forecastOrder = null"
+    />
 
-    <!-- P2-2 多模态 AI 行程规划弹层 -->
-    <div v-if="tripOrder" class="sheet-mask" @click.self="tripOrder = null">
-      <div class="sheet insight-sheet">
-        <div class="sheet-head">
-          <h2>🧭 AI 行程规划</h2>
-          <button class="x" @click="tripOrder = null">✕</button>
-        </div>
-        <p class="ins-sub">{{ tripOrder.target }}</p>
-        <div class="form-block compact">
-          <textarea
-            v-model="tripNotes"
-            class="ai-draft-input"
-            rows="2"
-            maxlength="500"
-            placeholder="补充备注：住哪里、和谁去、想吃什么…（可选）"
-          ></textarea>
-          <div class="ai-draft-row">
-            <label class="ai-file-btn">
-              📷 上传截图
-              <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" @change="onTripImageChange" />
-            </label>
-            <span v-if="tripImageName" class="ai-file-name">{{ tripImageName }}</span>
-            <button class="btn primary small" :disabled="tripLoading" @click="generateTripPlan">
-              {{ tripLoading ? 'AI 规划中…' : '生成 AI 行程规划' }}
-            </button>
-          </div>
-        </div>
-        <p v-if="tripError" class="err">{{ tripError }}</p>
-        <div v-if="tripLoading && !tripPlan" class="r-empty">正在规划…</div>
-        <template v-else-if="tripPlan">
-          <div class="ai-source-chip">
-            {{ SOURCE_LABEL[tripPlan.plan.source] || tripPlan.plan.source }} · {{ tripPlan.plan.model }}
-            <template v-if="tripPlan.image_used"> · 已识别图片</template>
-          </div>
-          <div class="ins-summary">{{ tripPlan.plan.summary }}</div>
-          <div class="ai-kv">
-            <span v-if="tripPlan.facts.flight_no">航班 {{ tripPlan.facts.flight_no }}</span>
-            <span v-if="tripPlan.facts.depart_time">起飞 {{ tripPlan.facts.depart_time }}</span>
-            <span v-if="tripPlan.facts.weather">天气 {{ tripPlan.facts.weather }}</span>
-            <span v-if="tripPlan.facts.distance_km">直线距离约 {{ tripPlan.facts.distance_km }} km</span>
-          </div>
-          <p v-if="tripPlan.facts.map_note" class="form-hint">{{ tripPlan.facts.map_note }}</p>
-          <p v-if="tripPlan.image_note" class="ai-draft-meta warn">{{ tripPlan.image_note }}</p>
-          <div class="ins-block">
-            <div class="ins-block-title">行程时间线</div>
-            <div v-for="(item, idx) in tripPlan.plan.timeline || []" :key="idx" class="trip-item">
-              <span class="trip-time">{{ item.time }}</span>
-              <div>
-                <b>{{ item.title }}</b>
-                <p>{{ item.detail }}</p>
-              </div>
-            </div>
-          </div>
-          <div v-if="(tripPlan.plan.tips || []).length" class="ins-block">
-            <div class="ins-block-title">AI 建议</div>
-            <ul class="ai-tips">
-              <li v-for="(t, i) in tripPlan.plan.tips" :key="i">{{ t }}</li>
-            </ul>
-          </div>
-          <div v-if="(tripPlan.plan.checklist_additions || []).length" class="ins-block">
-            <div class="ins-block-title">建议加入出行清单</div>
-            <div class="ai-kv">
-              <span v-for="(c, i) in tripPlan.plan.checklist_additions" :key="i">＋ {{ c }}</span>
-            </div>
-          </div>
-          <p class="ins-tip">{{ tripPlan.disclaimer }}</p>
-        </template>
-        <p v-else class="r-empty">还没有行程规划，填写备注或上传截图后点「生成 AI 行程规划」</p>
-      </div>
-    </div>
+    <TripPlanSheet
+      v-if="tripOrder"
+      v-model:notes="tripNotes"
+      :order="tripOrder"
+      :plan="tripPlan"
+      :loading="tripLoading"
+      :error="tripError"
+      :image-name="tripImageName"
+      @close="tripOrder = null"
+      @image-change="onTripImageChange"
+      @generate="generateTripPlan"
+    />
 
     <!-- P1-6 AI 记忆弹层 -->
     <Transition name="sheet">
@@ -3456,261 +3052,46 @@ onUnmounted(() => {
       </div>
     </Transition>
 
-    <!-- P2-3 搭子共享委托弹层 -->
-    <Transition name="sheet">
-      <div v-if="shareOpen" class="sheet-mask" @click.self="shareOpen = false">
-        <div class="sheet insight-sheet">
-          <div class="sheet-head">
-            <h2>👥 搭子共享委托</h2>
-            <button class="x" @click="shareOpen = false">✕</button>
-          </div>
-          <p v-if="shareError" class="err">{{ shareError }}</p>
-          <template v-if="!shareOrder && !shareData">
-            <div class="form-block">
-              <div class="form-block-title">有邀请码？加入搭子的共享委托</div>
-              <div class="form-grid two">
-                <div class="field">
-                  <label>邀请码</label>
-                  <input v-model.trim="shareJoinCode" maxlength="16" placeholder="8 位邀请码" />
-                </div>
-                <div class="field">
-                  <label>你的昵称</label>
-                  <input v-model.trim="shareJoinName" maxlength="20" placeholder="如 小王" />
-                </div>
-                <div class="field">
-                  <label>你的预算（元，可选）</label>
-                  <input v-model="shareJoinPrefs.budget_max" type="number" min="1" />
-                </div>
-                <div class="field">
-                  <label>你的时段偏好</label>
-                  <select v-model="shareJoinPrefs.time_pref">
-                    <option value="">不限</option><option value="早">早班</option><option value="午">午间</option><option value="晚">晚班</option><option value="红眼">凌晨/红眼</option>
-                  </select>
-                </div>
-                <div class="field">
-                  <label>偏好航司（可选）</label>
-                  <input v-model.trim="shareJoinPrefs.airline" maxlength="32" />
-                </div>
-              </div>
-              <label class="check-row">
-                <input v-model="shareJoinPrefs.direct_only" type="checkbox" />
-                <span>必须直飞</span>
-              </label>
-              <button class="btn primary block" :disabled="shareJoining" @click="joinShareFlow()">
-                {{ shareJoining ? '加入中…' : '加入共享委托' }}
-              </button>
-            </div>
-            <div class="ins-block">
-              <div class="ins-block-title">我参与的共享</div>
-              <div v-if="!shareList.length" class="r-empty">还没有共享委托。在「正在帮你盯」的委托下点「搭子共享」即可开启。</div>
-              <div v-for="s in shareList" :key="s.code" class="share-list-row">
-                <div>
-                  <b>#{{ s.order_id }} {{ s.order_target }}</b>
-                  <span>{{ s.role === 'owner' ? '我是发起人' : '我是成员' }} · 邀请码 {{ s.code }}</span>
-                </div>
-                <button class="btn ghost small" @click="loadShareByCode(s.code)">打开</button>
-              </div>
-            </div>
-          </template>
-          <template v-else-if="shareOrder && !shareData && !shareLoading">
-            <p class="ins-sub">{{ shareOrder.target }}</p>
-            <p class="data-tip">开启后生成邀请码，搭子可以加入并填写各自预算/时段/直飞偏好；系统自动汇总最严格共识与冲突提示，只有你确认后才会更新委托条件。</p>
-            <button class="btn primary block" @click="createShareForOrder">开启共享并生成邀请码</button>
-          </template>
-          <div v-else-if="shareLoading && !shareData" class="r-empty">正在加载共享信息…</div>
-          <template v-else-if="shareData">
-            <div class="share-head">
-              <div>
-                <b>#{{ shareData.order_id }} {{ shareData.order_target }}</b>
-                <span class="share-role">{{ shareData.viewer_role === 'owner' ? '发起人' : shareData.viewer_role === 'member' ? '成员' : '管理员' }}</span>
-              </div>
-              <div class="share-code">邀请码 <b>{{ shareData.code }}</b><span v-if="shareData.expires_at_local"> · {{ shareData.expires_at_local }} 前有效</span></div>
-            </div>
-            <p class="ins-sub">把邀请码或链接 {{ shareData.code }} 发给搭子（用户端「搭子」入口输入邀请码即可加入）。</p>
-            <div class="ins-block">
-              <div class="ins-block-title">成员（{{ (shareData.members || []).length }}）</div>
-              <div v-for="m in shareData.members" :key="m.id" class="share-member">
-                <b>{{ m.display_name }}</b>
-                <span>{{ m.role === 'owner' ? '发起人' : '成员' }}</span>
-                <em>
-                  {{ m.budget_max != null ? `预算¥${m.budget_max}` : '预算不限' }}
-                  {{ m.time_pref ? ' · ' + ({ 早: '早班', 午: '午间', 晚: '晚班', 红眼: '凌晨/红眼' }[m.time_pref] || m.time_pref) : '' }}
-                  {{ m.direct_only ? ' · 必须直飞' : '' }}
-                  {{ m.airline ? ' · ' + m.airline : '' }}
-                </em>
-              </div>
-            </div>
-            <div class="ins-block">
-              <div class="ins-block-title">多人偏好共识（最严格约束聚合）</div>
-              <div class="ai-kv">
-                <span>预算 ¥{{ shareData.consensus.budget_max ?? '不限' }}</span>
-                <span>时段 {{ shareData.consensus.time_pref || '不限/冲突' }}</span>
-                <span>直飞 {{ shareData.consensus.direct_only ? '必须' : '不限' }}</span>
-                <span v-if="shareData.consensus.cabin">舱等 {{ ({ economy: '经济舱', business: '商务舱', first: '头等舱' }[shareData.consensus.cabin] || shareData.consensus.cabin) }}</span>
-                <span v-if="shareData.consensus.airline">航司 {{ shareData.consensus.airline }}</span>
-              </div>
-              <p v-if="(shareData.consensus.conflicts || []).length" class="ai-draft-meta warn">冲突：{{ shareData.consensus.conflicts.join('；') }}</p>
-              <p class="ins-summary">{{ shareData.consensus.advice }}</p>
-              <button v-if="shareData.can_apply" class="btn primary small" @click="applyShareConsensus">按共识更新我的委托</button>
-              <p v-if="!shareData.consensus.needs_update" class="form-hint">当前委托条件已符合共识，无需更新。</p>
-            </div>
-            <div v-if="shareData.viewer_role === 'member'" class="ins-block">
-              <div class="ins-block-title">我的偏好</div>
-              <div class="form-grid two">
-                <div class="field">
-                  <label>预算（元）</label>
-                  <input v-model="shareJoinPrefs.budget_max" type="number" min="1" />
-                </div>
-                <div class="field">
-                  <label>时段</label>
-                  <select v-model="shareJoinPrefs.time_pref">
-                    <option value="">不限</option><option value="早">早班</option><option value="午">午间</option><option value="晚">晚班</option><option value="红眼">凌晨/红眼</option>
-                  </select>
-                </div>
-                <div class="field">
-                  <label>航司</label>
-                  <input v-model.trim="shareJoinPrefs.airline" maxlength="32" />
-                </div>
-              </div>
-              <label class="check-row">
-                <input v-model="shareJoinPrefs.direct_only" type="checkbox" />
-                <span>必须直飞</span>
-              </label>
-              <div class="sheet-actions">
-                <button class="btn ghost" @click="leaveShare">退出共享</button>
-                <button class="btn primary grow" @click="saveShareMemberPrefs">保存我的偏好</button>
-              </div>
-            </div>
-            <div v-if="(shareData.cards || []).length" class="ins-block">
-              <div class="ins-block-title">决策卡投票（仅参考，不自动下单）</div>
-              <div v-for="c in shareData.cards" :key="c.id" class="share-card">
-                <div>
-                  <b>{{ c.title }}</b>
-                  <span>¥{{ c.price }} × {{ c.quantity }} · {{ c.status }}</span>
-                </div>
-                <div class="share-votes">
-                  同意 {{ c.votes.agree }} · 再等等 {{ c.votes.wait }}
-                  <template v-if="shareData.viewer_role !== 'admin'">
-                    <button class="btn ghost small" :class="{ active: c.votes.viewer_vote === 'agree' }" @click="voteShareCard(c.id, 'agree')">同意</button>
-                    <button class="btn ghost small" :class="{ active: c.votes.viewer_vote === 'wait' }" @click="voteShareCard(c.id, 'wait')">再等等</button>
-                  </template>
-                </div>
-              </div>
-            </div>
-            <div v-if="shareData.viewer_role === 'owner'" class="sheet-actions">
-              <button class="btn ghost" @click="closeShareForOrder">关闭共享</button>
-              <button class="btn primary grow" @click="loadShareByCode(shareData.code)">刷新共享信息</button>
-            </div>
-            <p class="ins-tip">{{ shareData.disclaimer }}</p>
-          </template>
-        </div>
-      </div>
-    </Transition>
+    <ShareSheet
+      v-if="shareOpen"
+      v-model:join-code="shareJoinCode"
+      v-model:join-name="shareJoinName"
+      :share-order="shareOrder"
+      :share-data="shareData"
+      :share-list="shareList"
+      :share-loading="shareLoading"
+      :share-error="shareError"
+      :share-joining="shareJoining"
+      :share-join-prefs="shareJoinPrefs"
+      :join-share-flow="joinShareFlow"
+      :load-share-by-code="loadShareByCode"
+      :create-share-for-order="createShareForOrder"
+      :apply-share-consensus="applyShareConsensus"
+      :leave-share="leaveShare"
+      :save-share-member-prefs="saveShareMemberPrefs"
+      :vote-share-card="voteShareCard"
+      :close-share-for-order="closeShareForOrder"
+      @close="shareOpen = false"
+    />
 
-    <!-- AI 模拟下单核价智能体弹层 -->
-    <Transition name="sheet">
-      <div v-if="fareProbeOrder" class="sheet-mask" @click.self="closeFareProbe">
-        <div class="sheet insight-sheet" role="dialog" aria-modal="true" aria-label="AI 模拟下单核价">
-          <div class="sheet-head">
-            <h2>🧾 AI 模拟下单核价</h2>
-            <button class="x" aria-label="关闭 AI 模拟下单核价" @click="closeFareProbe">✕</button>
-          </div>
-          <p class="ins-sub">{{ fareProbeOrder.target }}</p>
+    <FareProbeSheet
+      v-if="fareProbeOrder"
+      :order="fareProbeOrder"
+      :result="fareProbeResult"
+      :loading="fareProbeLoading"
+      :error="fareProbeError"
+      @close="closeFareProbe"
+      @retry="openFareProbe(fareProbeOrder, true)"
+    />
 
-          <div v-if="fareProbeLoading" class="fp-loading">
-            <span class="fp-spinner" aria-hidden="true"></span>
-            <div>
-              <b>正在模拟打开官方下单页核对真实费用…</b>
-              <span>读取真实票面价 → 观察官方页面 → AI/规则估算</span>
-            </div>
-          </div>
-          <p v-else-if="fareProbeError" class="err">{{ fareProbeError }}</p>
-          <template v-else-if="fareProbeResult">
-            <div class="fp-hero">
-              <div>
-                <div class="fp-label">最终费用（每人）</div>
-                <div class="fp-price"><span>¥</span>{{ fareProbeResult.price_per_person }}</div>
-                <div class="fp-total">
-                  共 {{ fareProbeResult.quantity }} 张/人份 · 合计约 <b>¥{{ fareProbeResult.total_price }}</b>
-                  <template v-if="fareProbeResult.flight_no"> · {{ fareProbeResult.flight_no }}</template>
-                </div>
-              </div>
-              <span class="fp-source" :class="fareProbeResult.verified ? 'verified' : 'estimated'">
-                {{ fareProbeResult.fare_source_label }}
-              </span>
-            </div>
-
-            <div class="fp-block">
-              <div class="ins-block-title">费用明细（成人/人）</div>
-              <div class="fp-breakdown">
-                <span>票面价 <b>¥{{ fareProbeResult.ticket_price }}</b></span>
-                <span>机场建设费 <b>¥{{ fareProbeResult.airport_fee }}</b></span>
-                <span>燃油附加费 <b>¥{{ fareProbeResult.fuel_surcharge }}</b></span>
-                <span v-if="fareProbeResult.tax">境外/其他税费 <b>¥{{ fareProbeResult.tax }}</b></span>
-              </div>
-              <p class="form-hint">
-                核价时间 {{ fareProbeResult.checked_at_local }}
-                · 置信度 {{ fareProbeConfidenceLabel(fareProbeResult.confidence) }}
-                <template v-if="fareProbeResult.ai_model"> · 模型 {{ fareProbeResult.ai_model }}</template>
-                <template v-if="fareProbeResult.cached"> · 短时缓存结果</template>
-              </p>
-            </div>
-
-            <div v-if="fareProbeResult.needs_login" class="fp-note warn">
-              官方下单页要求登录后才能查看精准报价/结算费用；智能体未绕过登录，本次由「{{ fareProbeResult.fare_source_label }}」给出参考结果。
-            </div>
-            <div v-if="!fareProbeResult.verified" class="fp-note">
-              这是可解释估算，不是官方结算页实测金额；登录后以下单页为准。
-            </div>
-            <div
-              v-if="fareProbeResult.checkout_observation && fareProbeResult.checkout_observation.note && !fareProbeResult.verified"
-              class="fp-page-note"
-            >
-              页面观察：{{ fareProbeResult.checkout_observation.note }}
-              <template v-if="fareProbeResult.checkout_observation.title">（{{ fareProbeResult.checkout_observation.title }}）</template>
-            </div>
-
-            <div v-if="fareProbeResult.passenger_breakdown" class="ins-block">
-              <div class="ins-block-title">乘客构成合计（整单）</div>
-              <div class="ai-kv">
-                <span v-for="line in fareProbeResult.passenger_breakdown.lines || []" :key="line.type">
-                  {{ line.count }} {{ line.label }} ¥{{ line.subtotal }}
-                </span>
-              </div>
-              <p class="form-hint">儿童/婴儿按公开规则比例估算，最终以飞猪官方页面为准。</p>
-            </div>
-
-            <div class="ins-block">
-              <div class="ins-block-title">智能体核价轨迹</div>
-              <div v-for="s in fareProbeResult.steps || []" :key="s.step" class="fp-step">
-                <span
-                  class="fp-step-no"
-                  :class="{ blocked: s.status === 'blocked', error: s.status === 'error' }"
-                >{{ s.step }}</span>
-                <div class="fp-step-body">
-                  <b>{{ fareProbeStepLabel(s.name) }}</b>
-                  <span>{{ s.summary }}</span>
-                </div>
-              </div>
-            </div>
-
-            <p v-if="(fareProbeResult.evidence || []).length" class="fp-evidence">
-              页面证据：{{ fareProbeResult.evidence.join(' ｜ ') }}
-            </p>
-            <p class="ins-tip">{{ fareProbeResult.disclaimer }}</p>
-          </template>
-
-          <div class="sheet-actions">
-            <button class="btn ghost" @click="closeFareProbe">关闭</button>
-            <button
-              class="btn primary grow"
-              :disabled="fareProbeLoading"
-              @click="openFareProbe(fareProbeOrder, true)"
-            >{{ fareProbeLoading ? '核价中…' : '重新核价' }}</button>
-          </div>
-        </div>
-      </div>
-    </Transition>
+    <AlternativesSheet
+      v-if="altOrder"
+      :order="altOrder"
+      :loading="altLoading"
+      :error="altError"
+      :data="altData"
+      @close="altOrder = null"
+    />
 
     <div v-if="toast" class="toast">{{ toast }}</div>
   </div>

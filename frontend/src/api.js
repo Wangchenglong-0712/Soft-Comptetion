@@ -337,6 +337,7 @@ export const api = {
       `/agent/sessions/${q(sessionId)}/proposals/${q(proposalId)}/reject`,
       userOpt({ method: 'POST' })
     ),
+  orderAlternatives: (id) => request(`/orders/${id}/alternatives`, userOpt()),
   // P1-5 价格预测 / 时机评分
   orderForecast: (id) => request(`/orders/${id}/forecast`, userOpt()),
   // P1-6 偏好记忆

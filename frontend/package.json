@@ -7,6 +7,8 @@
     "dev": "vite",
     "build": "vite build",
     "test": "node --test tests/*.test.mjs",
+    "test:coverage": "node --test --experimental-test-coverage --test-coverage-include=\"src/utils/*.js\" --test-coverage-lines=80 tests/*.test.mjs",
+    "lint": "node scripts/lint.mjs",
     "e2e": "node scripts/e2e-smoke.mjs",
     "preview": "vite preview"
   },

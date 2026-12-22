@@ -151,6 +151,8 @@ class FlyAISource:
         self._timeout = timeout_seconds
         self._retries = max(0, retries)
         self._fee_rule = fee_rule or FlightFeeRule()
+        # 可观测指标：解析失败计数（无效 JSON / 输出结构异常），供 /metrics 与探活脚本发现上游改版
+        self.parse_failures = 0
 
     def search_flights(self, origin: str, dest: str, date: str) -> list[dict] | None:
         """返回航班列表；失败重试一次，仍失败返回 None（调用方跳过本轮）。"""
@@ -166,9 +168,18 @@ class FlyAISource:
         try:
             data = json.loads(proc.stdout.strip())
         except (json.JSONDecodeError, ValueError):
+            self.parse_failures += 1
             logger.warning("FlyAI 输出不是合法 JSON，忽略本轮")
             return None
+        if not isinstance(data, dict):
+            self.parse_failures += 1
+            logger.warning("FlyAI 输出结构异常（非 JSON 对象），忽略本轮")
+            return None
         items = ((data.get("data") or {}).get("itemList")) or []
+        if not isinstance(items, list):
+            self.parse_failures += 1
+            logger.warning("FlyAI 输出 itemList 结构异常，忽略本轮")
+            return None
         flights: list[dict] = []
         for item in items:
             parsed = self._parse_item(item, date, self._fee_rule)
@@ -368,6 +379,7 @@ class HttpFlightSource:
         self._token = token
         self._fee_rule = fee_rule or FlightFeeRule()
         self._http = http or httpx.Client(timeout=timeout_seconds)
+        self.parse_failures = 0
 
     @staticmethod
     def _first(data: dict, *keys: str):
@@ -509,9 +521,12 @@ class HttpFlightSource:
             response.raise_for_status()
             data = response.json()
         except (httpx.HTTPError, ValueError) as exc:
+            if isinstance(exc, ValueError):
+                self.parse_failures += 1
             logger.warning("第二数据源 %s 查询失败（%s→%s %s）: %s", self.name, origin, dest, date, exc)
             return None
         if not isinstance(data, dict):
+            self.parse_failures += 1
             return None
         raw_items = data.get("flights")
         if raw_items is None:
@@ -523,6 +538,7 @@ class HttpFlightSource:
         if raw_items is None:
             return []
         if not isinstance(raw_items, list):
+            self.parse_failures += 1
             return None
         flights = []
         for item in raw_items:
@@ -547,6 +563,10 @@ class FailoverFlightSource:
     @property
     def sources(self) -> list:
         return list(self._sources)
+
+    @property
+    def parse_failures(self) -> int:
+        return sum(int(getattr(source, "parse_failures", 0) or 0) for source in self._sources)
 
     def stats(self) -> dict:
         with self._lock:
@@ -1784,6 +1804,8 @@ class RealFlightPoller:
                             airline=str(flight.get("airline") or ""),
                             journey_type=str(flight.get("journey_type") or ""),
                             depart_time=str(flight.get("depart_time") or ""),
+                            arr_time=str(flight.get("arr_time") or ""),
+                            duration_min=_to_int(flight.get("duration_min")),
                             cabin_class=str(flight.get("cabin_class") or ""),
                             seats=_to_int(flight.get("seats")),
                             price=offer_price,

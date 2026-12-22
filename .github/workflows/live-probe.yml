@@ -1,0 +1,48 @@
+name: Live flight probe (manual / optional schedule)
+
+# 默认定时关闭：仅手动触发。需要定时探活时再取消下面 schedule 注释。
+on:
+  workflow_dispatch:
+    inputs:
+      origin:
+        description: "出发城市"
+        default: "福州"
+      destination:
+        description: "到达城市"
+        default: "成都"
+      date:
+        description: "出发日期 YYYY-MM-DD"
+        default: "2027-02-14"
+  # schedule:
+  #   - cron: "0 1 * * *"
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install backend dependencies
+        working-directory: .
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.lock
+      - name: Install FlyAI CLI (community/open data source)
+        run: npm install -g @fly-ai/flyai-cli
+      - name: Run live probe
+        env:
+          FLYAI_CLI_PATH: flyai
+        run: |
+          python -X utf8 scripts/live_probe.py \
+            --origin "${{ github.event.inputs.origin }}" \
+            --destination "${{ github.event.inputs.destination }}" \
+            --date "${{ github.event.inputs.date }}" \
+            --json

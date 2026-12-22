@@ -76,6 +76,9 @@ class Settings(BaseSettings):
     feishu_app_secret: str | None = None
     # 飞书事件签名校验密钥（配置后强制校验 X-Lark-Signature 与时间戳，防伪造/重放）
     feishu_encrypt_key: str | None = None
+    # 通用签名入站参考适配器（P-04；默认关闭，配置密钥并显式启用后接受 HMAC 签名 JSON）
+    generic_adapter_enabled: bool = False
+    generic_adapter_secret: str | None = None
     feishu_event_max_age_seconds: int = Field(default=300, ge=30, le=3600)
     feishu_api_base_url: str = "https://open.feishu.cn"
     feishu_timeout_seconds: float = Field(default=8.0, ge=0.1, le=60.0)

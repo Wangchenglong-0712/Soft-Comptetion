@@ -1,0 +1,65 @@
+<script setup>
+import { formatDate } from '../utils/order'
+
+defineProps({
+  order: { type: Object, required: true },
+  loading: { type: Boolean, default: false },
+  error: { type: String, default: '' },
+  forecast: { type: Object, default: null },
+})
+const emit = defineEmits(['close'])
+</script>
+
+<template>
+<!-- P1-5 AI 时机预测弹层 -->
+<div v-if="order" class="sheet-mask" @click.self="emit('close')">
+  <div class="sheet insight-sheet">
+    <div class="sheet-head">
+      <h2>📈 AI 时机预测</h2>
+      <button class="x" @click="emit('close')">✕</button>
+    </div>
+    <p class="ins-sub">{{ order.target }}</p>
+    <div v-if="loading && !forecast" class="r-empty">正在基于本地历史报价计算…</div>
+    <p v-else-if="error" class="err">{{ error }}</p>
+    <template v-else-if="forecast">
+      <div class="ai-score-row">
+        <div class="ai-score"><b>{{ forecast.buy_score ?? '—' }}</b><span>/100 时机评分</span></div>
+        <div class="ai-rec">{{ forecast.recommendation_label }}</div>
+      </div>
+      <div class="ins-disclaimer">⚠ {{ forecast.disclaimer }}</div>
+      <div class="ins-summary">{{ forecast.narrative }}</div>
+      <div class="ai-kv">
+        <span>当前 ¥{{ forecast.current_price ?? '—' }}</span>
+        <span>历史最低 ¥{{ forecast.history_low ?? '—' }}</span>
+        <span>历史中位 ¥{{ forecast.history_median ?? '—' }}</span>
+        <span>样本 {{ forecast.sample_count }} 条 · 置信度 {{ forecast.confidence }}</span>
+      </div>
+      <div class="ins-block">
+        <div class="ins-block-title">评分依据（可解释因子）</div>
+        <div v-for="f in forecast.factors || []" :key="f.key" class="ai-factor">
+          <b>{{ f.label }}</b>
+          <span>{{ f.value }}</span>
+          <em>{{ f.detail }}</em>
+        </div>
+      </div>
+      <div v-if="forecast.backtest" class="ins-block">
+        <div class="ins-block-title">历史回测（滚动一步预测，仅供参考）</div>
+        <div v-if="forecast.backtest.evaluated_days" class="ai-kv">
+          <span>评估 {{ forecast.backtest.evaluated_days }} 天</span>
+          <span>MAE ¥{{ forecast.backtest.mae }}</span>
+          <span v-if="forecast.backtest.mape_pct != null">MAPE {{ forecast.backtest.mape_pct }}%</span>
+          <span v-if="forecast.backtest.direction_accuracy != null">方向准确率 {{ Math.round(forecast.backtest.direction_accuracy * 100) }}%</span>
+        </div>
+        <p class="ins-tip">{{ forecast.backtest.note }}</p>
+      </div>
+      <div v-if="(forecast.forecast_next_days || []).length" class="ins-block">
+        <div class="ins-block-title">未来 5 天趋势外推（线性回归，仅供参考）</div>
+        <div class="ai-forecast-days">
+          <span v-for="d in forecast.forecast_next_days" :key="d.date">{{ formatDate(d.date) }} · ¥{{ d.predicted_price }}</span>
+        </div>
+      </div>
+      <p class="ins-tip">模型：{{ forecast.model }}（本地统计学习，零网络）；仅提供参考，不会自动改单或下单。</p>
+    </template>
+  </div>
+</div>
+</template>

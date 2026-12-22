@@ -166,14 +166,26 @@ def test_feishu_client_send_text_and_app_notifier(session_factory):
     assert body["msg_type"] == "text"
     assert json.loads(body["content"])["text"] == "你好"
 
-    # 绑定用户后，FeishuAppNotifier 能主动推送；失败写入 outbox
+    # 绑定用户后，FeishuAppNotifier 能主动推送交互卡片（带确认/拒绝按钮）；失败写入 outbox
     with session_factory.begin() as session:
         session.add(ChannelBinding(channel="feishu", external_id="ou_user_1", user_id="u_demo"))
     order, card = _sample()
     notifier = FeishuAppNotifier(session_factory, feishu)
     assert notifier.notify(order, card) is True
     last_body = json.loads(captured[-1].content)
-    assert "【望航】蹲到了" in json.loads(last_body["content"])["text"]
+    assert last_body["msg_type"] == "interactive"
+    interactive = json.loads(last_body["content"])
+    assert "【望航】蹲到了" in json.dumps(interactive, ensure_ascii=False)
+    buttons = [
+        button
+        for element in interactive["elements"]
+        if element.get("tag") == "action"
+        for button in element.get("actions", [])
+    ]
+    assert {button["value"]["action"] for button in buttons} == {
+        "card_confirm",
+        "card_reject",
+    }
 
     # 未绑定用户不发送
     order2 = make_order(user_id="u_nobody")

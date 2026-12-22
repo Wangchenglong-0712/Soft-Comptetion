@@ -27,7 +27,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app.config import Settings
 from app.engines.order_parser import ParsedOrderSpec
-from app.models import ChannelBindCode, ChannelBinding, DelegationOrder
+from app.models import ChannelBindCode, ChannelBinding, DecisionCard, DelegationOrder
 from app.services.ai_audit import AIAuditService
 from app.services.ai_assistant import AIAssistantService
 from app.services.clock import now_utc
@@ -158,6 +158,13 @@ class FeishuClient:
 
     def send_text(self, open_id: str, text: str) -> dict:
         """主动向已绑定的飞书用户发文本消息（用于决策卡/出行提醒私聊推送）。"""
+        return self._send_message(open_id, "text", {"text": text})
+
+    def send_card(self, open_id: str, card: dict) -> dict:
+        """主动发送飞书交互卡片（带确认/拒绝等按钮）。"""
+        return self._send_message(open_id, "interactive", card)
+
+    def _send_message(self, open_id: str, msg_type: str, content: dict) -> dict:
         if not self.configured:
             return {"sent": False, "reason": "not_configured"}
         base = self._settings.feishu_api_base_url.rstrip("/")
@@ -169,8 +176,8 @@ class FeishuClient:
                 headers={"Authorization": f"Bearer {token}"},
                 json={
                     "receive_id": open_id,
-                    "msg_type": "text",
-                    "content": json.dumps({"text": text}, ensure_ascii=False),
+                    "msg_type": msg_type,
+                    "content": json.dumps(content, ensure_ascii=False),
                 },
             )
             resp.raise_for_status()
@@ -194,6 +201,8 @@ class ChannelBotService:
         audit: AIAuditService | None = None,
         feishu: FeishuClient | None = None,
         agent=None,
+        executor=None,
+        ws_notifier=None,
         now_fn=None,
     ) -> None:
         self._session_factory = session_factory
@@ -203,6 +212,8 @@ class ChannelBotService:
         self._audit = audit
         self._agent = agent
         self._feishu = feishu or FeishuClient(settings)
+        self._executor = executor
+        self._ws_notifier = ws_notifier
         self._now_fn = now_fn or now_utc
         # 飞书事件重试去重：同一 event_id 只处理一次（内存有界，重启后由飞书重试兜底）
         self._seen_events: OrderedDict[str, float] = OrderedDict()
@@ -324,10 +335,20 @@ class ChannelBotService:
         event = payload.get("event") or {}
         header = payload.get("header") or {}
         event_type = header.get("event_type") or payload.get("type") or ""
+        event_id = str(header.get("event_id") or payload.get("uuid") or "").strip()
+        if event_type in ("card.action.trigger", "card.action"):
+            if event_id and self._mark_event_seen(event_id):
+                return {
+                    "handled": True,
+                    "duplicate": True,
+                    "reply": "",
+                    "reply_sent": False,
+                    "reply_result": {"sent": False, "reason": "duplicate_event"},
+                }
+            return self._handle_card_action_event(event)
         message = event.get("message") or {}
         if event_type not in ("im.message.receive_v1", "message"):
             return {"handled": False, "reason": "unsupported_event"}
-        event_id = str(header.get("event_id") or payload.get("uuid") or "").strip()
         if event_id and self._mark_event_seen(event_id):
             return {
                 "handled": True,
@@ -352,6 +373,87 @@ class ChannelBotService:
             "reply_sent": bool(reply_result.get("sent")),
             "reply_result": reply_result,
         }
+
+    # ---------- 飞书交互卡片按钮回调（确认/不要了/已付款/没付继续盯） ----------
+
+    def _handle_card_action_event(self, event: dict) -> dict:
+        operator = event.get("operator") or {}
+        open_id = operator.get("open_id") or event.get("open_id") or ""
+        if isinstance(open_id, dict):
+            open_id = open_id.get("open_id") or open_id.get("user_id") or ""
+        action = event.get("action") or {}
+        value = action.get("value") if isinstance(action, dict) else {}
+        if not isinstance(value, dict):
+            value = {"value": value}
+        user_id = self._binding_user(str(open_id)) if open_id else None
+        if not user_id:
+            message = "请先绑定望航账号后再操作"
+            return {
+                "handled": True,
+                "card_action": {"ok": False, "message": message},
+                "toast": {"type": "warning", "content": message},
+                "reply": message,
+                "reply_sent": False,
+            }
+        result = self._execute_card_action(user_id, value)
+        return {
+            "handled": True,
+            "card_action": result,
+            "toast": {
+                "type": "success" if result.get("ok") else "warning",
+                "content": result.get("message") or "",
+            },
+            "reply": result.get("message") or "",
+            "reply_sent": False,
+        }
+
+    def _execute_card_action(self, user_id: str, value: dict) -> dict:
+        action = str(value.get("action") or "")
+        if self._executor is None:
+            return {"ok": False, "message": "执行器不可用"}
+        try:
+            if action in ("card_confirm", "card_reject"):
+                card_id = int(value.get("card_id") or 0)
+                with self._session_factory() as session:
+                    card = session.get(DecisionCard, card_id)
+                    order = session.get(DelegationOrder, card.order_id) if card else None
+                    if card is None or order is None or order.user_id != user_id:
+                        return {"ok": False, "message": "决策卡不存在或不属于你"}
+                if action == "card_confirm":
+                    card, order, booking = self._executor.confirm_card(card_id)
+                    if order.status.value == "awaiting_payment":
+                        message = "已确认，请到飞猪官方页面完成付款（AI 不代付）"
+                    elif booking:
+                        message = f"已确认成交：{booking.get('order_no') or ''}".strip()
+                    else:
+                        message = "已确认"
+                else:
+                    card, order = self._executor.reject_card(card_id)
+                    message = "已忽略该提醒，继续蹲守"
+                if self._ws_notifier is not None:
+                    self._ws_notifier.push_card_update(card, order)
+                return {"ok": True, "message": message, "action": action}
+            if action in ("payment_confirm", "payment_abandon"):
+                order_id = int(value.get("order_id") or 0)
+                with self._session_factory() as session:
+                    order = session.get(DelegationOrder, order_id)
+                    if order is None or order.user_id != user_id:
+                        return {"ok": False, "message": "委托不存在或不属于你"}
+                if action == "payment_confirm":
+                    order, _done = self._executor.confirm_payment(order_id)
+                    message = "已记录付款，感谢确认"
+                else:
+                    order = self._executor.abandon_payment(order_id)
+                    message = "已放弃付款，继续帮你蹲守"
+                if self._ws_notifier is not None:
+                    self._ws_notifier.push_order_update(order)
+                return {"ok": True, "message": message, "action": action}
+        except (ExecutionError, LookupError, ValueError) as exc:
+            return {"ok": False, "message": f"操作失败：{str(exc)[:120]}"}
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("飞书卡片按钮动作执行异常: %s", exc)
+            return {"ok": False, "message": "操作失败，请稍后重试"}
+        return {"ok": False, "message": "不支持的操作"}
 
     def _binding_user(self, open_id: str) -> str | None:
         with self._session_factory() as session:

@@ -158,6 +158,12 @@ def _migrate_user_ai_settings(conn: Connection) -> None:
     )
 
 
+def _migrate_offer_duration_columns(conn: Connection) -> None:
+    """0015：报价明细补充到达时间与飞行时长（Pareto 组合优化需要；旧数据为空）。"""
+    _add_column_if_missing(conn, "flight_offer_snapshots", "arr_time", "arr_time VARCHAR(8)")
+    _add_column_if_missing(conn, "flight_offer_snapshots", "duration_min", "duration_min INTEGER")
+
+
 def _migrate_agent_sessions_and_runs(conn: Connection) -> None:
     """0011：AI 智能体会话（多轮记忆/待确认方案）与运行轨迹表（新库已由模型建表，幂等）。"""
     conn.execute(
@@ -281,6 +287,11 @@ MIGRATIONS: tuple[Migration, ...] = (
         version="0014_user_ai_settings",
         name="per-user cloud AI data boundary preference",
         apply=_migrate_user_ai_settings,
+    ),
+    Migration(
+        version="0015_offer_duration_columns",
+        name="offer snapshot arrival time and duration for Pareto alternatives",
+        apply=_migrate_offer_duration_columns,
     ),
 )
 

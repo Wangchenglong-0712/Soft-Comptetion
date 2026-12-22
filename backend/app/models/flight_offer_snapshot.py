@@ -28,6 +28,8 @@ class FlightOfferSnapshot(Base):
     airline: Mapped[str] = mapped_column(String(64), default="")
     journey_type: Mapped[str] = mapped_column(String(16), default="")
     depart_time: Mapped[str] = mapped_column(String(8), default="")
+    arr_time: Mapped[str] = mapped_column(String(8), default="")
+    duration_min: Mapped[int | None] = mapped_column(Integer, nullable=True)
     cabin_class: Mapped[str] = mapped_column(String(32), default="")
     seats: Mapped[int | None] = mapped_column(Integer, nullable=True)
     price: Mapped[int] = mapped_column(Integer, comment="报价（元；口径见 price_basis）")

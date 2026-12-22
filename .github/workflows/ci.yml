@@ -25,11 +25,11 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install backend dependencies
+      - name: Install backend dependencies (pinned lock)
         working-directory: .
         run: |
           python -m pip install --upgrade pip
-          python -m pip install fastapi "uvicorn[standard]" websockets sqlalchemy pydantic pydantic-settings python-dotenv httpx pytest cryptography
+          python -m pip install -r backend/requirements.lock
 
       - name: Compile check
         run: python -X utf8 -m compileall -q app tests scripts
@@ -39,8 +39,11 @@ jobs:
           python -X utf8 -m app.migrate upgrade
           python -X utf8 -m app.migrate check
 
-      - name: Run pytest (zero network, in-memory SQLite)
-        run: python -X utf8 -m pytest -q
+      - name: Backend lint (zero-dependency)
+        run: python -X utf8 scripts/lint.py
+
+      - name: Run pytest + line coverage gate (zero network, in-memory SQLite)
+        run: python -X utf8 scripts/coverage_check.py --min 80 --show 10 -q -p no:cacheprovider
 
       - name: Smoke test against live server (rules fallback, Mock data)
         run: |
@@ -66,12 +69,12 @@ jobs:
           npm ci
           npm run build
 
-      - name: Browser E2E smoke (headless Chrome/Edge; skips if unavailable)
+      - name: Browser E2E smoke (desktop + mobile /demo; skips if unavailable)
         working-directory: frontend
         run: npm run e2e
 
   frontend:
-    name: Frontend build
+    name: Frontend lint + tests + build
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -88,8 +91,11 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
-      - name: Run frontend unit tests
-        run: npm test
+      - name: Frontend lint
+        run: npm run lint
+
+      - name: Frontend unit tests + coverage gate
+        run: npm run test:coverage
 
       - name: Build production bundle
         run: npm run build

@@ -1,0 +1,61 @@
+{
+  "status": 0,
+  "message": "success",
+  "data": {
+    "itemList": [
+      {
+        "journeys": [
+          {
+            "journeyType": "直达",
+            "totalDuration": "185",
+            "segments": [
+              {
+                "depCityName": "泉州",
+                "arrCityName": "成都",
+                "depDateTime": "2027-02-14 18:50:00",
+                "arrStationName": "天府机场",
+                "depStationName": "泉州晋江国际机场",
+                "marketingTransportName": "深航",
+                "marketingTransportNo": "ZH9494",
+                "quantity": "9",
+                "seatClassName": "经济舱",
+                "transportType": "飞机"
+              }
+            ]
+          }
+        ],
+        "jumpUrl": "https://router.feizhu.com/multi/webview?url=sample",
+        "ticketPrice": "960.00"
+      },
+      {
+        "journeys": [
+          {
+            "journeyType": "中转",
+            "totalDuration": "645",
+            "segments": [
+              {
+                "depCityName": "福州",
+                "arrCityName": "广州",
+                "depDateTime": "2027-02-14 23:15:00",
+                "marketingTransportName": "奥凯",
+                "marketingTransportNo": "BK3014",
+                "quantity": "9",
+                "transportType": "飞机"
+              },
+              {
+                "depCityName": "广州",
+                "arrCityName": "成都",
+                "arrDateTime": "2027-02-15 10:00:00",
+                "marketingTransportNo": "CA2654",
+                "quantity": "8",
+                "transportType": "飞机"
+              }
+            ]
+          }
+        ],
+        "jumpUrl": "https://router.feizhu.com/multi/webview?url=sample2",
+        "ticketPrice": "576.00"
+      }
+    ]
+  }
+}

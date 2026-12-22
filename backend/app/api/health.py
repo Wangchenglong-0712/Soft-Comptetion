@@ -111,6 +111,13 @@ def metrics(request: Request, rt: Runtime = Depends(get_runtime)) -> PlainTextRe
     lines.append(f"wingwatch_db_capacity_warning {1 if db_bytes > warn_bytes else 0}")
     lines.append("# TYPE wingwatch_retention_auto_enabled gauge")
     lines.append(f"wingwatch_retention_auto_enabled {1 if rt.settings.retention_auto_enabled else 0}")
+    poller = rt.real_flight_poller
+    parse_failures = 0
+    if poller is not None:
+        source = getattr(poller, "_source", None)
+        parse_failures = int(getattr(source, "parse_failures", 0) or 0)
+    lines.append("# TYPE wingwatch_source_parse_failures_total counter")
+    lines.append(f"wingwatch_source_parse_failures_total {parse_failures}")
     return PlainTextResponse(
         "\n".join(lines) + "\n",
         media_type="text/plain; version=0.0.4; charset=utf-8",

@@ -37,6 +37,12 @@ from app.services.event_bus import EventBus
 from app.services.fare_probe_agent import FareProbeAgent
 from app.services.feishu_notifier import FeishuAppNotifier
 from app.services.flight_fees import PRICE_BASIS_FINAL, PRICE_BASIS_TICKET, FlightFeeRule
+from app.services.interaction_adapters import (
+    AdapterRegistry,
+    FeishuBotAdapter,
+    GenericWebhookAdapter,
+    WebhookAdapter,
+)
 from app.services.llm_client import DeepSeekClient, VisionClient
 from app.services.local_ai import LocalAIEngine
 from app.services.notifier import MultiNotifier
@@ -57,6 +63,7 @@ from app.services.reminder_assistant import ReminderAssistant
 from app.services.shared_delegation import SharedDelegationService
 from app.services.source_health import SourceHealthTracker
 from app.services.sweeper import Sweeper
+from app.services.trip_alternatives import TripAlternativesService
 from app.services.trip_planning import TripPlanningService
 from app.services.user_service import UserService
 from app.services.wait_insight import WaitInsightService
@@ -113,6 +120,8 @@ class Runtime:
     vision: VisionClient | None
     retention_scheduler: RetentionScheduler
     ai_policy: AIPolicyService
+    alternatives: TripAlternativesService
+    interaction_adapters: AdapterRegistry
 
 
 def build_runtime(
@@ -287,7 +296,7 @@ def build_runtime(
     )
     outbox_senders = {"webhook": outbox_webhook_sender.send_raw}
     if feishu_client.configured:
-        outbox_senders["feishu_app"] = feishu_notifier.send_text
+        outbox_senders["feishu_app"] = feishu_notifier.send_payload
 
     retention_scheduler = RetentionScheduler(
         session_factory,
@@ -449,6 +458,11 @@ def build_runtime(
         enabled=settings.ai_shared_delegation_enabled,
         code_ttl_hours=settings.share_code_ttl_hours,
     )
+    alternatives = TripAlternativesService(
+        session_factory,
+        price_basis=price_basis,
+        history_days=settings.ai_forecast_history_days,
+    )
     agent_deps = AgentToolDeps(
         session_factory=session_factory,
         settings=settings,
@@ -479,6 +493,16 @@ def build_runtime(
         audit=ai_audit,
         feishu=feishu_client,
         agent=agent_service,
+        executor=executor,
+        ws_notifier=ws_notifier,
+    )
+
+    interaction_adapters = AdapterRegistry(
+        [
+            WebhookAdapter(settings),
+            FeishuBotAdapter(settings),
+            GenericWebhookAdapter(settings),
+        ]
     )
 
     return Runtime(
@@ -525,4 +549,6 @@ def build_runtime(
         vision=vision,
         retention_scheduler=retention_scheduler,
         ai_policy=ai_policy,
+        alternatives=alternatives,
+        interaction_adapters=interaction_adapters,
     )

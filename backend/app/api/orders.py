@@ -36,6 +36,7 @@ from app.services.fare_probe_agent import FareProbeError
 from app.services.live_mode import is_demo_user_id
 from app.services.order_service import DuplicateActiveOrderError, OrderEditError
 from app.services.order_validation import validate_flight_conditions
+from app.services.trip_alternatives import AlternativesError
 from app.services.trip_legs import passenger_seats_from_conditions
 from app.services.price_forecast import PriceForecastError
 from app.services.price_trend import build_price_trend
@@ -466,6 +467,22 @@ def order_insights(
     try:
         return rt.wait_insight.build_report(order_id, trigger="manual", days=days, persist=True)
     except WaitInsightError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.get("/{order_id}/alternatives")
+def order_alternatives(
+    order_id: int,
+    auth: AuthContext = Depends(get_auth),
+    rt: Runtime = Depends(get_runtime),
+) -> dict:
+    """往返/日期组合 Pareto 备选与邻近日期价差（基于本地历史报价估算，不自动下单）。"""
+    load_owned_order(rt, order_id, auth)
+    try:
+        return {"alternatives": rt.alternatives.build(order_id)}
+    except AlternativesError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
