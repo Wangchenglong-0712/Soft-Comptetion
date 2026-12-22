@@ -14,6 +14,7 @@ import logging
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from app.api.deps import register_auth_failure, token_is_admin
+from app.services.client_ip import request_is_https
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +33,16 @@ async def _close(websocket: WebSocket, code: int) -> None:
 @router.websocket("/ws")
 async def ws_endpoint(websocket: WebSocket) -> None:
     runtime = websocket.app.state.runtime
+    if bool(getattr(runtime.settings, "require_https", False)):
+        peer = websocket.client.host if websocket.client else "unknown"
+        if not request_is_https(
+            websocket.url.scheme,
+            peer,
+            websocket.headers.get("x-forwarded-proto"),
+            runtime.settings.trusted_proxies,
+        ):
+            await websocket.close(code=4403)
+            return
     await websocket.accept()
 
     # 1) 首帧鉴权：管理员口令 或 用户 ID + 用户口令
@@ -50,7 +61,8 @@ async def ws_endpoint(websocket: WebSocket) -> None:
         await _close(websocket, 4401)
         return
 
-    is_admin = token_is_admin(runtime, str(frame.get("admin_token") or "") or None)
+    admin_token = str(frame.get("admin_token") or "") or None
+    is_admin = token_is_admin(runtime, admin_token, str(frame.get("admin_totp") or "") or None)
     uid = str(frame.get("user_id") or "").strip()
     if is_admin:
         await runtime.ws_manager.connect(websocket, is_admin=True, user_id=None, accepted=True)
@@ -61,6 +73,7 @@ async def ws_endpoint(websocket: WebSocket) -> None:
             runtime,
             peer=websocket.client.host if websocket.client else "unknown",
             forwarded_for=websocket.headers.get("x-forwarded-for"),
+            admin=bool(admin_token),
         )
         await _close(websocket, 4401 if allowed else 4429)
         return

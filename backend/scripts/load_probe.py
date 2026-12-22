@@ -118,9 +118,15 @@ def main(argv: list[str] | None = None) -> int:
         "--admin-token",
         default=os.environ.get("WINGWATCH_ADMIN_TOKEN", "wingwatch-admin"),
     )
+    parser.add_argument("--output", default="", help="可选：把压测结果 JSON 写入文件")
     args = parser.parse_args(argv)
     result = asyncio.run(_run(args))
-    print(json.dumps(result, ensure_ascii=False, indent=2))
+    rendered = json.dumps(result, ensure_ascii=False, indent=2)
+    if args.output:
+        from pathlib import Path
+
+        Path(args.output).write_text(rendered, encoding="utf-8")
+    print(rendered)
     ok = not result["errors"] and all(int(code) < 500 for code in result["status_counts"])
     return 0 if ok else 1
 

@@ -94,3 +94,19 @@ def seed_demo(rt: Runtime = Depends(get_runtime)) -> dict:
         reset_demo_data(rt)
         created, history_count = seed_orders_for_user(rt, DEFAULT_SEED_USER_ID)
     return {"status": "seeded", "orders": created, "history_offers": history_count}
+
+
+@router.post("/seed-multicategory")
+def seed_demo_multicategory(rt: Runtime = Depends(get_runtime)) -> dict:
+    """重置演示数据 + 预置机票 3 条 + 展览退票/餐厅空位 2 条 Mock 委托（统一委托引擎演示）。"""
+    with _demo_guard(rt):
+        reset_demo_data(rt)
+        created, history_count = seed_orders_for_user(
+            rt, DEFAULT_SEED_USER_ID, include_mock_categories=True
+        )
+    return {
+        "status": "seeded",
+        "orders": created,
+        "history_offers": history_count,
+        "categories": ["flight", "flight", "flight", "ticket", "restaurant"],
+    }

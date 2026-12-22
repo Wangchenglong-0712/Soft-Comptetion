@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from app.api.deps import AuthContext, get_auth, get_runtime
+from app.api.deps import AuthContext, enforce_rate_limit, get_auth, get_runtime
 from app.runtime import Runtime
 from app.services.preference_memory import PreferenceError
 
@@ -44,6 +44,105 @@ def export_my_data(
         return rt.audit_chain.export_user(target)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+# ---------- Web Push 系统通知（VAPID）----------
+
+
+class PushKeys(BaseModel):
+    p256dh: str = Field(min_length=16, max_length=512)
+    auth: str = Field(min_length=8, max_length=128)
+
+
+class PushSubscribeRequest(BaseModel):
+    endpoint: str = Field(min_length=10, max_length=1024)
+    keys: PushKeys
+    expirationTime: int | None = None
+
+
+class PushUnsubscribeRequest(BaseModel):
+    endpoint: str = Field(min_length=10, max_length=1024)
+
+
+@router.get("/push/public-key")
+def get_push_public_key(
+    auth: AuthContext = Depends(get_auth), rt: Runtime = Depends(get_runtime)
+) -> dict:
+    """返回 VAPID 公钥（供浏览器 pushManager.subscribe 使用）；未登录不返回。"""
+    if not auth.authenticated:
+        raise HTTPException(status_code=401, detail="需要有效凭证")
+    return {"enabled": rt.web_push.enabled, "public_key": rt.web_push.public_key()}
+
+
+@router.get("/push/status")
+def get_push_status(
+    auth: AuthContext = Depends(get_auth), rt: Runtime = Depends(get_runtime)
+) -> dict:
+    target = _resolve_target_user(auth, None)
+    return {
+        "enabled": rt.web_push.enabled,
+        "public_key": rt.web_push.public_key(),
+        "subscriptions": rt.web_push.list_for_user(target),
+    }
+
+
+@router.post("/push/subscribe")
+def subscribe_push(
+    body: PushSubscribeRequest,
+    user_agent_header: str | None = Header(default=None, alias="User-Agent"),
+    auth: AuthContext = Depends(get_auth),
+    rt: Runtime = Depends(get_runtime),
+) -> dict:
+    """登记浏览器 Web Push 订阅（需 HTTPS 安全上下文下由浏览器生成 endpoint/密钥）。"""
+    if not rt.web_push.enabled:
+        raise HTTPException(status_code=409, detail="Web Push 未启用（WEB_PUSH_ENABLED=false）")
+    if not auth.authenticated or not auth.user_id:
+        raise HTTPException(status_code=401, detail="需要用户凭证")
+    try:
+        result = rt.web_push.subscribe(
+            auth.user_id,
+            body.endpoint,
+            body.keys.p256dh,
+            body.keys.auth,
+            user_agent=user_agent_header or "",
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"subscription": result}
+
+
+@router.post("/push/unsubscribe")
+def unsubscribe_push(
+    body: PushUnsubscribeRequest,
+    auth: AuthContext = Depends(get_auth),
+    rt: Runtime = Depends(get_runtime),
+) -> dict:
+    if not auth.authenticated or not auth.user_id:
+        raise HTTPException(status_code=401, detail="需要用户凭证")
+    removed = rt.web_push.unsubscribe(auth.user_id, body.endpoint)
+    return {"removed": removed}
+
+
+@router.post("/recovery-code/rotate")
+def rotate_recovery_code(
+    request: Request,
+    user_id: str | None = None,
+    auth: AuthContext = Depends(get_auth),
+    rt: Runtime = Depends(get_runtime),
+) -> dict:
+    """重新生成身份恢复码：旧恢复码与已迁移设备令牌立即失效（防恢复码泄露）。"""
+    target = _resolve_target_user(auth, user_id)
+    enforce_rate_limit(request, rt, "recovery_rotate", limit=10)
+    try:
+        new_secret = rt.user_service.rotate_secret(target, revoke_device_tokens=True)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {
+        "user_id": target,
+        "user_secret": new_secret,
+        "device_tokens_revoked": True,
+        "note": "旧恢复码与已迁移设备令牌已失效，请立即保存新的恢复码",
+    }
 
 
 @router.delete("/data")

@@ -75,3 +75,20 @@ def test_flyai_parse_failure_counter_and_live_probe_summary(monkeypatch):
     }
     summary = summarize_flights([{"price": 900}, {"price": 750}])
     assert summary["ok"] is True and summary["min_price"] == 750 and summary["returned"] == 2
+
+    # 上游 CLI 在 JSON 前输出日志/提示：容错解析仍可恢复航班列表
+    wrapped = (FIXTURES / "flyai_wrapped_log.txt").read_text(encoding="utf-8")
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *args, **kwargs: subprocess.CompletedProcess(
+            args=args[0], returncode=0, stdout=wrapped, stderr=""
+        ),
+    )
+    tolerant = FlyAISource("flyai", retries=0)
+    flights = tolerant.search_flights("福州", "成都", "2027-02-14")
+    assert flights and flights[0]["flight_no"] == "ZH9001"
+    assert flights[0]["price"] == 700
+    assert flights[0]["baggage_kg"] == 20
+    assert flights[0]["refundable"] is True
+    assert tolerant.parse_failures == 0

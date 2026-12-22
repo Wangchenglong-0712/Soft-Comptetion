@@ -18,13 +18,14 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
 
 from app import __version__
 from app.api import (
     adapters,
+    admin_auth,
     agent,
     ai,
     bots,
@@ -45,7 +46,11 @@ from app.api import (
 )
 from app.api.deps import require_admin
 from app.db import build_engine, init_db, make_session_factory
-from app.diagnostics import collect_config_warnings, sanitize_database_url
+from app.diagnostics import (
+    collect_config_warnings,
+    enforce_single_worker,
+    sanitize_database_url,
+)
 from app.metrics import MetricsRegistry
 from app.observability import (
     RequestContextMiddleware,
@@ -53,6 +58,7 @@ from app.observability import (
     register_error_handlers,
 )
 from app.runtime import Runtime, build_runtime
+from app.services.client_ip import request_is_https
 
 logger = logging.getLogger(__name__)
 
@@ -65,6 +71,13 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        env_settings = runtime.settings if runtime is not None else None
+        if env_settings is None:
+            from app.config import get_settings
+
+            env_settings = get_settings()
+        # 单进程约束：WS/事件总线/后台任务为进程内状态，多 worker 默认直接拒绝启动
+        enforce_single_worker(env_settings)
         rt = runtime or _build_demo_runtime()
         app.state.runtime = rt
         configure_logging(rt.settings)
@@ -110,7 +123,27 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
     app.add_middleware(RequestContextMiddleware)
     register_error_handlers(app)
 
+    @app.middleware("http")
+    async def enforce_https(request, call_next):
+        """REQUIRE_HTTPS=true 时拒绝明文 HTTP 请求（可信代理的 X-Forwarded-Proto=https 放行）。"""
+        rt_now = getattr(app.state, "runtime", None)
+        settings_now = getattr(rt_now, "settings", None)
+        if settings_now is not None and bool(getattr(settings_now, "require_https", False)):
+            peer = request.client.host if request.client else "unknown"
+            if not request_is_https(
+                request.url.scheme,
+                peer,
+                request.headers.get("X-Forwarded-Proto"),
+                settings_now.trusted_proxies,
+            ):
+                return JSONResponse(
+                    status_code=403,
+                    content={"detail": "服务已启用强制 HTTPS（REQUIRE_HTTPS=true），请通过 HTTPS 访问"},
+                )
+        return await call_next(request)
+
     app.include_router(health.router)
+    app.include_router(admin_auth.router, prefix="/api")
     app.include_router(users.router, prefix="/api")
     app.include_router(orders.router, prefix="/api")
     app.include_router(reminders.router, prefix="/api")

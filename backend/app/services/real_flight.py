@@ -21,7 +21,7 @@ import subprocess
 import threading
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as FuturesTimeoutError, as_completed
 from contextlib import contextmanager
 from datetime import date as date_cls
@@ -146,13 +146,46 @@ class FlyAISource:
         timeout_seconds: float = 45.0,
         retries: int = 1,
         fee_rule: FlightFeeRule | None = None,
+        parse_failure_alert_threshold: int = 3,
+        on_parse_failure: Callable[[int, str], None] | None = None,
     ) -> None:
         self._cli = cli_path
         self._timeout = timeout_seconds
         self._retries = max(0, retries)
         self._fee_rule = fee_rule or FlightFeeRule()
+        self._parse_failure_alert_threshold = max(1, int(parse_failure_alert_threshold))
+        self._on_parse_failure = on_parse_failure
         # 可观测指标：解析失败计数（无效 JSON / 输出结构异常），供 /metrics 与探活脚本发现上游改版
         self.parse_failures = 0
+        self.consecutive_parse_failures = 0
+        self.last_parse_failure_reason: str | None = None
+        self.last_cli_failure_reason: str | None = None
+
+    def _record_parse_failure(self, reason: str) -> None:
+        self.parse_failures += 1
+        self.consecutive_parse_failures += 1
+        self.last_parse_failure_reason = reason
+        logger.warning("FlyAI 输出解析失败（%s），忽略本轮", reason)
+        if (
+            self._on_parse_failure is not None
+            and self.consecutive_parse_failures == self._parse_failure_alert_threshold
+        ):
+            try:
+                self._on_parse_failure(self.consecutive_parse_failures, reason)
+            except Exception:  # noqa: BLE001  # 告警回调失败不影响解析主链路
+                logger.exception("FlyAI 解析失败告警回调异常（忽略）")
+
+    @staticmethod
+    def _extract_json_object(text: str) -> Any:
+        """容忍 CLI 在 JSON 前后输出提示/日志：优先整体解析，失败则截取首个 { 到最后一个 }。"""
+        cleaned = str(text or "").lstrip("\ufeff").strip()
+        try:
+            return json.loads(cleaned)
+        except (json.JSONDecodeError, ValueError):
+            start, end = cleaned.find("{"), cleaned.rfind("}")
+            if start >= 0 and end > start:
+                return json.loads(cleaned[start : end + 1])
+            raise
 
     def search_flights(self, origin: str, dest: str, date: str) -> list[dict] | None:
         """返回航班列表；失败重试一次，仍失败返回 None（调用方跳过本轮）。"""
@@ -166,25 +199,32 @@ class FlyAISource:
         if proc is None:
             return None
         try:
-            data = json.loads(proc.stdout.strip())
+            data = self._extract_json_object(proc.stdout)
         except (json.JSONDecodeError, ValueError):
-            self.parse_failures += 1
-            logger.warning("FlyAI 输出不是合法 JSON，忽略本轮")
+            self._record_parse_failure("invalid_json")
             return None
         if not isinstance(data, dict):
-            self.parse_failures += 1
-            logger.warning("FlyAI 输出结构异常（非 JSON 对象），忽略本轮")
+            self._record_parse_failure("non_object_json")
             return None
-        items = ((data.get("data") or {}).get("itemList")) or []
+        nested = data.get("data")
+        if nested is None:
+            items: Any = []
+        elif isinstance(nested, dict):
+            items = nested.get("itemList") or []
+        else:
+            self._record_parse_failure("data_not_object")
+            return None
         if not isinstance(items, list):
-            self.parse_failures += 1
-            logger.warning("FlyAI 输出 itemList 结构异常，忽略本轮")
+            self._record_parse_failure("item_list_not_list")
             return None
         flights: list[dict] = []
         for item in items:
+            if not isinstance(item, dict):
+                continue
             parsed = self._parse_item(item, date, self._fee_rule)
             if parsed:
                 flights.append(parsed)
+        self.consecutive_parse_failures = 0
         return flights
 
     def _run_cli(self, origin: str, dest: str, date: str) -> subprocess.CompletedProcess | None:
@@ -204,11 +244,16 @@ class FlyAISource:
                 errors="replace",
             )
         except (subprocess.SubprocessError, OSError) as exc:
+            self.last_cli_failure_reason = str(exc)[:200]
             logger.warning("FlyAI CLI 调用失败: %s", exc)
             return None
         if proc.returncode != 0:
+            self.last_cli_failure_reason = (
+                f"exit_code={proc.returncode}: {(proc.stderr or '')[:160]}"
+            )
             logger.warning("FlyAI CLI 退出码 %s: %s", proc.returncode, (proc.stderr or "")[:200])
             return None
+        self.last_cli_failure_reason = None
         return proc
 
     @staticmethod

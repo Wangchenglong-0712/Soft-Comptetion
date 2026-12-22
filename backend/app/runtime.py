@@ -68,6 +68,7 @@ from app.services.trip_planning import TripPlanningService
 from app.services.user_service import UserService
 from app.services.wait_insight import WaitInsightService
 from app.services.weather import AmapWeatherClient
+from app.services.web_push import WebPushNotifier, WebPushService
 from app.services.webhook import WebhookNotifier
 from app.services.ws_notifier import ConnectionManager, WSNotifier
 
@@ -122,6 +123,7 @@ class Runtime:
     ai_policy: AIPolicyService
     alternatives: TripAlternativesService
     interaction_adapters: AdapterRegistry
+    web_push: WebPushService
 
 
 def build_runtime(
@@ -162,8 +164,14 @@ def build_runtime(
         vision = None
     parser = OrderParser(llm)
     order_service = OrderService(session_factory)
-    configure_audit_hmac_key(settings.audit_chain_hmac_key)
-    audit_chain = AuditChainService(session_factory, hmac_key=settings.audit_chain_hmac_key)
+    configure_audit_hmac_key(
+        settings.audit_chain_hmac_key, settings.audit_chain_hmac_key_previous
+    )
+    audit_chain = AuditChainService(
+        session_factory,
+        hmac_key=settings.audit_chain_hmac_key,
+        hmac_key_previous=settings.audit_chain_hmac_key_previous,
+    )
     user_service = UserService(session_factory)
     rate_limiter = RateLimiter(
         session_factory=session_factory, backend=settings.rate_limit_backend
@@ -180,8 +188,12 @@ def build_runtime(
     quiet_hours = None
     if settings.quiet_hours_start is not None and settings.quiet_hours_end is not None:
         quiet_hours = (int(settings.quiet_hours_start), int(settings.quiet_hours_end))
-    # 通知扇出：站内 WebSocket 必选；可选外部通道（Webhook 群机器人 / 飞书应用私聊）
+    # Web Push（VAPID）：普通用户无飞书时也能在手机页面关闭后收到系统通知
+    web_push = WebPushService(session_factory, settings)
+    # 通知扇出：站内 WebSocket 必选；可选外部通道（Web Push / Webhook 群机器人 / 飞书应用私聊）
     notifier_channels: list[Any] = [ws_notifier]
+    if web_push.enabled:
+        notifier_channels.append(WebPushNotifier(web_push, session_factory))
     if settings.notify_webhook_url:
         notifier_channels.append(
             WebhookNotifier(
@@ -349,8 +361,30 @@ def build_runtime(
     real_flight_poller = None
     flight_source: Any = None
     if settings.real_flight_enabled:
+        def _on_flyai_parse_failure(count: int, reason: str) -> None:
+            health_snapshot = source_health.status()
+            _on_source_alert(
+                {
+                    "type": "source_health",
+                    "event": "parse_failed",
+                    "source": "flyai",
+                    "message": (
+                        f"FlyAI 输出连续 {count} 次解析失败（{reason}），"
+                        "疑似上游改版/限流，请检查探活脚本与解析适配"
+                    ),
+                    "health": health_snapshot,
+                }
+            )
+
         flight_sources: list = [
-            FlyAISource(settings.flyai_cli_path, fee_rule=fee_rule)
+            FlyAISource(
+                settings.flyai_cli_path,
+                timeout_seconds=settings.flyai_timeout_seconds,
+                retries=settings.flyai_retries,
+                fee_rule=fee_rule,
+                parse_failure_alert_threshold=settings.flyai_parse_failure_alert_threshold,
+                on_parse_failure=_on_flyai_parse_failure,
+            )
         ]
         if settings.flight_secondary_source_enabled and settings.flight_secondary_source_url:
             flight_sources.append(
@@ -551,4 +585,5 @@ def build_runtime(
         ai_policy=ai_policy,
         alternatives=alternatives,
         interaction_adapters=interaction_adapters,
+        web_push=web_push,
     )

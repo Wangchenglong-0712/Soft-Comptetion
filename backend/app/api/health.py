@@ -20,6 +20,22 @@ logger = logging.getLogger(__name__)
 router = APIRouter(tags=["ops"])
 
 
+def _collect_parse_failures(source) -> int:
+    """汇总数据源解析失败计数（兼容 FailoverFlightSource 的 sources 列表）。"""
+    if source is None:
+        return 0
+    nested = getattr(source, "sources", None)
+    if isinstance(nested, (list, tuple)):
+        return sum(_collect_parse_failures(item) for item in nested if item is not source)
+    nested = getattr(source, "_sources", None)
+    if isinstance(nested, (list, tuple)):
+        return sum(_collect_parse_failures(item) for item in nested if item is not source)
+    nested = getattr(source, "_source", None)
+    if nested is not None and nested is not source:
+        return _collect_parse_failures(nested)
+    return int(getattr(source, "parse_failures", 0) or 0)
+
+
 @router.get("/health")
 def health() -> dict[str, str]:
     """存活探针（liveness）：不访问数据库，供负载均衡/进程守护使用。"""
@@ -103,21 +119,32 @@ def metrics(request: Request, rt: Runtime = Depends(get_runtime)) -> PlainTextRe
     lines.append(f"wingwatch_db_capacity_warning {1 if db_bytes > warn_bytes else 0}")
     lines.append("# TYPE wingwatch_retention_auto_enabled gauge")
     lines.append(f"wingwatch_retention_auto_enabled {1 if rt.settings.retention_auto_enabled else 0}")
-    db_bytes = database_size_bytes(rt.settings.database_url)
-    lines.append("# TYPE wingwatch_db_size_bytes gauge")
-    lines.append(f"wingwatch_db_size_bytes {db_bytes}")
-    warn_bytes = int(rt.settings.retention_db_warn_mb) * 1024 * 1024
-    lines.append("# TYPE wingwatch_db_capacity_warning gauge")
-    lines.append(f"wingwatch_db_capacity_warning {1 if db_bytes > warn_bytes else 0}")
-    lines.append("# TYPE wingwatch_retention_auto_enabled gauge")
-    lines.append(f"wingwatch_retention_auto_enabled {1 if rt.settings.retention_auto_enabled else 0}")
     poller = rt.real_flight_poller
     parse_failures = 0
     if poller is not None:
         source = getattr(poller, "_source", None)
-        parse_failures = int(getattr(source, "parse_failures", 0) or 0)
+        parse_failures = _collect_parse_failures(source)
     lines.append("# TYPE wingwatch_source_parse_failures_total counter")
     lines.append(f"wingwatch_source_parse_failures_total {parse_failures}")
+    ai_stats = rt.ai_audit.stats() if rt.ai_audit.enabled else {}
+    lines.append("# TYPE wingwatch_ai_invocations_total counter")
+    for mode, count in sorted((ai_stats.get("by_mode") or {}).items()):
+        lines.append(f'wingwatch_ai_invocations_total{{mode="{mode}"}} {count}')
+    lines.append("# TYPE wingwatch_ai_guardrail_failures_total counter")
+    lines.append(
+        f"wingwatch_ai_guardrail_failures_total {int(ai_stats.get('checks_failed', 0) or 0)}"
+    )
+    lines.append("# TYPE wingwatch_ai_fallbacks_total counter")
+    for reason, count in sorted((ai_stats.get("fallbacks") or {}).items()):
+        lines.append(f'wingwatch_ai_fallbacks_total{{reason="{reason}"}} {count}')
+    lines.append("# TYPE wingwatch_web_push_enabled gauge")
+    push = getattr(rt, "web_push", None)
+    lines.append(f"wingwatch_web_push_enabled {1 if push is not None and push.enabled else 0}")
+    lines.append("# TYPE wingwatch_web_push_subscriptions gauge")
+    if push is not None:
+        lines.append(f"wingwatch_web_push_subscriptions {push.subscription_count()}")
+    else:
+        lines.append("wingwatch_web_push_subscriptions 0")
     return PlainTextResponse(
         "\n".join(lines) + "\n",
         media_type="text/plain; version=0.0.4; charset=utf-8",

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import base64 as _b64
 import binascii as _binascii
+import re
 from datetime import datetime, timezone
 from typing import Any
 
@@ -16,6 +17,7 @@ from sqlalchemy import func, select
 
 from app.api.deps import (
     AuthContext,
+    enforce_ai_quota,
     enforce_rate_limit,
     get_auth,
     get_runtime,
@@ -27,7 +29,7 @@ from app.api.serialize import order_out, receipt_out
 from app.engines.executor import ExecutionError
 from app.engines.order_parser import ParsedOrderSpec
 from app.enums import OrderCategory, OrderStatus, ReceiptAction
-from app.models import DelegationOrder, Receipt
+from app.models import DelegationOrder, Receipt, ReceiptAuditChain
 from app.runtime import Runtime
 from app.services.calendar import build_order_ics
 from app.services.itinerary import collect_bookings, order_has_booked_trip
@@ -334,9 +336,10 @@ def update_order(
 
 
 class PaymentConfirmRequest(BaseModel):
-    """真实机票：用户到飞猪官方页面付款后可回填真实订单号（可选，写入回执与日历）。"""
+    """真实机票：用户到飞猪官方页面付款后回填订单号与实付金额（均可选，写入可核验支付回执）。"""
 
     order_no: str | None = Field(default=None, max_length=64)
+    paid_amount: int | None = Field(default=None, ge=1, le=10_000_000)
 
     @field_validator("order_no")
     @classmethod
@@ -344,6 +347,8 @@ class PaymentConfirmRequest(BaseModel):
         if value is None:
             return None
         cleaned = value.strip()
+        if cleaned and not re.match(r"^[A-Za-z0-9-]{6,32}$", cleaned):
+            raise ValueError("订单号需为 6–32 位字母/数字/短横线（以飞猪官方页面为准）")
         return cleaned or None
 
 
@@ -396,11 +401,16 @@ def payment_confirm(
     auth: AuthContext = Depends(get_auth),
     rt: Runtime = Depends(get_runtime),
 ) -> dict:
-    """用户点「我已付款」：待付款 → 已订好（部分锁价则继续蹲剩余）；可回填飞猪订单号。"""
+    """用户点「我已付款」：待付款 → 已订好（部分锁价则继续蹲剩余）；可回填订单号/实付金额。
+
+    返回结构化 `payment_receipt`（含格式与金额一致性校验结果、回执 id 与链哈希），供用户核验。
+    """
     load_owned_order(rt, order_id, auth)
     try:
         order, done = rt.executor.confirm_payment(
-            order_id, external_order_no=body.order_no if body is not None else None
+            order_id,
+            external_order_no=body.order_no if body is not None else None,
+            paid_amount=body.paid_amount if body is not None else None,
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -408,7 +418,32 @@ def payment_confirm(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     rt.ws_notifier.push_order_update(order)
     trigger_trip_reminder(rt, order)
-    return {"order": order_out(order), "done": done}
+    payment_receipt = None
+    with rt.session_factory() as session:
+        receipt = session.scalars(
+            select(Receipt)
+            .where(
+                Receipt.order_id == order_id,
+                Receipt.action == ReceiptAction.PAYMENT_CONFIRMED,
+            )
+            .order_by(Receipt.id.desc())
+            .limit(1)
+        ).first()
+        if receipt is not None:
+            chain_row = session.scalars(
+                select(ReceiptAuditChain)
+                .where(ReceiptAuditChain.receipt_id == receipt.id)
+                .limit(1)
+            ).first()
+            payment_receipt = {
+                "receipt_id": receipt.id,
+                "action": receipt.action.value,
+                "detail": receipt.detail or {},
+                "proof": (receipt.detail or {}).get("payment_proof"),
+                "chain_hash": chain_row.hash if chain_row is not None else None,
+                "chain_signature": chain_row.signature if chain_row is not None else None,
+            }
+    return {"order": order_out(order), "done": done, "payment_receipt": payment_receipt}
 
 
 @router.post("/{order_id}/payment/abandon")
@@ -582,6 +617,7 @@ def probe_order_fare(
     enforce_rate_limit(
         request, rt, "fare_probe", limit=rt.settings.fare_probe_rate_limit_per_minute
     )
+    enforce_ai_quota(rt, order.user_id)
     try:
         probe = rt.fare_probe.probe_order(
             order_id,
@@ -612,7 +648,8 @@ def create_trip_plan(
     rt: Runtime = Depends(get_runtime),
 ) -> dict:
     """多模态 AI 行程规划：订单事实 + 天气 + 地图距离 + 可选截图/备注。"""
-    load_owned_order(rt, order_id, auth)
+    order = load_owned_order(rt, order_id, auth)
+    enforce_ai_quota(rt, order.user_id)
     body = body or TripPlanRequest()
     image_b64 = body.image_base64.strip() if body.image_base64 else None
     media_type = body.image_media_type.strip().lower()

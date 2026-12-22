@@ -16,7 +16,7 @@ from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import sessionmaker
 
 from app.models import AIInvocation
-from app.services.clock import now_utc, utc_to_local
+from app.services.clock import local_to_utc, now_utc, shanghai_now, utc_to_local
 
 logger = logging.getLogger(__name__)
 
@@ -111,6 +111,26 @@ class AIAuditService:
             rows = list(session.scalars(stmt).all())
         return {"invocations": [self._out(row) for row in rows]}
 
+    def count_cloud_today(self, user_id: str | None, *, now_fn=None) -> int:
+        """统计某用户今日（本地日界）云端 AI 调用次数（用于成本护栏配额）。"""
+        if not user_id:
+            return 0
+        local_now = (now_fn or shanghai_now)()
+        day_start_local = local_now.replace(hour=0, minute=0, second=0, microsecond=0)
+        day_start_utc = local_to_utc(day_start_local)
+        with self._session_factory() as session:
+            count = session.scalar(
+                select(func.count())
+                .select_from(AIInvocation)
+                .where(
+                    AIInvocation.user_id == user_id,
+                    AIInvocation.created_at >= day_start_utc,
+                    AIInvocation.mode.in_(["cloud", "fallback"]),
+                    AIInvocation.provider.notin_(["local", "rules", "page_probe"]),
+                )
+            )
+        return int(count or 0)
+
     def stats(self, *, user_id: str | None = None) -> dict:
         with self._session_factory() as session:
             stmt = select(AIInvocation)
@@ -120,12 +140,15 @@ class AIAuditService:
         by_mode: dict[str, int] = {}
         by_purpose: dict[str, int] = {}
         by_provider: dict[str, int] = {}
+        fallbacks: dict[str, int] = {}
         adopted = 0
         checks_failed = 0
         for row in rows:
             by_mode[row.mode] = by_mode.get(row.mode, 0) + 1
             by_purpose[row.purpose] = by_purpose.get(row.purpose, 0) + 1
             by_provider[row.provider] = by_provider.get(row.provider, 0) + 1
+            if row.mode == "fallback":
+                fallbacks[row.purpose] = fallbacks.get(row.purpose, 0) + 1
             if row.adopted is True:
                 adopted += 1
             if row.checks_passed is False:
@@ -136,7 +159,9 @@ class AIAuditService:
             "by_purpose": by_purpose,
             "by_provider": by_provider,
             "adopted": adopted,
+            "adoption_rate": round(adopted / len(rows), 4) if rows else 0.0,
             "checks_failed": checks_failed,
+            "fallbacks": fallbacks,
         }
 
     def mark_adopted(self, invocation_id: int | None) -> None:

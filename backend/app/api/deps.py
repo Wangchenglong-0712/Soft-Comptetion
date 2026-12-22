@@ -17,6 +17,7 @@ from fastapi import Depends, Header, HTTPException, Request
 from app.enums import OrderCategory, OrderStatus
 from app.models import DelegationOrder
 from app.runtime import Runtime
+from app.services.admin_auth import verify_admin_session_token, verify_totp
 from app.services.client_ip import resolve_client_ip
 
 logger = logging.getLogger(__name__)
@@ -35,11 +36,21 @@ class AuthContext:
     authenticated: bool = False
 
 
-def token_is_admin(rt: Runtime, token: str | None) -> bool:
-    """常量时间比较管理员口令。"""
+def token_is_admin(rt: Runtime, token: str | None, totp: str | None = None) -> bool:
+    """管理员凭证校验：支持会话令牌，或管理员口令（配置 TOTP 后需同时提供动态码）。"""
     if not token:
         return False
-    return hmac.compare_digest(str(token), str(rt.settings.admin_token))
+    if verify_admin_session_token(rt.settings, token):
+        return True
+    if not hmac.compare_digest(str(token), str(rt.settings.admin_token)):
+        return False
+    if rt.settings.admin_totp_configured:
+        return verify_totp(
+            str(rt.settings.admin_totp_secret),
+            totp,
+            window=rt.settings.admin_totp_window,
+        )
+    return True
 
 
 def register_auth_failure(
@@ -48,21 +59,33 @@ def register_auth_failure(
     *,
     peer: str | None = None,
     forwarded_for: str | None = None,
+    admin: bool = False,
 ) -> bool:
-    """记录一次认证失败并检查限流；返回 False 表示该 IP 已超过失败上限。"""
+    """记录一次认证失败并检查限流；返回 False 表示已超过失败上限。
+
+    admin=True 时额外检查全局限流桶（防多 IP 分布式猜解管理端口令）。
+    """
     if request is not None:
         peer = request.client.host if request.client else "unknown"
         forwarded_for = request.headers.get("X-Forwarded-For")
     host = resolve_client_ip(peer, forwarded_for, rt.settings.trusted_proxies)
-    return rt.rate_limiter.allow(
+    allowed = rt.rate_limiter.allow(
         f"auth_fail:{host}",
         limit=rt.settings.auth_failure_limit_per_minute,
         window_seconds=60.0,
     )
+    if admin:
+        global_allowed = rt.rate_limiter.allow(
+            "auth_fail:admin_global",
+            limit=rt.settings.admin_auth_failure_limit_per_minute,
+            window_seconds=60.0,
+        )
+        allowed = allowed and global_allowed
+    return allowed
 
 
-def _raise_if_auth_locked(rt: Runtime, request: Request) -> None:
-    if not register_auth_failure(rt, request):
+def _raise_if_auth_locked(rt: Runtime, request: Request, *, admin: bool = False) -> None:
+    if not register_auth_failure(rt, request, admin=admin):
         raise HTTPException(
             status_code=429,
             detail="凭证尝试过于频繁，请稍后再试",
@@ -74,20 +97,38 @@ def get_auth(
     request: Request,
     rt: Runtime = Depends(get_runtime),
     x_admin_token: str | None = Header(default=None, alias="X-Admin-Token"),
+    x_admin_totp: str | None = Header(default=None, alias="X-Admin-TOTP"),
     x_user_id: str | None = Header(default=None, alias="X-User-Id"),
     x_user_secret: str | None = Header(default=None, alias="X-User-Secret"),
 ) -> AuthContext:
-    """解析调用方身份：管理员口令优先，其次用户 ID+口令；失败尝试独立限流。"""
+    """解析调用方身份：管理员口令（+可选 TOTP）优先，其次用户 ID+口令；失败尝试独立限流。"""
     if x_admin_token:
-        if token_is_admin(rt, x_admin_token):
+        if token_is_admin(rt, x_admin_token, x_admin_totp):
             return AuthContext(is_admin=True, authenticated=True)
-        _raise_if_auth_locked(rt, request)
+        _raise_if_auth_locked(rt, request, admin=True)
     uid = (x_user_id or "").strip()
     if uid and x_user_secret:
         if rt.user_service.verify(uid, x_user_secret):
             return AuthContext(user_id=uid, authenticated=True)
         _raise_if_auth_locked(rt, request)
     return AuthContext()
+
+
+def enforce_ai_quota(rt: Runtime, user_id: str | None) -> None:
+    """单用户每日云端 AI 调用上限（成本护栏）；超限返回 429 并提示改用本地能力。"""
+    limit = int(getattr(rt.settings, "ai_daily_cloud_call_limit", 0) or 0)
+    if limit <= 0 or not user_id:
+        return
+    used = rt.ai_audit.count_cloud_today(user_id)
+    if used >= limit:
+        raise HTTPException(
+            status_code=429,
+            detail=(
+                f"今日云端 AI 调用已达上限（{limit} 次/日）；"
+                "可开启「仅本地 AI」继续离线使用，或明日再试"
+            ),
+            headers={"Retry-After": "3600"},
+        )
 
 
 def enforce_rate_limit(
@@ -112,11 +153,12 @@ def require_admin(
     request: Request,
     rt: Runtime = Depends(get_runtime),
     x_admin_token: str | None = Header(default=None, alias="X-Admin-Token"),
+    x_admin_totp: str | None = Header(default=None, alias="X-Admin-TOTP"),
 ) -> None:
-    """管理员专用接口的依赖：口令不对直接 401；连续失败按 IP 限流 429。"""
-    if not token_is_admin(rt, x_admin_token):
+    """管理员专用接口的依赖：口令/TOTP 不对直接 401；连续失败按 IP + 全局双限流 429。"""
+    if not token_is_admin(rt, x_admin_token, x_admin_totp):
         if x_admin_token:
-            _raise_if_auth_locked(rt, request)
+            _raise_if_auth_locked(rt, request, admin=True)
         raise HTTPException(status_code=401, detail="需要管理员口令（X-Admin-Token）")
 
 

@@ -35,6 +35,23 @@ def _is_trusted(ip_text: str, networks: list[IPNetwork]) -> bool:
     return any(addr in network for network in networks)
 
 
+def request_is_https(
+    scheme: str | None,
+    peer_host: str | None,
+    forwarded_proto: str | None,
+    trusted_proxies: str | None = None,
+) -> bool:
+    """判断请求是否来自 HTTPS：直连看 scheme，仅信任配置代理的 X-Forwarded-Proto。"""
+    if str(scheme or "").strip().lower() == "https":
+        return True
+    peer = str(peer_host or "").strip() or "unknown"
+    networks = parse_trusted_proxies(trusted_proxies)
+    if not networks or not _is_trusted(peer, networks):
+        return False
+    proto = str(forwarded_proto or "").split(",")[0].strip().lower()
+    return proto == "https"
+
+
 def resolve_client_ip(
     peer_host: str | None,
     forwarded_for: str | None,
@@ -57,4 +74,9 @@ def resolve_client_ip(
     return candidate
 
 
-__all__ = ["parse_trusted_proxies", "resolve_client_ip", "validate_trusted_proxies"]
+__all__ = [
+    "parse_trusted_proxies",
+    "request_is_https",
+    "resolve_client_ip",
+    "validate_trusted_proxies",
+]

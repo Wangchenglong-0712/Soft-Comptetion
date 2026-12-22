@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 
 from app.api.deps import (
     AuthContext,
+    enforce_ai_quota,
     enforce_rate_limit,
     get_auth,
     get_runtime,
@@ -77,6 +78,8 @@ def agent_run(
     """运行一轮智能体：云端工具调用优先，本地规划器兜底；修改类动作仅返回待确认方案。"""
     user_id = _resolve_agent_user(rt, auth, body.user_id)
     enforce_rate_limit(request, rt, "llm", limit=rt.settings.llm_rate_limit_per_minute)
+    if not auth.is_admin:
+        enforce_ai_quota(rt, user_id)
     try:
         return rt.agent.run(
             user_id=user_id,

@@ -257,7 +257,10 @@ def test_multi_notifier_isolates_failing_channel():
 
 def test_runtime_wires_webhook_only_when_configured(session_factory):
     plain = build_runtime(
-        session_factory, settings=Settings(database_url="sqlite://", notify_webhook_url=None)
+        session_factory,
+        settings=Settings(
+            database_url="sqlite://", notify_webhook_url=None, web_push_enabled=False
+        ),
     )
     assert not isinstance(plain.notifier, MultiNotifier)
     assert plain.monitor_engine._notifier is plain.notifier
@@ -268,3 +271,8 @@ def test_runtime_wires_webhook_only_when_configured(session_factory):
     )
     assert isinstance(hooked.notifier, MultiNotifier)
     assert hooked.monitor_engine._notifier is hooked.notifier
+    # Web Push 默认启用时也作为一个独立外部通道接入 MultiNotifier
+    pushed = build_runtime(
+        session_factory, settings=Settings(database_url="sqlite://", web_push_enabled=True)
+    )
+    assert isinstance(pushed.notifier, MultiNotifier)

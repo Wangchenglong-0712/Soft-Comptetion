@@ -25,6 +25,7 @@ from .user import User
 from .user_ai_setting import UserAISetting
 from .user_identity import UserDeviceToken, UserTransferCode
 from .user_preference import UserPreference
+from .web_push import WebPushKey, WebPushSubscription
 
 __all__ = [
     "Base",
@@ -59,4 +60,6 @@ __all__ = [
     "ChannelBindCode",
     "FlightReminder",
     "TripReminderDispatch",
+    "WebPushKey",
+    "WebPushSubscription",
 ]

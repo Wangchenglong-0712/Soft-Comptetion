@@ -196,9 +196,38 @@ def seed_insight_history(rt: Any, specs: list[dict]) -> int:
     return len(rows)
 
 
-def seed_orders_for_user(rt: Any, user_id: str) -> tuple[list[int], int]:
-    """为指定演示身份创建并激活 3 条示例委托 + 历史报价，返回 (order_ids, history_count)。"""
+def mock_category_specs() -> list[dict]:
+    """跨品类 Mock 演示委托（展览退票 + 餐厅空位）：复用同一委托/规则/执行引擎。"""
+    valid_until = now_utc() + timedelta(days=7)
+    return [
+        {
+            "target": "周六·梵高光影艺术展",
+            "conditions": {"date": "2026-12-26"},
+            "quantity": 2,
+            "budget_max": 200,
+            "valid_until": valid_until,
+            "category": OrderCategory.TICKET,
+            "raw_text": "帮我蹲周六的梵高光影艺术展退票，预算200，两张",
+        },
+        {
+            "target": "海底捞·软件园店",
+            "conditions": {"date": "2026-12-26", "time_slot": "19:00-20:30"},
+            "quantity": 4,
+            "budget_max": None,
+            "valid_until": valid_until,
+            "category": OrderCategory.RESTAURANT,
+            "raw_text": "帮我蹲海底捞软件园店周六晚上 19:00-20:30 的四人桌",
+        },
+    ]
+
+
+def seed_orders_for_user(
+    rt: Any, user_id: str, *, include_mock_categories: bool = False
+) -> tuple[list[int], int]:
+    """为指定演示身份创建并激活示例委托 + 历史报价，返回 (order_ids, history_count)。"""
     specs = seed_specs()
+    if include_mock_categories:
+        specs = specs + mock_category_specs()
     created: list[int] = []
     for fields in specs:
         spec = ParsedOrderSpec(**fields, parse_mode="rules")

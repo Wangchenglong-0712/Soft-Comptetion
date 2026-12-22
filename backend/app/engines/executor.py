@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from datetime import timedelta
 
 from sqlalchemy.orm import sessionmaker
@@ -29,6 +30,8 @@ from app.services.trip_legs import (
 )
 
 logger = logging.getLogger(__name__)
+# 官方订单号回填格式：6–32 位字母/数字/短横线（不做真实性断言，仅防明显误填）
+_PAYMENT_ORDER_NO_RE = re.compile(r"^[A-Za-z0-9-]{6,32}$")
 
 
 class ExecutionError(RuntimeError):
@@ -246,11 +249,17 @@ class Executor:
     # ---------- 付款闭环（真实链接单：待付款 → 已付款 / 没付继续盯） ----------
 
     def confirm_payment(
-        self, order_id: int, *, external_order_no: str | None = None
+        self,
+        order_id: int,
+        *,
+        external_order_no: str | None = None,
+        paid_amount: int | None = None,
     ) -> tuple[DelegationOrder, bool]:
         """用户点“我已付款”：待付款 → 已订好（或部分锁价 → 继续蹲剩余）。
 
-        external_order_no：用户在飞猪官方页面完成付款后回填的真实订单号（可选，写入回执/日历）。
+        external_order_no：用户在飞猪官方页面完成付款后回填的真实订单号（可选）；
+        paid_amount：用户实际支付金额（可选，回填时必须与锁定金额一致）；
+        回执写入结构化 payment_proof（单号格式校验 / 金额一致性 / 验证等级）形成可核验支付回执。
         """
         with self._session_factory.begin() as session:
             order = self._require_order(session, order_id)
@@ -266,6 +275,33 @@ class Executor:
             total = order.payment_total
             leg = order.payment_leg
             carrier_order_no = (external_order_no or "").strip() or None
+            if carrier_order_no is not None and not _PAYMENT_ORDER_NO_RE.match(carrier_order_no):
+                raise ExecutionError(
+                    "回填订单号格式不正确：需为 6–32 位字母/数字/短横线（以飞猪官方页面展示为准）"
+                )
+            if paid_amount is not None and int(paid_amount) != int(total):
+                raise ExecutionError(
+                    f"回填实付金额 ¥{int(paid_amount)} 与锁定金额 ¥{int(total)} 不一致，"
+                    "请核对官方页面后重试（避免误确认）"
+                )
+            amount_matches = None if paid_amount is None else True
+            if carrier_order_no and amount_matches:
+                verification = "order_no_and_amount"
+            elif carrier_order_no:
+                verification = "order_no_format"
+            elif amount_matches:
+                verification = "amount_only"
+            else:
+                verification = "unverified"
+            payment_proof = {
+                "order_no": carrier_order_no,
+                "order_no_format_valid": bool(carrier_order_no),
+                "paid_amount": int(paid_amount) if paid_amount is not None else None,
+                "locked_total": int(total),
+                "amount_matches": amount_matches,
+                "verification": verification,
+                "note": "单号仅做格式与金额一致性校验，最终以飞猪官方订单页为准；AI 不代付",
+            }
             order.payment_url = None
             order.payment_total = None
             order.payment_quantity = None
@@ -281,6 +317,9 @@ class Executor:
                     "quantity": locked_qty,
                     "total_price": total,
                     "order_no": carrier_order_no,
+                    "paid_amount": int(paid_amount) if paid_amount is not None else None,
+                    "verification": verification,
+                    "payment_proof": payment_proof,
                     "channel": "fliggy_official",
                     **({"leg": leg} if leg else {}),
                 },

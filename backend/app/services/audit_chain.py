@@ -30,6 +30,7 @@ from app.models import (
     ChannelBindCode,
     ChannelBinding,
     DecisionCard,
+    DeferredEvent,
     DelegationOrder,
     FlightReminder,
     InsightReport,
@@ -47,6 +48,7 @@ from app.models import (
     UserDeviceToken,
     UserPreference,
     UserTransferCode,
+    WebPushSubscription,
 )
 from app.services.clock import now_utc
 
@@ -54,15 +56,24 @@ GENESIS = "GENESIS"
 
 # 进程级 HMAC 密钥（由 runtime 启动时按配置设置；record_receipt 模块函数沿用该配置）
 _HMAC_KEY: str | None = None
+_HMAC_KEY_PREVIOUS: str | None = None
 
 
-def configure_audit_hmac_key(key: str | None) -> None:
-    global _HMAC_KEY
+def configure_audit_hmac_key(key: str | None, previous: str | None = None) -> None:
+    global _HMAC_KEY, _HMAC_KEY_PREVIOUS
     _HMAC_KEY = key or None
+    _HMAC_KEY_PREVIOUS = previous or None
 
 
 def get_audit_hmac_key() -> str | None:
     return _HMAC_KEY
+
+
+def audit_hmac_key_id(key: str | None) -> str | None:
+    """密钥标识（密钥摘要前 8 位，不泄露密钥本身），写入外部锚点便于轮换识别。"""
+    if not key:
+        return None
+    return hashlib.sha256(str(key).encode("utf-8")).hexdigest()[:8]
 
 
 def compute_receipt_signature(hash_hex: str, key: str | None = None) -> str | None:
@@ -240,8 +251,10 @@ def _verify_in_session(
     *,
     backfill: bool = True,
     hmac_key: str | None = None,
+    hmac_key_previous: str | None = None,
 ) -> dict:
     effective_key = hmac_key if hmac_key is not None else _HMAC_KEY
+    previous_key = hmac_key_previous if hmac_key_previous is not None else _HMAC_KEY_PREVIOUS
     if backfill:
         backfill_legacy_chain(session, order_id, hmac_key=effective_key)
     receipts = _receipt_rows(session, order_id)
@@ -252,6 +265,7 @@ def _verify_in_session(
 
     prev_hash = GENESIS
     signed_backfilled = 0
+    signatures_rotated = 0
     for index, receipt in enumerate(receipts):
         chain = chains_by_receipt.pop(receipt.id, None)
         if chain is None:
@@ -285,7 +299,24 @@ def _verify_in_session(
                 # 兼容启用密钥前写入的旧链：哈希链本身校验通过后补签
                 chain.signature = expected_sig
                 signed_backfilled += 1
-            elif not hmac.compare_digest(str(chain.signature), str(expected_sig)):
+            elif hmac.compare_digest(str(chain.signature), str(expected_sig)):
+                pass
+            elif previous_key:
+                # 密钥轮换过渡：旧密钥签名校验通过后用当前密钥重签
+                previous_sig = compute_receipt_signature(expected, previous_key)
+                if previous_sig and hmac.compare_digest(str(chain.signature), str(previous_sig)):
+                    chain.signature = expected_sig
+                    signatures_rotated += 1
+                else:
+                    return _fail(
+                        order_id=order_id,
+                        broken_at=receipt.id,
+                        broken_at_index=index,
+                        checked_count=checked_count,
+                        reason="signature_mismatch",
+                        chain_head=prev_hash,
+                    )
+            else:
                 return _fail(
                     order_id=order_id,
                     broken_at=receipt.id,
@@ -319,7 +350,7 @@ def _verify_in_session(
                 reason="state_mismatch",
                 chain_head=prev_hash,
             )
-    if signed_backfilled:
+    if signed_backfilled or signatures_rotated:
         session.flush()
     return {
         "order_id": order_id,
@@ -331,6 +362,7 @@ def _verify_in_session(
         "chain_head": prev_hash if receipts else None,
         "signature_scheme": "hmac-sha256" if effective_key else "sha256",
         "signatures_backfilled": signed_backfilled,
+        "signatures_rotated": signatures_rotated,
     }
 
 
@@ -347,10 +379,12 @@ class AuditChainService:
         *,
         now_fn: Callable[[], datetime] | None = None,
         hmac_key: str | None = None,
+        hmac_key_previous: str | None = None,
     ) -> None:
         self._session_factory = session_factory
         self._now_fn = now_fn or now_utc
         self._hmac_key = hmac_key
+        self._hmac_key_previous = hmac_key_previous
 
     # ---- 校验 ----
 
@@ -360,7 +394,11 @@ class AuditChainService:
             if session.get(DelegationOrder, order_id) is None:
                 raise LookupError(f"委托单不存在: #{order_id}")
             return _verify_in_session(
-                session, order_id, backfill=True, hmac_key=self._hmac_key
+                session,
+                order_id,
+                backfill=True,
+                hmac_key=self._hmac_key,
+                hmac_key_previous=self._hmac_key_previous,
             )
 
     def verify_all(self) -> dict:
@@ -371,7 +409,13 @@ class AuditChainService:
                 (row[0] for row in raw_ids), key=lambda value: (value is None, value or 0)
             )
             groups = [
-                _verify_in_session(session, order_id, backfill=True, hmac_key=self._hmac_key)
+                _verify_in_session(
+                    session,
+                    order_id,
+                    backfill=True,
+                    hmac_key=self._hmac_key,
+                    hmac_key_previous=self._hmac_key_previous,
+                )
                 for order_id in order_ids
             ]
         broken = next((group for group in groups if not group["valid"]), None)
@@ -380,8 +424,150 @@ class AuditChainService:
             "broken_at": broken["broken_at"] if broken else None,
             "broken_order_id": broken["order_id"] if broken else None,
             "checked_count": sum(group["checked_count"] for group in groups),
+            "signatures_backfilled": sum(
+                int(group.get("signatures_backfilled", 0) or 0) for group in groups
+            ),
+            "signatures_rotated": sum(
+                int(group.get("signatures_rotated", 0) or 0) for group in groups
+            ),
             "groups": groups,
         }
+
+    # ---- 外部锚点：链头离线归档与比对 ----
+
+    def export_anchor(self) -> dict:
+        """导出当前全部审计链的链头快照（含整体 sha256 与可选 HMAC 签名），供离线保存。"""
+        verification = self.verify_all()
+        if not verification["valid"]:
+            raise ValueError(
+                f"审计链校验未通过（broken_order_id={verification.get('broken_order_id')}），"
+                "拒绝导出锚点"
+            )
+        with self._session_factory() as session:
+            states = list(
+                session.scalars(
+                    select(ReceiptAuditState).order_by(ReceiptAuditState.chain_key.asc())
+                ).all()
+            )
+            entries = [
+                {
+                    "chain_key": str(state.chain_key),
+                    "head_hash": str(state.head_hash),
+                    "receipt_count": int(state.receipt_count or 0),
+                }
+                for state in states
+            ]
+        body = {
+            "format": "wingwatch-audit-anchor-v1",
+            "generated_at": _iso(self._now_fn()),
+            "entries": entries,
+            "verification": {
+                "valid": True,
+                "checked_count": verification["checked_count"],
+                "signature_scheme": "hmac-sha256" if self._hmac_key else "sha256",
+            },
+        }
+        digest = hashlib.sha256(canonical_json(body).encode("utf-8")).hexdigest()
+        signature = compute_receipt_signature(digest, self._hmac_key) if self._hmac_key else None
+        return {
+            **body,
+            "digest_algorithm": "sha256",
+            "sha256": digest,
+            "signature_algorithm": "hmac-sha256" if signature else None,
+            "signature_key_id": audit_hmac_key_id(self._hmac_key),
+            "signature": signature,
+        }
+
+    def verify_anchor(self, anchor: dict) -> dict:
+        """把离线锚点与当前数据库比对：可发现整库回滚到旧备份、链头改写或锚点被篡改。"""
+        result: dict = {
+            "valid": False,
+            "digest_valid": False,
+            "signature_valid": None,
+            "head_matches": False,
+            "mismatches": [],
+            "checked_chains": 0,
+            "checked_count": 0,
+            "reason": None,
+        }
+        if not isinstance(anchor, dict) or anchor.get("format") != "wingwatch-audit-anchor-v1":
+            result["reason"] = "invalid_anchor_format"
+            return result
+        digest_expected = anchor.get("sha256")
+        body = {
+            key: value
+            for key, value in anchor.items()
+            if key
+            not in {
+                "digest_algorithm",
+                "sha256",
+                "signature_algorithm",
+                "signature_key_id",
+                "signature",
+            }
+        }
+        digest_actual = hashlib.sha256(canonical_json(body).encode("utf-8")).hexdigest()
+        result["digest_valid"] = bool(digest_expected) and hmac.compare_digest(
+            str(digest_expected), digest_actual
+        )
+        signature = anchor.get("signature")
+        if signature:
+            if not self._hmac_key and not self._hmac_key_previous:
+                result["signature_valid"] = False
+                result["reason"] = "missing_hmac_key"
+            else:
+                candidates = [key for key in (self._hmac_key, self._hmac_key_previous) if key]
+                result["signature_valid"] = any(
+                    hmac.compare_digest(
+                        str(signature),
+                        str(compute_receipt_signature(digest_actual, key) or ""),
+                    )
+                    for key in candidates
+                )
+        elif anchor.get("signature_algorithm"):
+            result["signature_valid"] = False
+            result["reason"] = "missing_signature"
+
+        current_verification = self.verify_all()
+        if not current_verification["valid"]:
+            result["reason"] = "current_chain_invalid"
+            return result
+        with self._session_factory() as session:
+            states = {
+                str(state.chain_key): {
+                    "head_hash": str(state.head_hash),
+                    "receipt_count": int(state.receipt_count or 0),
+                }
+                for state in session.scalars(select(ReceiptAuditState)).all()
+            }
+        expected_entries = {
+            str(item.get("chain_key")): {
+                "head_hash": str(item.get("head_hash")),
+                "receipt_count": int(item.get("receipt_count") or 0),
+            }
+            for item in (anchor.get("entries") or [])
+            if isinstance(item, dict)
+        }
+        mismatches: list[dict] = []
+        for key in sorted(set(expected_entries) | set(states)):
+            expected = expected_entries.get(key)
+            actual = states.get(key)
+            if expected != actual:
+                mismatches.append({"chain_key": key, "expected": expected, "actual": actual})
+        result["mismatches"] = mismatches
+        result["head_matches"] = not mismatches
+        result["checked_chains"] = len(expected_entries)
+        result["checked_count"] = int((anchor.get("verification") or {}).get("checked_count") or 0)
+        if not result["digest_valid"]:
+            result["reason"] = result["reason"] or "anchor_digest_mismatch"
+        elif result["signature_valid"] is False:
+            result["reason"] = result["reason"] or "anchor_signature_mismatch"
+        elif mismatches:
+            result["reason"] = "head_mismatch"
+        else:
+            result["reason"] = None
+            result["valid"] = True
+        return result
 
     # ---- 用户数据主权：导出 ----
 
@@ -491,6 +677,13 @@ class AuditChainService:
                     select(ChannelBinding).where(ChannelBinding.user_id == user_id)
                 ).all()
             )
+            push_subscriptions = list(
+                session.scalars(
+                    select(WebPushSubscription)
+                    .where(WebPushSubscription.user_id == user_id)
+                    .order_by(WebPushSubscription.id.asc())
+                ).all()
+            )
             ai_invocations = list(
                 session.scalars(
                     select(AIInvocation)
@@ -527,7 +720,11 @@ class AuditChainService:
             for order_id in order_ids:
                 verifications.append(
                     _verify_in_session(
-                        session, order_id, backfill=False, hmac_key=self._hmac_key
+                        session,
+                        order_id,
+                        backfill=False,
+                        hmac_key=self._hmac_key,
+                        hmac_key_previous=self._hmac_key_previous,
                     )
                 )
 
@@ -648,6 +845,17 @@ class AuditChainService:
                         "created_at": _dt(binding.created_at),
                     }
                     for binding in bindings
+                ],
+                "push_subscriptions": [
+                    {
+                        "id": sub.id,
+                        "endpoint": sub.endpoint,
+                        "user_agent": sub.user_agent,
+                        "created_at": _dt(sub.created_at),
+                        "last_success_at": _dt(sub.last_success_at),
+                        "failure_count": sub.failure_count,
+                    }
+                    for sub in push_subscriptions
                 ],
                 "shared_memberships": [
                     {
@@ -914,6 +1122,11 @@ class AuditChainService:
                 .where(UserTransferCode.user_id.in_(ids))
                 .execution_options(synchronize_session=False)
             )
+            session.execute(
+                delete(WebPushSubscription)
+                .where(WebPushSubscription.user_id.in_(ids))
+                .execution_options(synchronize_session=False)
+            )
             if delete_users:
                 session.execute(
                     delete(User)
@@ -962,6 +1175,8 @@ class AuditChainService:
                 "transfer_codes": 0,
                 "outbox_deliveries": 0,
                 "ai_policy": 0,
+                "push_subscriptions": 0,
+                "deferred_events": 0,
             }
             member_ids = list(
                 session.scalars(
@@ -1216,6 +1431,30 @@ class AuditChainService:
                 .where(NotificationDelivery.user_id == user_id)
                 .execution_options(synchronize_session=False)
             )
+            counts["push_subscriptions"] = int(
+                session.scalar(
+                    select(func.count())
+                    .select_from(WebPushSubscription)
+                    .where(WebPushSubscription.user_id == user_id)
+                )
+                or 0
+            )
+            session.execute(
+                delete(WebPushSubscription)
+                .where(WebPushSubscription.user_id == user_id)
+                .execution_options(synchronize_session=False)
+            )
+            # 延迟事件按事件 payload 中可能关联的 order_id 清理（避免残留个人委托信息）
+            order_id_set = {int(item) for item in order_ids}
+            deferred_removed = 0
+            if order_id_set:
+                for deferred in session.scalars(select(DeferredEvent)).all():
+                    payload = deferred.payload or {}
+                    event_order_id = payload.get("order_id") if isinstance(payload, dict) else None
+                    if event_order_id in order_id_set:
+                        session.delete(deferred)
+                        deferred_removed += 1
+            counts["deferred_events"] = deferred_removed
             session.delete(user)
             session.flush()
 

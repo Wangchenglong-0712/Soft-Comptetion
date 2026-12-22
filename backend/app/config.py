@@ -6,6 +6,9 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
+import shutil
 from functools import lru_cache
 from pathlib import Path
 
@@ -16,6 +19,28 @@ from app.services.client_ip import validate_trusted_proxies
 
 # 固定读取 backend/.env（与启动目录无关），避免从仓库根目录启动时漏载 DeepSeek / 高德 Key
 _ENV_FILE = Path(__file__).resolve().parents[1] / ".env"
+
+
+def default_flyai_cli_path() -> str:
+    """优先从 PATH 解析 FlyAI CLI，找不到再回退到 conda dasai 默认安装位置。"""
+    for name in ("flyai", "flyai.cmd", "flyai.CMD", "flyai.exe"):
+        found = shutil.which(name)
+        if found:
+            return found
+    return "C:/miniconda3/envs/dasai/flyai.cmd"
+
+
+def normalize_totp_secret(secret: str | None) -> str:
+    """规范化 Base32 TOTP 密钥（去空格/短横线并转大写）；非法返回空串。"""
+    raw = str(secret or "").strip().replace(" ", "").replace("-", "").upper()
+    if not raw:
+        return ""
+    padding = "=" * (-len(raw) % 8)
+    try:
+        base64.b32decode(raw + padding, casefold=True)
+    except (binascii.Error, ValueError):
+        return ""
+    return raw
 
 
 class Settings(BaseSettings):
@@ -115,7 +140,7 @@ class Settings(BaseSettings):
     real_flight_near_departure_days: int = Field(default=3, ge=1, le=14)
     real_flight_near_departure_interval_seconds: float = Field(default=300.0, gt=0, le=86400.0)
     real_flight_high_priority_interval_seconds: float = Field(default=600.0, gt=0, le=86400.0)
-    flyai_cli_path: str = "C:/miniconda3/envs/dasai/flyai.cmd"
+    flyai_cli_path: str = Field(default_factory=default_flyai_cli_path)
     # 可选第二真实数据源（通用 HTTP JSON 适配器；主源失败时自动故障切换）
     flight_secondary_source_enabled: bool = False
     flight_secondary_source_name: str = Field(default="secondary", min_length=1, max_length=32)
@@ -124,8 +149,16 @@ class Settings(BaseSettings):
     flight_secondary_source_timeout_seconds: float = Field(default=8.0, ge=0.1, le=60.0)
     refresh_wait_seconds: float = Field(default=12.0, ge=0.5, le=120.0)
     refresh_debounce_seconds: float = Field(default=5.0, ge=0.0, le=300.0)
+    flyai_timeout_seconds: float = Field(default=45.0, ge=1.0, le=300.0)
+    flyai_retries: int = Field(default=1, ge=0, le=5)
+    # 解析失败（非 JSON / 结构异常）连续达到阈值触发管理员告警，便于发现上游改版
+    flyai_parse_failure_alert_threshold: int = Field(default=3, ge=1, le=100)
     # 限流存储后端：memory（单进程默认）或 database（SQLite 共享，支持多进程/多实例）
     rate_limit_backend: str = Field(default="memory", pattern="^(memory|database)$")
+    # 单进程约束：WS/事件总线/后台任务为进程内状态；默认拒绝多 worker 启动
+    allow_multi_worker: bool = False
+    # 强制 HTTPS：开启后非 HTTPS 请求被拒绝（可信代理后的 X-Forwarded-Proto=https 视为 HTTPS）
+    require_https: bool = False
     # 反向代理信任列表（逗号分隔 IP/CIDR）：仅当 TCP 对端属于可信代理时才解析 X-Forwarded-For
     trusted_proxies: str = ""
 
@@ -184,9 +217,15 @@ class Settings(BaseSettings):
 
     # 管理员端口令（管理员端接口与 WebSocket 凭此鉴权；用户端凭匿名用户口令）
     admin_token: str = Field(default="wingwatch-admin", min_length=1, max_length=200)
+    # 可选管理员 TOTP 动态口令（Base32 密钥，RFC 6238；配置后登录/WS 需附 6 位动态码）
+    admin_totp_secret: str | None = None
+    admin_totp_window: int = Field(default=1, ge=0, le=5)
+    admin_auth_failure_limit_per_minute: int = Field(default=10, ge=1, le=10_000)
     # 可选：回执审计链 HMAC-SHA256 签名密钥。配置后每条链锚点附带签名，
     # 即使数据库被整体重写，没有密钥也无法伪造合法签名链（不配置时保持旧 sha256 行为）。
     audit_chain_hmac_key: str | None = None
+    # 可选：上一代审计链 HMAC 密钥（密钥轮换过渡期：旧签名校验通过后用新密钥重签）
+    audit_chain_hmac_key_previous: str | None = None
 
     # 限流（每 IP 每分钟）：LLM 解析/改单、匿名注册、用户主动查询真实价
     llm_rate_limit_per_minute: int = Field(default=30, ge=1, le=10_000)
@@ -195,6 +234,17 @@ class Settings(BaseSettings):
     # 认证失败独立限流（每 IP 每分钟）：阻断管理员/用户口令在线暴力尝试
     auth_failure_limit_per_minute: int = Field(default=20, ge=1, le=10_000)
 
+    # AI 成本护栏：单用户每日云端 AI 调用上限（0 表示不限制；超限自动拒绝并提示改用本地能力）
+    ai_daily_cloud_call_limit: int = Field(default=100, ge=0, le=100_000)
+
+    # Web Push（VAPID，RFC 8291/8292）：未显式配置密钥时首次启动自动生成并持久化到数据库（适合自托管演示）
+    web_push_enabled: bool = True
+    web_push_vapid_subject: str = Field(default="mailto:wingwatch@example.invalid", max_length=256)
+    web_push_vapid_public_key: str | None = None
+    web_push_vapid_private_key: str | None = None
+    web_push_ttl_seconds: int = Field(default=3600, ge=0, le=2419200)
+    web_push_timeout_seconds: float = Field(default=5.0, ge=1.0, le=60.0)
+
     # 可选：真实推送 Webhook（群机器人/自建网关）。为空则只走 WebSocket + 页面内/系统通知
     notify_webhook_url: str | None = None
 
@@ -202,12 +252,26 @@ class Settings(BaseSettings):
         env_file=str(_ENV_FILE), env_file_encoding="utf-8", extra="ignore"
     )
 
+    @property
+    def admin_totp_configured(self) -> bool:
+        return bool(normalize_totp_secret(self.admin_totp_secret))
+
     @field_validator("log_level")
     @classmethod
     def _normalize_log_level(cls, value: str) -> str:
         normalized = value.strip().upper()
         if normalized not in {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}:
             raise ValueError("LOG_LEVEL 必须是 DEBUG/INFO/WARNING/ERROR/CRITICAL 之一")
+        return normalized
+
+    @field_validator("admin_totp_secret")
+    @classmethod
+    def _normalize_admin_totp(cls, value: str | None) -> str | None:
+        if value is None or not str(value).strip():
+            return None
+        normalized = normalize_totp_secret(value)
+        if not normalized:
+            raise ValueError("ADMIN_TOTP_SECRET 必须是合法 Base32 密钥")
         return normalized
 
     @field_validator("trusted_proxies")
@@ -231,6 +295,10 @@ class Settings(BaseSettings):
             "wait4you-admin",
         }:
             raise ValueError("生产环境禁止使用默认 ADMIN_TOKEN，请先设置强口令")
+        if bool(self.web_push_vapid_public_key) != bool(self.web_push_vapid_private_key):
+            raise ValueError(
+                "WEB_PUSH_VAPID_PUBLIC_KEY 与 WEB_PUSH_VAPID_PRIVATE_KEY 必须同时配置或同时留空"
+            )
         return self
 
 

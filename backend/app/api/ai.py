@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 
 from app.api.deps import (
     AuthContext,
+    enforce_ai_quota,
     enforce_rate_limit,
     get_auth,
     get_runtime,
@@ -94,6 +95,7 @@ def ai_draft(
         if len(decoded) > rt.settings.ai_max_image_bytes:
             raise HTTPException(status_code=413, detail="图片过大，请压缩后再试")
     user_id = auth.user_id if (auth.authenticated and not auth.is_admin) else None
+    enforce_ai_quota(rt, user_id)
     result = rt.assistant.draft(
         text=text,
         image_b64=image_b64,

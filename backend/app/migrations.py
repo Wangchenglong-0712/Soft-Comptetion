@@ -24,6 +24,8 @@ class Migration:
     name: str
     # None 表示基线（表结构已由 Base.metadata.create_all 创建）
     apply: Callable[[Connection], None] | None = None
+    # 可选：回滚函数（仅删除本迁移新增的表/列；回滚可能丢失该列数据，执行前须备份）
+    revert: Callable[[Connection], None] | None = None
 
 
 def _table_columns(conn: Connection, table: str) -> set[str]:
@@ -36,6 +38,18 @@ def _add_column_if_missing(conn: Connection, table: str, column: str, ddl: str) 
         return False
     conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {ddl}"))
     return True
+
+
+def _drop_column_if_exists(conn: Connection, table: str, column: str) -> bool:
+    """幂等删列（SQLite >= 3.35 支持 DROP COLUMN）；表/列不存在时跳过。"""
+    if column not in _table_columns(conn, table):
+        return False
+    conn.execute(text(f"ALTER TABLE {table} DROP COLUMN {column}"))
+    return True
+
+
+def _drop_table_if_exists(conn: Connection, table: str) -> None:
+    conn.execute(text(f"DROP TABLE IF EXISTS {table}"))
 
 
 def _migrate_fare_breakdown_and_price_basis(conn: Connection) -> None:
@@ -62,9 +76,32 @@ def _migrate_fare_breakdown_and_price_basis(conn: Connection) -> None:
     )
 
 
+def _revert_fare_breakdown_and_price_basis(conn: Connection) -> None:
+    for column in ("ticket_price", "airport_fee", "fuel_surcharge"):
+        _drop_column_if_exists(conn, "decision_cards", column)
+    _drop_column_if_exists(conn, "flight_price_snapshots", "price_basis")
+    _drop_column_if_exists(conn, "flight_offer_snapshots", "price_basis")
+
+
 def _migrate_audit_chain_hmac_signature(conn: Connection) -> None:
     """0003：审计链锚点增加可选 HMAC 签名列（旧数据为空，校验时按配置补签）。"""
     _add_column_if_missing(conn, "receipt_audit_chain", "signature", "signature VARCHAR(64)")
+
+
+def _revert_audit_chain_hmac_signature(conn: Connection) -> None:
+    _drop_column_if_exists(conn, "receipt_audit_chain", "signature")
+
+
+def _revert_roundtrip_payment_and_notify_tracking(conn: Connection) -> None:
+    for column in (
+        "leg_progress",
+        "payment_leg",
+        "payment_deadline_at",
+        "last_notified_at",
+        "last_notified_date",
+        "last_notified_flight",
+    ):
+        _drop_column_if_exists(conn, "delegation_orders", column)
 
 
 def _migrate_roundtrip_payment_and_notify_tracking(conn: Connection) -> None:
@@ -90,9 +127,17 @@ def _migrate_decision_card_fare_policy(conn: Connection) -> None:
     _add_column_if_missing(conn, "decision_cards", "fare_policy", "fare_policy JSON")
 
 
+def _revert_decision_card_fare_policy(conn: Connection) -> None:
+    _drop_column_if_exists(conn, "decision_cards", "fare_policy")
+
+
 def _migrate_decision_card_tax_column(conn: Connection) -> None:
     """0009：决策卡增加国际/港澳台航线境外税费估算列（旧数据为空）。"""
     _add_column_if_missing(conn, "decision_cards", "tax", "tax INTEGER")
+
+
+def _revert_decision_card_tax_column(conn: Connection) -> None:
+    _drop_column_if_exists(conn, "decision_cards", "tax")
 
 
 def _migrate_decision_card_passenger_breakdown(conn: Connection) -> None:
@@ -102,11 +147,20 @@ def _migrate_decision_card_passenger_breakdown(conn: Connection) -> None:
     )
 
 
+def _revert_decision_card_passenger_breakdown(conn: Connection) -> None:
+    _drop_column_if_exists(conn, "decision_cards", "passenger_breakdown")
+
+
 def _migrate_offer_baggage_refund_columns(conn: Connection) -> None:
     """0007：报价明细增加行李额/退改签属性（未知为空）。"""
     _add_column_if_missing(conn, "flight_offer_snapshots", "baggage_kg", "baggage_kg INTEGER")
     _add_column_if_missing(conn, "flight_offer_snapshots", "refundable", "refundable BOOLEAN")
     _add_column_if_missing(conn, "flight_offer_snapshots", "changeable", "changeable BOOLEAN")
+
+
+def _revert_offer_baggage_refund_columns(conn: Connection) -> None:
+    for column in ("baggage_kg", "refundable", "changeable"):
+        _drop_column_if_exists(conn, "flight_offer_snapshots", column)
 
 
 def _migrate_payment_monitor_and_warning(conn: Connection) -> None:
@@ -117,6 +171,11 @@ def _migrate_payment_monitor_and_warning(conn: Connection) -> None:
     _add_column_if_missing(
         conn, "delegation_orders", "payment_warned_at", "payment_warned_at DATETIME"
     )
+
+
+def _revert_payment_monitor_and_warning(conn: Connection) -> None:
+    _drop_column_if_exists(conn, "delegation_orders", "payment_monitor_state")
+    _drop_column_if_exists(conn, "delegation_orders", "payment_warned_at")
 
 
 def _migrate_deferred_events_table(conn: Connection) -> None:
@@ -132,6 +191,10 @@ def _migrate_deferred_events_table(conn: Connection) -> None:
     )
 
 
+def _revert_deferred_events_table(conn: Connection) -> None:
+    _drop_table_if_exists(conn, "deferred_events")
+
+
 def _migrate_decision_card_fare_source(conn: Connection) -> None:
     """0012：决策卡记录费用核价来源（官方页面实测/AI 模拟估算/本地规则），旧数据为空。"""
     _add_column_if_missing(
@@ -139,11 +202,20 @@ def _migrate_decision_card_fare_source(conn: Connection) -> None:
     )
 
 
+def _revert_decision_card_fare_source(conn: Connection) -> None:
+    _drop_column_if_exists(conn, "decision_cards", "fare_source")
+
+
 def _migrate_notification_delivery_user_id(conn: Connection) -> None:
     """0013：通知 outbox 记录归属用户，用户删除/演示隔离时可彻底清理关联载荷。"""
     _add_column_if_missing(
         conn, "notification_deliveries", "user_id", "user_id VARCHAR(64)"
     )
+
+
+def _revert_notification_delivery_user_id(conn: Connection) -> None:
+    conn.execute(text("DROP INDEX IF EXISTS ix_notification_deliveries_user_id"))
+    _drop_column_if_exists(conn, "notification_deliveries", "user_id")
 
 
 def _migrate_user_ai_settings(conn: Connection) -> None:
@@ -158,10 +230,63 @@ def _migrate_user_ai_settings(conn: Connection) -> None:
     )
 
 
+def _migrate_web_push_tables(conn: Connection) -> None:
+    """0016：Web Push 订阅表与自托管演示 VAPID 密钥表（新库已由模型建表，幂等）。"""
+    conn.execute(
+        text(
+            "CREATE TABLE IF NOT EXISTS web_push_subscriptions ("
+            "id INTEGER PRIMARY KEY, "
+            "user_id VARCHAR(64) NOT NULL, "
+            "endpoint VARCHAR(1024) NOT NULL UNIQUE, "
+            "p256dh VARCHAR(256) NOT NULL, "
+            "auth VARCHAR(128) NOT NULL, "
+            "user_agent VARCHAR(256) NOT NULL DEFAULT '', "
+            "created_at DATETIME, "
+            "last_success_at DATETIME, "
+            "failure_count INTEGER NOT NULL DEFAULT 0, "
+            "last_error VARCHAR(256))"
+        )
+    )
+    conn.execute(
+        text(
+            "CREATE INDEX IF NOT EXISTS ix_web_push_subscriptions_user_id "
+            "ON web_push_subscriptions (user_id)"
+        )
+    )
+    conn.execute(
+        text(
+            "CREATE TABLE IF NOT EXISTS web_push_keys ("
+            "id INTEGER PRIMARY KEY, "
+            "public_key VARCHAR(128) NOT NULL, "
+            "private_key VARCHAR(128) NOT NULL, "
+            "created_at DATETIME)"
+        )
+    )
+
+
+def _revert_web_push_tables(conn: Connection) -> None:
+    _drop_table_if_exists(conn, "web_push_subscriptions")
+    _drop_table_if_exists(conn, "web_push_keys")
+
+
+def _revert_user_ai_settings(conn: Connection) -> None:
+    _drop_table_if_exists(conn, "user_ai_settings")
+
+
 def _migrate_offer_duration_columns(conn: Connection) -> None:
     """0015：报价明细补充到达时间与飞行时长（Pareto 组合优化需要；旧数据为空）。"""
     _add_column_if_missing(conn, "flight_offer_snapshots", "arr_time", "arr_time VARCHAR(8)")
     _add_column_if_missing(conn, "flight_offer_snapshots", "duration_min", "duration_min INTEGER")
+
+
+def _revert_offer_duration_columns(conn: Connection) -> None:
+    _drop_column_if_exists(conn, "flight_offer_snapshots", "arr_time")
+    _drop_column_if_exists(conn, "flight_offer_snapshots", "duration_min")
+
+
+def _revert_agent_sessions_and_runs(conn: Connection) -> None:
+    _drop_table_if_exists(conn, "agent_runs")
+    _drop_table_if_exists(conn, "agent_sessions")
 
 
 def _migrate_agent_sessions_and_runs(conn: Connection) -> None:
@@ -227,71 +352,91 @@ MIGRATIONS: tuple[Migration, ...] = (
         version="0002_fare_breakdown_and_price_basis",
         name="decision card fare breakdown + snapshot price basis",
         apply=_migrate_fare_breakdown_and_price_basis,
+        revert=_revert_fare_breakdown_and_price_basis,
     ),
     Migration(
         version="0003_audit_chain_hmac_signature",
         name="receipt audit chain optional HMAC signature",
         apply=_migrate_audit_chain_hmac_signature,
+        revert=_revert_audit_chain_hmac_signature,
     ),
     Migration(
         version="0004_roundtrip_payment_and_notify_tracking",
         name="round-trip leg progress + payment deadline + notification dedupe context",
         apply=_migrate_roundtrip_payment_and_notify_tracking,
+        revert=_revert_roundtrip_payment_and_notify_tracking,
     ),
     Migration(
         version="0005_deferred_events_table",
         name="persist quiet-hours deferred candidate events",
         apply=_migrate_deferred_events_table,
+        revert=_revert_deferred_events_table,
     ),
     Migration(
         version="0006_payment_monitor_and_warning",
         name="awaiting-payment price/link monitoring state + payment warning idempotency",
         apply=_migrate_payment_monitor_and_warning,
+        revert=_revert_payment_monitor_and_warning,
     ),
     Migration(
         version="0007_offer_baggage_refund_columns",
         name="offer snapshot baggage allowance and refund/change flags",
         apply=_migrate_offer_baggage_refund_columns,
+        revert=_revert_offer_baggage_refund_columns,
     ),
     Migration(
         version="0008_decision_card_passenger_breakdown",
         name="decision card passenger mix fare breakdown",
         apply=_migrate_decision_card_passenger_breakdown,
+        revert=_revert_decision_card_passenger_breakdown,
     ),
     Migration(
         version="0009_decision_card_tax_column",
         name="decision card international tax estimate column",
         apply=_migrate_decision_card_tax_column,
+        revert=_revert_decision_card_tax_column,
     ),
     Migration(
         version="0010_decision_card_fare_policy",
         name="decision card refund/change fare policy estimate",
         apply=_migrate_decision_card_fare_policy,
+        revert=_revert_decision_card_fare_policy,
     ),
     Migration(
         version="0011_agent_sessions_and_runs",
         name="agent session memory and run traces",
         apply=_migrate_agent_sessions_and_runs,
+        revert=_revert_agent_sessions_and_runs,
     ),
     Migration(
         version="0012_decision_card_fare_source",
         name="decision card fare verification source",
         apply=_migrate_decision_card_fare_source,
+        revert=_revert_decision_card_fare_source,
     ),
     Migration(
         version="0013_notification_delivery_user_id",
         name="notification outbox owner user_id for data deletion/isolation",
         apply=_migrate_notification_delivery_user_id,
+        revert=_revert_notification_delivery_user_id,
     ),
     Migration(
         version="0014_user_ai_settings",
-        name="per-user cloud AI data boundary preference",
+        name="per-user cloud AI boundary preference",
         apply=_migrate_user_ai_settings,
+        revert=_revert_user_ai_settings,
     ),
     Migration(
         version="0015_offer_duration_columns",
         name="offer snapshot arrival time and duration for Pareto alternatives",
         apply=_migrate_offer_duration_columns,
+        revert=_revert_offer_duration_columns,
+    ),
+    Migration(
+        version="0016_web_push_subscriptions",
+        name="web push subscriptions and self-hosted VAPID key storage",
+        apply=_migrate_web_push_tables,
+        revert=_revert_web_push_tables,
     ),
 )
 
@@ -385,3 +530,43 @@ def run_migrations(
             )
             newly_applied.append(migration.version)
     return newly_applied
+
+
+def rollback_migrations(
+    engine: Engine,
+    target_version: str,
+    migrations: Iterable[Migration] = MIGRATIONS,
+) -> list[str]:
+    """回滚到指定版本（保留 target_version 本身；只回滚版本号大于 target 的迁移）。
+
+    注意：回滚会删除对应迁移新增的表/列（列内数据不可恢复），执行前请先备份数据库。
+    """
+    ordered = sorted(migrations, key=lambda item: item.version)
+    known = {item.version for item in ordered}
+    if target_version not in known:
+        raise ValueError(f"未知目标版本: {target_version}")
+    by_version = {item.version: item for item in ordered}
+    rolled_back: list[str] = []
+    with engine.begin() as conn:
+        ensure_migration_table(conn)
+        applied = [
+            str(version)
+            for version in conn.execute(
+                text("SELECT version FROM schema_migrations ORDER BY version DESC")
+            ).scalars()
+        ]
+        for version in applied:
+            if version <= target_version:
+                break
+            migration = by_version.get(version)
+            if migration is None:
+                raise ValueError(f"数据库中的迁移版本不在当前代码定义中: {version}")
+            if migration.revert is None:
+                raise ValueError(f"迁移 {version} 未定义回滚函数，无法自动回滚")
+            migration.revert(conn)
+            conn.execute(
+                text("DELETE FROM schema_migrations WHERE version = :version"),
+                {"version": version},
+            )
+            rolled_back.append(version)
+    return rolled_back

@@ -7,7 +7,7 @@ import hmac
 import secrets
 from datetime import datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import sessionmaker
 
 from app.models import User, UserDeviceToken, UserTransferCode
@@ -125,3 +125,24 @@ class UserService:
                 return False
             row.revoked_at = now
             return True
+
+    def rotate_secret(self, user_id: str, *, revoke_device_tokens: bool = True) -> str:
+        """重新生成主身份凭证（恢复码）：旧恢复码立即失效，默认同时吊销全部设备令牌。"""
+        now = self._now_fn()
+        new_secret = secrets.token_urlsafe(24)
+        with self._session_factory.begin() as session:
+            user = session.get(User, user_id)
+            if user is None:
+                raise LookupError(f"用户不存在: {user_id}")
+            user.secret_hash = self._hash(new_secret)
+            if revoke_device_tokens:
+                session.execute(
+                    update(UserDeviceToken)
+                    .where(
+                        UserDeviceToken.user_id == user_id,
+                        UserDeviceToken.revoked_at.is_(None),
+                    )
+                    .values(revoked_at=now)
+                    .execution_options(synchronize_session=False)
+                )
+        return new_secret

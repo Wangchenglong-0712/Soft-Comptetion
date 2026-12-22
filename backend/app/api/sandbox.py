@@ -26,15 +26,28 @@ def _poll_guard(rt: Runtime) -> Iterator[None]:
 
 
 @router.post("/session")
-def create_sandbox_session(request: Request, rt: Runtime = Depends(get_runtime)) -> dict:
-    """创建演示沙箱身份并预置 3 条 Mock 演示委托（不触碰真实用户数据）。"""
+def create_sandbox_session(
+    request: Request,
+    mock_categories: bool = False,
+    rt: Runtime = Depends(get_runtime),
+) -> dict:
+    """创建演示沙箱身份并预置 3 条 Mock 演示委托（不触碰真实用户数据）。
+
+    mock_categories=true 时额外预置展览退票/餐厅空位 2 条跨品类 Mock 委托。
+    """
     enforce_rate_limit(
         request, rt, "register", limit=rt.settings.register_rate_limit_per_minute
     )
     user_id, secret = rt.user_service.register_demo()
     with _poll_guard(rt):
-        order_ids, history_count = seed_orders_for_user(rt, user_id)
-    return {**session_payload(user_id, secret, order_ids), "history_offers": history_count}
+        order_ids, history_count = seed_orders_for_user(
+            rt, user_id, include_mock_categories=mock_categories
+        )
+    return {
+        **session_payload(user_id, secret, order_ids),
+        "history_offers": history_count,
+        "mock_categories": bool(mock_categories),
+    }
 
 
 @router.post("/reset")
