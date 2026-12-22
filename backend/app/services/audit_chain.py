@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 from collections.abc import Callable
 from datetime import datetime, timezone
@@ -44,6 +45,28 @@ from app.models import (
 from app.services.clock import now_utc
 
 GENESIS = "GENESIS"
+
+# 进程级 HMAC 密钥（由 runtime 启动时按配置设置；record_receipt 模块函数沿用该配置）
+_HMAC_KEY: str | None = None
+
+
+def configure_audit_hmac_key(key: str | None) -> None:
+    global _HMAC_KEY
+    _HMAC_KEY = key or None
+
+
+def get_audit_hmac_key() -> str | None:
+    return _HMAC_KEY
+
+
+def compute_receipt_signature(hash_hex: str, key: str | None = None) -> str | None:
+    """HMAC-SHA256(key, hash)；未配置密钥时返回 None。"""
+    effective = key if key is not None else _HMAC_KEY
+    if not effective:
+        return None
+    return hmac.new(
+        str(effective).encode("utf-8"), str(hash_hex).encode("utf-8"), hashlib.sha256
+    ).hexdigest()
 
 
 def canonical_json(value: Any) -> str:
@@ -116,7 +139,9 @@ def _receipt_rows(session: Session, order_id: int | None) -> list[Receipt]:
     )
 
 
-def append_chain_for_receipt(session: Session, receipt: Receipt) -> ReceiptAuditChain:
+def append_chain_for_receipt(
+    session: Session, receipt: Receipt, *, hmac_key: str | None = None
+) -> ReceiptAuditChain:
     """为一条已 flush（有 id）的回执追加链锚点并推进链头状态。幂等。"""
     existing = session.scalars(
         select(ReceiptAuditChain).where(ReceiptAuditChain.receipt_id == receipt.id)
@@ -145,6 +170,7 @@ def append_chain_for_receipt(session: Session, receipt: Receipt) -> ReceiptAudit
         order_id=order_id,
         prev_hash=prev_hash,
         hash=digest,
+        signature=compute_receipt_signature(digest, hmac_key),
         created_at=receipt.created_at,
     )
     session.add(row)
@@ -165,7 +191,9 @@ def append_chain_for_receipt(session: Session, receipt: Receipt) -> ReceiptAudit
     return row
 
 
-def backfill_legacy_chain(session: Session, order_id: int | None) -> int:
+def backfill_legacy_chain(
+    session: Session, order_id: int | None, *, hmac_key: str | None = None
+) -> int:
     """旧库兼容：仅当链完全没有锚点与状态时，为既有回执一次性补链。返回补链条数。"""
     if _chain_rows(session, order_id):
         return 0
@@ -176,7 +204,7 @@ def backfill_legacy_chain(session: Session, order_id: int | None) -> int:
     if not receipts:
         return 0
     for receipt in receipts:
-        append_chain_for_receipt(session, receipt)
+        append_chain_for_receipt(session, receipt, hmac_key=hmac_key)
     return len(receipts)
 
 
@@ -201,10 +229,15 @@ def _fail(
 
 
 def _verify_in_session(
-    session: Session, order_id: int | None, *, backfill: bool = True
+    session: Session,
+    order_id: int | None,
+    *,
+    backfill: bool = True,
+    hmac_key: str | None = None,
 ) -> dict:
+    effective_key = hmac_key if hmac_key is not None else _HMAC_KEY
     if backfill:
-        backfill_legacy_chain(session, order_id)
+        backfill_legacy_chain(session, order_id, hmac_key=effective_key)
     receipts = _receipt_rows(session, order_id)
     chains = _chain_rows(session, order_id)
     state = session.get(ReceiptAuditState, _chain_key(order_id))
@@ -212,6 +245,7 @@ def _verify_in_session(
     chains_by_receipt = {chain.receipt_id: chain for chain in chains}
 
     prev_hash = GENESIS
+    signed_backfilled = 0
     for index, receipt in enumerate(receipts):
         chain = chains_by_receipt.pop(receipt.id, None)
         if chain is None:
@@ -239,6 +273,21 @@ def _verify_in_session(
                 reason="hash_mismatch",
                 chain_head=prev_hash,
             )
+        if effective_key:
+            expected_sig = compute_receipt_signature(expected, effective_key)
+            if chain.signature is None:
+                # 兼容启用密钥前写入的旧链：哈希链本身校验通过后补签
+                chain.signature = expected_sig
+                signed_backfilled += 1
+            elif not hmac.compare_digest(str(chain.signature), str(expected_sig)):
+                return _fail(
+                    order_id=order_id,
+                    broken_at=receipt.id,
+                    broken_at_index=index,
+                    checked_count=checked_count,
+                    reason="signature_mismatch",
+                    chain_head=prev_hash,
+                )
         prev_hash = chain.hash
 
     if chains_by_receipt:
@@ -264,6 +313,8 @@ def _verify_in_session(
                 reason="state_mismatch",
                 chain_head=prev_hash,
             )
+    if signed_backfilled:
+        session.flush()
     return {
         "order_id": order_id,
         "valid": True,
@@ -272,6 +323,8 @@ def _verify_in_session(
         "checked_count": checked_count,
         "reason": None,
         "chain_head": prev_hash if receipts else None,
+        "signature_scheme": "hmac-sha256" if effective_key else "sha256",
+        "signatures_backfilled": signed_backfilled,
     }
 
 
@@ -283,10 +336,15 @@ class AuditChainService:
     """审计链校验与用户数据主权（导出/删除）。"""
 
     def __init__(
-        self, session_factory: sessionmaker, *, now_fn: Callable[[], datetime] | None = None
+        self,
+        session_factory: sessionmaker,
+        *,
+        now_fn: Callable[[], datetime] | None = None,
+        hmac_key: str | None = None,
     ) -> None:
         self._session_factory = session_factory
         self._now_fn = now_fn or now_utc
+        self._hmac_key = hmac_key
 
     # ---- 校验 ----
 
@@ -295,7 +353,9 @@ class AuditChainService:
         with self._session_factory.begin() as session:
             if session.get(DelegationOrder, order_id) is None:
                 raise LookupError(f"委托单不存在: #{order_id}")
-            return _verify_in_session(session, order_id, backfill=True)
+            return _verify_in_session(
+                session, order_id, backfill=True, hmac_key=self._hmac_key
+            )
 
     def verify_all(self) -> dict:
         """管理员一键核验全部回执链（含系统级匿名清理审计链）。"""
@@ -305,7 +365,7 @@ class AuditChainService:
                 (row[0] for row in raw_ids), key=lambda value: (value is None, value or 0)
             )
             groups = [
-                _verify_in_session(session, order_id, backfill=True)
+                _verify_in_session(session, order_id, backfill=True, hmac_key=self._hmac_key)
                 for order_id in order_ids
             ]
         broken = next((group for group in groups if not group["valid"]), None)
@@ -385,7 +445,7 @@ class AuditChainService:
             verifications = []
             for order_id in order_ids:
                 # 导出前同样兼容旧库补链，保证包内链锚点完整
-                backfill_legacy_chain(session, order_id)
+                backfill_legacy_chain(session, order_id, hmac_key=self._hmac_key)
             if order_ids:
                 receipts = list(
                     session.scalars(
@@ -439,7 +499,11 @@ class AuditChainService:
                 ).all()
             )
             for order_id in order_ids:
-                verifications.append(_verify_in_session(session, order_id, backfill=False))
+                verifications.append(
+                    _verify_in_session(
+                        session, order_id, backfill=False, hmac_key=self._hmac_key
+                    )
+                )
 
             data = {
                 "user": {"id": user.id, "created_at": _dt(user.created_at)},
@@ -480,6 +544,7 @@ class AuditChainService:
                         "order_id": chain.order_id,
                         "prev_hash": chain.prev_hash,
                         "hash": chain.hash,
+                        "signature": chain.signature,
                         "created_at": _dt(chain.created_at),
                     }
                     for chain in chains

@@ -62,12 +62,22 @@ def _migrate_fare_breakdown_and_price_basis(conn: Connection) -> None:
     )
 
 
+def _migrate_audit_chain_hmac_signature(conn: Connection) -> None:
+    """0003：审计链锚点增加可选 HMAC 签名列（旧数据为空，校验时按配置补签）。"""
+    _add_column_if_missing(conn, "receipt_audit_chain", "signature", "signature VARCHAR(64)")
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(version=BASELINE_VERSION, name="baseline schema managed by SQLAlchemy models"),
     Migration(
         version="0002_fare_breakdown_and_price_basis",
         name="decision card fare breakdown + snapshot price basis",
         apply=_migrate_fare_breakdown_and_price_basis,
+    ),
+    Migration(
+        version="0003_audit_chain_hmac_signature",
+        name="receipt audit chain optional HMAC signature",
+        apply=_migrate_audit_chain_hmac_signature,
     ),
 )
 

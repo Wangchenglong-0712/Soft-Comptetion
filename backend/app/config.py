@@ -111,6 +111,9 @@ class Settings(BaseSettings):
 
     # 管理员端口令（管理员端接口与 WebSocket 凭此鉴权；用户端凭匿名用户口令）
     admin_token: str = Field(default="wingwatch-admin", min_length=1, max_length=200)
+    # 可选：回执审计链 HMAC-SHA256 签名密钥。配置后每条链锚点附带签名，
+    # 即使数据库被整体重写，没有密钥也无法伪造合法签名链（不配置时保持旧 sha256 行为）。
+    audit_chain_hmac_key: str | None = None
 
     # 限流（每 IP 每分钟）：LLM 解析/改单、匿名注册、用户主动查询真实价
     llm_rate_limit_per_minute: int = Field(default=30, ge=1, le=10_000)

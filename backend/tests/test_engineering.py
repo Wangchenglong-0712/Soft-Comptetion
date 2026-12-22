@@ -167,7 +167,7 @@ def test_custom_migration_applies_once_and_failed_migration_not_recorded(tmp_pat
         with pytest.raises(RuntimeError, match="migration boom"):
             run_migrations(engine, migrations=migrations)
         # 本批次迁移在同一事务内：任一项失败则整批回滚（版本记录不落库）
-        assert applied_versions(engine) == [BASELINE_VERSION, FARE_MIGRATION_VERSION]
+        assert applied_versions(engine) == ALL_VERSIONS
         assert pending_versions(engine, migrations=migrations) == [
             "0003_good",
             "0004_bad",
@@ -190,8 +190,7 @@ def test_custom_migration_applies_once_and_failed_migration_not_recorded(tmp_pat
         assert newly == ["0003_good", "0004_bad"]
         assert executed == ["fixed"]
         assert applied_versions(engine) == [
-            BASELINE_VERSION,
-            FARE_MIGRATION_VERSION,
+            *ALL_VERSIONS,
             "0003_good",
             "0004_bad",
         ]

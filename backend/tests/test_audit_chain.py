@@ -331,3 +331,72 @@ def test_delete_my_data_requires_confirm_and_leaves_anonymous_audit(runtime):
         verified = admin.get("/api/receipts/verify").json()
         assert verified["valid"] is True
         assert verified["checked_count"] == 3  # 用户 B 的 2 条 + 匿名清理审计 1 条
+
+
+# ---------- 可选 HMAC 签名（防数据库整体重写伪造） ----------
+
+
+def test_audit_chain_hmac_signature_detects_forged_chain(session_factory):
+    from app.config import Settings
+    from app.runtime import build_runtime
+
+    settings = Settings(
+        database_url="sqlite://",
+        background_sweeper_enabled=False,
+        audit_chain_hmac_key="super-secret-hmac-key",
+    )
+    runtime = build_runtime(session_factory, settings=settings)
+    with TestClient(
+        create_app(runtime=runtime), headers={"X-Admin-Token": settings.admin_token}
+    ) as client:
+        order_id = _create_flight_order(client)
+        result = client.get(f"/api/orders/{order_id}/receipts/verify").json()
+        assert result["valid"] is True
+        assert result["signature_scheme"] == "hmac-sha256"
+
+        with runtime.session_factory() as session:
+            chain = session.scalars(
+                select(ReceiptAuditChain)
+                .where(ReceiptAuditChain.order_id == order_id)
+                .order_by(ReceiptAuditChain.id)
+            ).first()
+            assert chain.signature and len(chain.signature) == 64
+            chain_id = chain.id
+
+        # 模拟旧数据：去掉签名后校验会按当前密钥补签（兼容启用密钥前的链）
+        with runtime.session_factory.begin() as session:
+            session.get(ReceiptAuditChain, chain_id).signature = None
+        backfilled = client.get(f"/api/orders/{order_id}/receipts/verify").json()
+        assert backfilled["valid"] is True
+        assert backfilled["signatures_backfilled"] == 1
+
+        # 攻击者改回执并重算整条 hash 链，但没有 HMAC 密钥 → 签名不匹配
+        with runtime.session_factory.begin() as session:
+            receipts = session.scalars(
+                select(Receipt).where(Receipt.order_id == order_id).order_by(Receipt.id)
+            ).all()
+            receipts[0].detail = {"forged": True}
+            receipt_by_id = {item.id: item for item in receipts}
+            chains = session.scalars(
+                select(ReceiptAuditChain)
+                .where(ReceiptAuditChain.order_id == order_id)
+                .order_by(ReceiptAuditChain.id)
+            ).all()
+            prev = GENESIS
+            for row in chains:
+                item = receipt_by_id[row.receipt_id]
+                row.prev_hash = prev
+                row.hash = compute_receipt_hash(
+                    prev,
+                    order_id=item.order_id,
+                    action=item.action,
+                    detail=item.detail,
+                    created_at=item.created_at,
+                )
+                prev = row.hash
+                # 攻击者保留旧签名（无法用密钥重算）
+            state = session.get(ReceiptAuditState, f"order:{order_id}")
+            state.head_hash = prev
+        forged = client.get(f"/api/orders/{order_id}/receipts/verify").json()
+        assert forged["valid"] is False
+        assert forged["reason"] == "signature_mismatch"

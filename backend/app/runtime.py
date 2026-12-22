@@ -27,7 +27,7 @@ from app.mock import (
 )
 from app.services.ai_assistant import AIAssistantService
 from app.services.ai_audit import AIAuditService
-from app.services.audit_chain import AuditChainService
+from app.services.audit_chain import AuditChainService, configure_audit_hmac_key
 from app.services.channel_bot import ChannelBotService, FeishuClient
 from app.services.event_bus import EventBus
 from app.services.feishu_notifier import FeishuAppNotifier
@@ -136,7 +136,8 @@ def build_runtime(
         vision = None
     parser = OrderParser(llm)
     order_service = OrderService(session_factory)
-    audit_chain = AuditChainService(session_factory)
+    configure_audit_hmac_key(settings.audit_chain_hmac_key)
+    audit_chain = AuditChainService(session_factory, hmac_key=settings.audit_chain_hmac_key)
     user_service = UserService(session_factory)
     rate_limiter = RateLimiter()
 

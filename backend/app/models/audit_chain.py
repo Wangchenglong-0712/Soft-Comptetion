@@ -27,6 +27,8 @@ class ReceiptAuditChain(Base):
     order_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     prev_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    # 可选 HMAC-SHA256 签名（配置 AUDIT_CHAIN_HMAC_KEY 时写入；旧数据可空，校验时补签）
+    signature: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now_utc, nullable=False)
 
     def __repr__(self) -> str:  # pragma: no cover
