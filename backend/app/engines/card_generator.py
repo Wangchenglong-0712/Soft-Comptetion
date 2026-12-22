@@ -13,10 +13,13 @@ from app.engines.rule_engine import MatchLevel, RuleResult, event_available_quan
 from app.enums import CardStatus, EventType
 from app.models import DelegationOrder, DecisionCard, MonitorEvent
 from app.services.clock import now_utc
+from app.services.flight_fees import passenger_fares_from_event
 from app.services.trip_legs import (
     leg_for_event,
     leg_label,
     leg_remaining,
+    passenger_counts,
+    passenger_mix_present,
     uses_leg_progress,
 )
 
@@ -178,6 +181,18 @@ class CardGenerator:
             if adcode:
                 weather = self._weather.forecast_brief(str(adcode), payload.get("date"))
 
+        breakdown = None
+        if event.get("source") == "flight" and passenger_mix_present(order):
+            adults, children, infants = passenger_counts(order)
+            breakdown = payload.get("passenger_fares")
+            if not isinstance(breakdown, dict) or not breakdown.get("total_price"):
+                breakdown = passenger_fares_from_event(
+                    payload, None, adults=adults, children=children, infants=infants
+                )
+            title += f"（{adults}成人" + (
+                f" + {children}儿童" if children else ""
+            ) + (f" + {infants}婴儿" if infants else "") + "）"
+
         # 真实航班的含税明细（票面价 + 机场建设费 + 燃油附加费）：price 已是含税估算价
         ticket_price = payload.get("ticket_price")
         airport_fee = payload.get("airport_fee")
@@ -201,6 +216,7 @@ class CardGenerator:
                 int(fuel_surcharge) if has_fee_breakdown and fuel_surcharge is not None else None
             ),
             quantity=deal_quantity,
+            passenger_breakdown=breakdown,
             deadline_at=self._now_fn() + timedelta(minutes=self._effective_window()),
             alternatives=alternatives,
             comparisons=comparisons,

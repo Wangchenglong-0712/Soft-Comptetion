@@ -315,6 +315,35 @@ def validate_flight_conditions(
         if flag_value and flag_value not in ("true", "false", "1", "0"):
             raise ValueError(f"{label}约束只能是 true 或 false")
 
+    # 乘客构成（成人/儿童/婴儿）与预算口径
+    has_passenger_keys = any(key in cond for key in ("adults", "children", "infants"))
+    raw_scope = str(cond.get("budget_scope") or "").strip()
+    if raw_scope and raw_scope not in ("per_ticket", "total"):
+        raise ValueError("budget_scope 只能是 per_ticket（按张）或 total（整单总预算）")
+    if raw_scope == "total" and not has_passenger_keys:
+        raise ValueError("设置整单总预算口径时需同时填写乘客构成（adults/children/infants）")
+    if has_passenger_keys:
+        adults_raw = str(cond.get("adults") if cond.get("adults") not in (None, "") else "1").strip()
+        children_raw = str(cond.get("children") if cond.get("children") not in (None, "") else "0").strip()
+        infants_raw = str(cond.get("infants") if cond.get("infants") not in (None, "") else "0").strip()
+        for label, raw, lo, hi in (
+            ("成人数", adults_raw, 1, 99),
+            ("儿童数", children_raw, 0, 99),
+            ("婴儿数", infants_raw, 0, 99),
+        ):
+            if not raw.isdigit() or not (lo <= int(raw) <= hi):
+                raise ValueError(f"{label}需为 {lo}–{hi} 的整数")
+        adults_i, children_i, infants_i = int(adults_raw), int(children_raw), int(infants_raw)
+        if infants_i > adults_i:
+            raise ValueError("婴儿数不能超过成人数（每名成人最多带 1 名不占座婴儿）")
+        if adults_i + children_i > 99:
+            raise ValueError("占座乘客（成人+儿童）不能超过 99 人")
+        cond["adults"] = str(adults_i)
+        cond["children"] = str(children_i)
+        cond["infants"] = str(infants_i)
+        if not raw_scope:
+            cond["budget_scope"] = "total"
+
     # 按委托的通知设置（可选）：免打扰时段（本地小时 0–23，起止需同时配置）与是否允许站外推送
     qs = str(cond.get("quiet_start") or "").strip()
     qe = str(cond.get("quiet_end") or "").strip()
@@ -324,6 +353,9 @@ def validate_flight_conditions(
         for label, raw in (("免打扰开始时间", qs), ("免打扰结束时间", qe)):
             if not raw.isdigit() or not (0 <= int(raw) <= 23):
                 raise ValueError(f"{label}需为 0–23 的整数（本地小时）")
+    priority = str(cond.get("priority") or "").strip().lower()
+    if priority and priority not in ("high", "normal"):
+        raise ValueError("priority 只能是 high 或 normal")
     notify_external = str(cond.get("notify_external") or "").strip().lower()
     if notify_external and notify_external not in ("true", "false", "1", "0"):
         raise ValueError("notify_external 只能是 true 或 false")

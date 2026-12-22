@@ -32,6 +32,15 @@ const actionable = computed(
 )
 
 const total = computed(() => props.card.price * props.card.quantity)
+const passengerBreakdown = computed(() =>
+  props.card.passenger_breakdown && props.card.passenger_breakdown.total_price != null
+    ? props.card.passenger_breakdown
+    : null
+)
+const passengerLines = computed(() => {
+  const lines = (passengerBreakdown.value && passengerBreakdown.value.lines) || []
+  return lines.map((l) => `${l.count} ${l.label} ¥${l.subtotal}`).join(' + ')
+})
 
 // 真实航班：price 为含税估算价（票面价 + 机场建设费 + 燃油附加费），明细字段可空
 const hasFeeBreakdown = computed(() => props.card.ticket_price != null)
@@ -57,13 +66,20 @@ function diffText(c) {
     <h3 class="d-title">{{ card.title }}</h3>
 
     <div class="d-price-row">
-      <div class="d-price">
+      <div v-if="passengerBreakdown" class="d-price">
+        <span class="yen">¥</span>{{ passengerBreakdown.total_price }}<span class="unit">整单估算（{{ passengerBreakdown.passengers.travelers }} 位乘客，占座 {{ passengerBreakdown.passengers.seats }}）</span>
+      </div>
+      <div v-else class="d-price">
         <span class="yen">¥</span>{{ card.price }}<span class="unit">/张 × {{ card.quantity }} 张，共 ¥{{ total }}</span>
       </div>
       <span class="badge blue">官方渠道</span>
     </div>
 
-    <div v-if="hasFeeBreakdown" class="d-fee">
+    <div v-if="passengerBreakdown" class="d-fee">
+      <span class="d-fee-tag">乘客票价估算</span>
+      {{ passengerLines }}（儿童免机建、婴儿免机建燃油；最终以飞猪官方页面为准）
+    </div>
+    <div v-else-if="hasFeeBreakdown" class="d-fee">
       <span class="d-fee-tag">含税估算价</span>
       {{ feeText }}（最终以飞猪官方页面为准）
     </div>

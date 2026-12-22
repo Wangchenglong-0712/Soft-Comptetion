@@ -53,10 +53,12 @@ from app.services.clock import now_utc, shanghai_now, utc_to_local
 from app.services.price_history import airline_matches, offer_matches_leg
 from app.services.receipt_service import record_receipt
 from app.services.trip_legs import (
+    all_trip_dates,
     leg_budget,
     leg_definition,
     leg_definitions,
     leg_remaining,
+    passenger_counts_from_conditions,
     uses_leg_progress,
 )
 from app.services.flight_fees import (
@@ -64,6 +66,7 @@ from app.services.flight_fees import (
     PRICE_BASIS_TICKET,
     FlightFeeRule,
     compute_flight_fees,
+    passenger_fares_from_event,
 )
 from app.services.source_health import CircuitDecision, SourceHealthTracker
 
@@ -541,8 +544,24 @@ class RealFlightPoller:
         re_alert_cooldown_minutes: int = 180,
         notifier=None,
         health_per_route: bool = True,
+        fee_rule: FlightFeeRule | None = None,
+        adaptive_polling: bool = False,
+        base_interval_seconds: float = 1800.0,
+        near_departure_days: int = 3,
+        near_departure_interval_seconds: float = 300.0,
+        high_priority_interval_seconds: float = 600.0,
+        now_fn=None,
     ) -> None:
         self._session_factory = session_factory
+        self._fee_rule = fee_rule or FlightFeeRule()
+        self._adaptive_polling = bool(adaptive_polling)
+        self._base_interval = max(1.0, float(base_interval_seconds))
+        self._near_days = max(1, int(near_departure_days))
+        self._near_interval = max(1.0, float(near_departure_interval_seconds))
+        self._high_interval = max(1.0, float(high_priority_interval_seconds))
+        self._now_fn = now_fn or now_utc
+        self._last_polled: dict[int, datetime] = {}
+        self._last_skipped_not_due = 0
         self._bus = bus
         self._source = source
         self._source_name = source_name
@@ -574,8 +593,11 @@ class RealFlightPoller:
 
     # ---- 巡检主流程 ----
 
-    def poll_once(self) -> dict[str, int]:
-        """巡检入口：同一实例上的并发调用（定时 + 手动）会排队串行执行。"""
+    def poll_once(self, *, force: bool = False) -> dict[str, int]:
+        """巡检入口：同一实例上的并发调用（定时 + 手动）会排队串行执行。
+
+        ``force=True`` 忽略自适应调度（用户主动「立即查价」时立即查全部活跃委托）。
+        """
         with self._lock:
             if self._scheduler_lock is not None:
                 with self._scheduler_lock.hold(
@@ -589,12 +611,81 @@ class RealFlightPoller:
                             "directs": 0,
                             "skipped_locked": True,
                         }
-                    return self._poll_once_locked()
-            return self._poll_once_locked()
+                    return self._poll_once_locked(force=force)
+            return self._poll_once_locked(force=force)
 
-    def _poll_once_locked(self) -> dict[str, int]:
+    def force_poll(self) -> dict[str, int]:
+        """忽略自适应频率限制，立即巡检全部活跃委托（手动刷新/管理端手动巡检用）。"""
+        return self.poll_once(force=True)
+
+    # ---- 自适应轮询频率（临近出发 / 高优先级 / 待付款更快巡检） ----
+
+    def _days_to_next_trip(self, order, now: datetime) -> int | None:
+        today = utc_to_local(now).date()
+        upcoming: list[date_cls] = []
+        for raw in all_trip_dates(order):
+            try:
+                day = date_cls.fromisoformat(str(raw)[:10])
+            except ValueError:
+                continue
+            if day >= today:
+                upcoming.append(day)
+        if not upcoming:
+            return None
+        return (min(upcoming) - today).days
+
+    def _effective_interval_seconds(
+        self, order, now: datetime, base_interval: float | None = None
+    ) -> float:
+        base = max(1.0, float(base_interval if base_interval is not None else self._base_interval))
+        if not self._adaptive_polling:
+            return base
+        interval = base
+        cond = getattr(order, "conditions", None) or {}
+        high_priority = str(cond.get("priority") or "").strip().lower() == "high"
+        if high_priority or getattr(order, "status", None) is OrderStatus.AWAITING_PAYMENT:
+            interval = min(interval, self._high_interval)
+        days_left = self._days_to_next_trip(order, now)
+        if days_left is not None and days_left <= self._near_days:
+            interval = min(interval, self._near_interval)
+        return interval
+
+    def _order_due(self, order, now: datetime, *, force: bool) -> bool:
+        if force or not self._adaptive_polling:
+            return True
+        last = self._last_polled.get(order.id)
+        if last is None:
+            return True
+        elapsed = (now - last).total_seconds()
+        return elapsed >= self._effective_interval_seconds(order, now)
+
+    def _next_sleep_seconds(self, base_interval: float | None = None) -> float:
+        base = max(1.0, float(base_interval if base_interval is not None else self._base_interval))
+        if not self._adaptive_polling:
+            return base
+        now = self._now_fn()
+        try:
+            with self._session_factory() as session:
+                orders = session.scalars(
+                    select(DelegationOrder).where(
+                        DelegationOrder.status.in_(
+                            [OrderStatus.WATCHING, OrderStatus.AWAITING_PAYMENT]
+                        ),
+                        DelegationOrder.category == OrderCategory.FLIGHT,
+                    )
+                ).all()
+                if not orders:
+                    return base
+                return min(self._effective_interval_seconds(order, now, base) for order in orders)
+        except Exception:  # noqa: BLE001
+            logger.exception("计算下次巡检间隔失败（忽略）")
+            return base
+
+    def _poll_once_locked(self, *, force: bool = False) -> dict[str, int]:
         stats = {"queries": 0, "events": 0, "failed": 0, "directs": 0}
-        legs = self._watching_legs()
+        legs = self._watching_legs(force=force)
+        if self._last_skipped_not_due:
+            stats["skipped_not_due"] = self._last_skipped_not_due
         if not legs:
             return stats
 
@@ -724,11 +815,30 @@ class RealFlightPoller:
             eligible: list[dict] = []
             for d in leg["dates"]:
                 for flight in results.get((leg["route"], d)) or []:
-                    if self._eligible(flight, leg):
-                        eligible.append(flight)
+                    if not self._eligible(flight, leg):
+                        continue
+                    enriched = dict(flight)
+                    counts = leg.get("passenger_counts")
+                    if counts:
+                        breakdown = passenger_fares_from_event(
+                            flight,
+                            self._fee_rule,
+                            adults=counts[0],
+                            children=counts[1],
+                            infants=counts[2],
+                        )
+                        enriched["passenger_fares"] = breakdown
+                        enriched["_effective_price"] = (
+                            int(breakdown["total_price"])
+                            if leg.get("budget_scope") == "total"
+                            else int(flight["price"])
+                        )
+                    else:
+                        enriched["_effective_price"] = int(flight["price"])
+                    eligible.append(enriched)
             if not eligible:
                 continue
-            eligible.sort(key=lambda f: f["price"])
+            eligible.sort(key=lambda f: f.get("_effective_price", f["price"]))
             candidate = self._pick_candidate(eligible, leg, now)
             if candidate is None:
                 continue
@@ -736,9 +846,21 @@ class RealFlightPoller:
             key = (leg["route"], d)
             offer_rows = hist_offers.get(key) or []
             if offer_rows:
-                matched_prices = [
-                    int(o.price) for o in offer_rows if offer_matches_leg(o, leg)
-                ]
+                matched_prices = []
+                for o in offer_rows:
+                    if not offer_matches_leg(o, leg):
+                        continue
+                    if leg.get("passenger_counts") and leg.get("budget_scope") == "total":
+                        scaled = passenger_fares_from_event(
+                            {"price": int(o.price)},
+                            self._fee_rule,
+                            adults=leg["passenger_counts"][0],
+                            children=leg["passenger_counts"][1],
+                            infants=leg["passenger_counts"][2],
+                        )
+                        matched_prices.append(int(scaled["total_price"]))
+                    else:
+                        matched_prices.append(int(o.price))
                 hist_low = min(matched_prices) if matched_prices else None
             else:
                 hist_low = hist_lows.get(key)  # 旧库无明细时回退快照口径
@@ -762,6 +884,7 @@ class RealFlightPoller:
                 leg=leg["leg"],
                 trend=trend,
                 health_label=health_label,
+                passenger_fares=candidate.get("passenger_fares"),
             )
             stats["events"] += 1
             hits_by_query[(leg["route"], d)] = hits_by_query.get((leg["route"], d), 0) + 1
@@ -771,7 +894,7 @@ class RealFlightPoller:
                 marks.append(
                     (
                         leg["order_id"],
-                        candidate["price"],
+                        int(candidate.get("_effective_price", candidate["price"])),
                         leg["leg"],
                         d,
                         str(candidate["flight_no"]),
@@ -787,9 +910,11 @@ class RealFlightPoller:
 
     # ---- 委托单 → 蹲守“程”（单程 / 往返两程 / 日期窗口） ----
 
-    def _watching_legs(self) -> list[dict]:
+    def _watching_legs(self, *, force: bool = False) -> list[dict]:
         legs: list[dict] = []
         today_iso = shanghai_now().date().isoformat()
+        now = self._now_fn()
+        skipped_not_due = 0
         with self._session_factory() as session:
             orders = session.scalars(
                 select(DelegationOrder).where(
@@ -799,7 +924,13 @@ class RealFlightPoller:
                     DelegationOrder.category == OrderCategory.FLIGHT,
                 )
             ).all()
+            active_ids: set[int] = set()
             for order in orders:
+                active_ids.add(order.id)
+                if not self._order_due(order, now, force=force):
+                    skipped_not_due += 1
+                    continue
+                self._last_polled[order.id] = now
                 cond = order.conditions or {}
                 defs = leg_definitions(order)
                 route = cond.get("route") or (defs[0]["route"] if defs else None)
@@ -817,6 +948,7 @@ class RealFlightPoller:
                     event_row = session.get(MonitorEvent, latest_card.event_id)
                     if event_row is not None:
                         payment_payload = event_row.payload or {}
+                p_counts = passenger_counts_from_conditions(cond)
                 base = {
                     "order_id": order.id,
                     "budget": leg_budget(order, defs[0]["id"] if defs else None),
@@ -843,6 +975,10 @@ class RealFlightPoller:
                     "changeable": cond.get("changeable"),
                     "awaiting_payment": awaiting_payment,
                     "payment_offer": None,
+                    "passenger_counts": p_counts,
+                    "budget_scope": "total"
+                    if (cond.get("budget_scope") == "total" or p_counts)
+                    else "per_ticket",
                 }
                 if awaiting_payment:
                     # 待付款期间继续盯这一程：跟踪用户正在付款的报价（价格/余票/官方链接）
@@ -919,6 +1055,11 @@ class RealFlightPoller:
                 dates = [d for d in self._window_dates(cond) if d >= today_iso]
                 if dates:
                     legs.append({**base, "leg": None, "route": route, "dates": dates})
+            # 清理已不在活跃状态的委托调度时间，避免无限增长
+            self._last_polled = {
+                oid: ts for oid, ts in self._last_polled.items() if oid in active_ids
+            }
+        self._last_skipped_not_due = skipped_not_due
         return legs
 
     # ---- 待付款期间行情/链接监测 ----
@@ -1216,15 +1357,19 @@ class RealFlightPoller:
         3. 上次卡片超时未确认（不是用户主动拒绝）且冷却时间已过，同一报价可再次提醒。
         用户主动拒绝后同价不重复打扰，只等更低价。
         """
+        def effective_price(flight: dict) -> int:
+            return int(flight.get("_effective_price", flight.get("price") or 0))
+
         budget = leg["budget"]
-        in_budget = [f for f in eligible if budget is None or f["price"] <= budget]
+        in_budget = [f for f in eligible if budget is None or effective_price(f) <= budget]
         if not in_budget:
             return None
-        best = in_budget[0]  # directed: 已按价格升序
+        best = in_budget[0]  # directed: 已按有效价格升序
+        best_price = effective_price(best)
         last = leg["last_price"] if leg["last_leg"] == leg["leg"] else None
         if last is None:
             return best
-        if best["price"] < last:
+        if best_price < last:
             return best
         last_date = leg.get("last_date")
         last_flight = leg.get("last_flight")
@@ -1233,9 +1378,9 @@ class RealFlightPoller:
             changed = True
         if last_flight and str(best.get("flight_no") or "").upper() != str(last_flight).upper():
             changed = True
-        if best["price"] <= last and changed:
+        if best_price <= last and changed:
             return best
-        if best["price"] == last and str(leg.get("last_card_status") or "") == CardStatus.EXPIRED.value:
+        if best_price == last and str(leg.get("last_card_status") or "") == CardStatus.EXPIRED.value:
             last_at = leg.get("last_at")
             current = now or now_utc()
             cooldown_seconds = float(leg.get("cooldown_seconds") or 0)
@@ -1506,6 +1651,7 @@ class RealFlightPoller:
         leg: str | None = None,
         trend: dict | None = None,
         health_label: str | None = None,
+        passenger_fares: dict | None = None,
     ) -> dict:
         payload = {
             "flight_no": flight["flight_no"],
@@ -1557,6 +1703,10 @@ class RealFlightPoller:
         for key in ("ticket_price", "airport_fee", "fuel_surcharge"):
             if flight.get(key) is not None:
                 payload[key] = flight[key]
+        if passenger_fares:
+            payload["passenger_fares"] = passenger_fares
+            payload["total_price"] = int(passenger_fares.get("total_price") or 0)
+            payload["passengers"] = passenger_fares.get("passengers") or {}
         # 目的地城市 adcode：决策卡据此调用高德天气，让真实票价卡也带天气预报
         adcode = route_destination_adcode(route)
         if adcode:
@@ -1590,13 +1740,18 @@ class RealFlightPoller:
         return event
 
     async def run_forever(self, interval_seconds: float) -> None:
-        """后台周期巡检；异常绝不外泄，子进程查询放到线程池避免阻塞事件循环。"""
+        """后台周期巡检；异常绝不外泄，子进程查询放到线程池避免阻塞事件循环。
+
+        开启自适应轮询时，按最短到期间隔动态休眠（临近出发/高优先级委托更快巡检）。
+        """
+        base_interval = max(1.0, float(interval_seconds))
         while True:
             try:
                 await asyncio.to_thread(self.poll_once)
             except Exception:  # noqa: BLE001
                 logger.exception("真实盯票巡检异常，本轮跳过")
-            await asyncio.sleep(interval_seconds)
+            delay = self._next_sleep_seconds(base_interval)
+            await asyncio.sleep(max(1.0, delay))
 
     # ---- 免打扰补发前的实时复核 ----
 
@@ -1637,6 +1792,21 @@ class RealFlightPoller:
             break
         if matched is None:
             return None
+        # 乘客构成订单：复核时按最新票价重算整单总价/分项
+        counts_doc = payload.get("passengers") if isinstance(payload.get("passengers"), dict) else None
+        if not counts_doc and isinstance(payload.get("passenger_fares"), dict):
+            counts_doc = payload["passenger_fares"].get("passengers")
+        if counts_doc:
+            breakdown = passenger_fares_from_event(
+                matched,
+                self._fee_rule,
+                adults=int(counts_doc.get("adults") or 1),
+                children=int(counts_doc.get("children") or 0),
+                infants=int(counts_doc.get("infants") or 0),
+            )
+            payload["passenger_fares"] = breakdown
+            payload["total_price"] = breakdown["total_price"]
+            payload["passengers"] = breakdown["passengers"]
         updated_payload = dict(payload)
         for key in (
             "price",

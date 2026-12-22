@@ -9,12 +9,13 @@ from sqlalchemy.orm import sessionmaker
 
 from app.engines.order_parser import ParsedOrderSpec
 from app.engines.state_machine import transition
-from app.enums import OrderStatus, ReceiptAction
+from app.enums import OrderCategory, OrderStatus, ReceiptAction
 from app.models import DelegationOrder
 from app.services.clock import end_of_day, local_to_utc, now_utc, shanghai_now
 from app.services.receipt_service import record_receipt
 from app.services.order_validation import validate_flight_conditions
 from app.services.text import normalized_match
+from app.services.trip_legs import passenger_seats_from_conditions
 
 # 「一人一单」视为进行中的状态：草稿/蹲守/已触发/执行中/待付款
 ACTIVE_STATUSES = (
@@ -34,7 +35,8 @@ _EDITABLE_CONDITION_KEYS = {
     "airline", "flight_no", "route", "back_date", "back_route", "round_trip",
     "arrive_before", "max_duration_hours", "quiet_start", "quiet_end", "notify_external",
     "back_date_start", "back_date_end", "legs", "min_checked_baggage_kg",
-    "refundable", "changeable",
+    "refundable", "changeable", "adults", "children", "infants", "budget_scope",
+    "priority",
 }
 
 
@@ -76,6 +78,11 @@ class OrderService:
                     f"已有进行中的委托单 #{duplicate.id}（「{duplicate.target}」）"
                 )
 
+            effective_quantity = spec.quantity or 1
+            if spec.category is OrderCategory.FLIGHT:
+                seats = passenger_seats_from_conditions(spec.conditions)
+                if seats is not None:
+                    effective_quantity = seats
             valid_until = spec.valid_until or local_to_utc(
                 end_of_day(shanghai_now().date() + timedelta(days=7))
             )
@@ -84,7 +91,7 @@ class OrderService:
                 target=spec.target,
                 category=spec.category,
                 conditions=dict(spec.conditions),
-                quantity=spec.quantity or 1,
+                quantity=effective_quantity,
                 budget_max=spec.budget_max,
                 alternatives=list(spec.alternatives),
                 valid_until=valid_until,
@@ -295,6 +302,10 @@ class OrderService:
                     )
                 except ValueError as exc:
                     raise OrderEditError(str(exc)) from exc
+                seats = passenger_seats_from_conditions(order.conditions)
+                if seats is not None and seats != order.quantity:
+                    changes["quantity"] = [order.quantity, seats]
+                    order.quantity = seats
 
             # 改单后重新校验「一人一单」：不能改成与同用户另一张进行中委托单相同的目标 + 日期
             spec_like = ParsedOrderSpec(

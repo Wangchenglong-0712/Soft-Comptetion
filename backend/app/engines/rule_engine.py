@@ -11,7 +11,15 @@ from enum import Enum
 
 from app.models import DelegationOrder
 from app.services.clock import now_utc
-from app.services.trip_legs import leg_budget, leg_for_event, leg_remaining
+from app.services.flight_fees import passenger_fares_from_event, summarize_passenger_fares
+from app.services.trip_legs import (
+    budget_scope,
+    leg_budget,
+    leg_for_event,
+    leg_remaining,
+    passenger_counts,
+    passenger_mix_present,
+)
 
 
 class MatchLevel(str, Enum):
@@ -60,14 +68,36 @@ class RuleEngine:
         if self._now_fn() > order.valid_until:
             violations.append("委托单已过有效期")
 
-        # 3. 预算（单件；订单未设预算或事件无价格则跳过；多程支持按程预算覆盖）
+        # 3. 预算（默认按张；乘客构成/总预算口径下按整单估算总价比较）
         price = payload.get("price")
+        is_flight = event.get("source") == "flight"
         budget_limit = (
             leg_budget(order, leg_for_event(order, payload))
-            if event.get("source") == "flight"
+            if is_flight
             else getattr(order, "budget_max", None)
         )
-        if price is not None and budget_limit is not None:
+        total_budget_mode = is_flight and budget_scope(order) == "total"
+        effective_price = price
+        if total_budget_mode:
+            adults, children, infants = passenger_counts(order)
+            breakdown = payload.get("passenger_fares")
+            if not isinstance(breakdown, dict) or not breakdown.get("total_price"):
+                breakdown = passenger_fares_from_event(
+                    payload, None, adults=adults, children=children, infants=infants
+                )
+            effective_price = int(breakdown.get("total_price") or 0)
+            if budget_limit is not None:
+                if effective_price > budget_limit:
+                    violations.append(
+                        f"超出总预算: 估算总价 ¥{effective_price} > 上限 ¥{budget_limit}"
+                    )
+                else:
+                    reasons.append(
+                        f"{summarize_passenger_fares(breakdown)}，在你的总预算 ¥{budget_limit} 内"
+                    )
+            if payload.get("passenger_fares") is None:
+                payload = {**payload, "passenger_fares": breakdown}
+        elif price is not None and budget_limit is not None:
             if price > budget_limit:
                 violations.append(f"超出预算: ¥{price} > 上限 ¥{budget_limit}")
             else:
@@ -77,10 +107,10 @@ class RuleEngine:
                 else:
                     reasons.append(f"¥{price}，正好卡在你的预算内")
 
-        # 4. 数量（部分满足也放行，由决策卡给用户选择）
+        # 4. 数量（部分满足也放行，由决策卡给用户选择；含儿童/婴儿的整单不接受拆座）
         available = event_available_quantity(event)
         needed = order.quantity
-        if event.get("source") == "flight":
+        if is_flight:
             remaining = leg_remaining(order, leg_for_event(order, payload))
             if remaining > 0:
                 needed = remaining
@@ -88,6 +118,12 @@ class RuleEngine:
         if available >= needed:
             match_level = MatchLevel.FULL
             reasons.append(f"余票充足（能买 {available} {unit}，你要 {needed} {unit}）")
+        elif available > 0 and is_flight and passenger_mix_present(order):
+            match_level = MatchLevel.NONE
+            violations.append(
+                f"余票不足: 需要 {needed} 个座位（成人+儿童），当前仅 {available} {unit}，"
+                "带儿童/婴儿的订单不支持拆座部分成交"
+            )
         elif available > 0:
             match_level = MatchLevel.PARTIAL
             reasons.append(f"余票不多：仅剩 {available} {unit}，你要 {needed} {unit}（可以先订这些）")
@@ -136,15 +172,18 @@ class RuleEngine:
 
         # 6. 价格趋势（真实巡检带来的记忆：比上次便宜 / 近 7 天最低）
         trend = payload.get("trend") or {}
+        trend_price = effective_price
         if isinstance(trend, dict):
             prev = trend.get("prev_price")
-            if price is not None and isinstance(prev, (int, float)) and price < prev:
-                reasons.append(f"比上次通知便宜 ¥{int(prev - price)}（上次 ¥{int(prev)}）")
+            if trend_price is not None and isinstance(prev, (int, float)) and trend_price < prev:
+                reasons.append(
+                    f"比上次通知便宜 ¥{int(prev - trend_price)}（上次 ¥{int(prev)}）"
+                )
             hist_low = trend.get("hist_low")
-            if price is not None and isinstance(hist_low, (int, float)):
-                if price < hist_low:
+            if trend_price is not None and isinstance(hist_low, (int, float)):
+                if trend_price < hist_low:
                     reasons.append(f"打破了近 7 天最低价（之前最低 ¥{int(hist_low)}）")
-                elif price == hist_low:
+                elif trend_price == hist_low:
                     reasons.append("平了近 7 天的最低价")
 
         return RuleResult(

@@ -27,6 +27,7 @@ export const CONDITION_ORDER = [
   'time_pref', 'direct_only', 'cabin',
   'airline', 'flight_no', 'arrive_before', 'max_duration_hours',
   'min_checked_baggage_kg', 'refundable', 'changeable',
+  'adults', 'children', 'infants', 'budget_scope', 'priority',
   'quiet_start', 'quiet_end', 'notify_external', 'live_only', 'legs',
 ]
 
@@ -48,6 +49,14 @@ export const CONDITION_LABEL = {
   flight_no: '航班号',
   arrive_before: '最晚到达',
   max_duration_hours: '最长总时长',
+  min_checked_baggage_kg: '免费托运行李额',
+  refundable: '可退票',
+  changeable: '可改签',
+  adults: '成人',
+  children: '儿童',
+  infants: '婴儿',
+  budget_scope: '预算口径',
+  priority: '优先级',
   quiet_start: '免打扰开始(点)',
   quiet_end: '免打扰结束(点)',
   notify_external: '允许站外提醒',
@@ -76,6 +85,9 @@ export function formatConditionValue(key, raw) {
   if (key === 'max_duration_hours') return `全程 ≤${value} 小时`
   if (key === 'min_checked_baggage_kg') return `免费托运 ≥${value}kg`
   if (key === 'refundable' || key === 'changeable') return value === 'true' ? '要求' : '不限'
+  if (key === 'adults' || key === 'children' || key === 'infants') return `${value} 人`
+  if (key === 'budget_scope') return value === 'total' ? '整单总预算' : '按张预算'
+  if (key === 'priority') return value === 'high' ? '高优先级' : '普通'
   if (key === 'quiet_start' || key === 'quiet_end') return `${value} 点`
   if (key === 'notify_external') return value === 'false' ? '仅站内提醒' : '允许站外提醒'
   return value
@@ -105,6 +117,12 @@ export function prefParts(c) {
   if (c.min_checked_baggage_kg) parts.push(`托运≥${c.min_checked_baggage_kg}kg`)
   if (c.refundable === 'true') parts.push('可退票')
   if (c.changeable === 'true') parts.push('可改签')
+  if (c.adults != null || c.children != null || c.infants != null) {
+    const a = Number(c.adults || 1), ch = Number(c.children || 0), inf = Number(c.infants || 0)
+    if (a !== 1 || ch > 0 || inf > 0) {
+      parts.push(`${a}成人` + (ch ? `+${ch}儿童` : '') + (inf ? `+${inf}婴儿` : ''))
+    }
+  }
   return parts
 }
 

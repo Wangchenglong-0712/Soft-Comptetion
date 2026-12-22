@@ -243,6 +243,12 @@ def build_runtime(
         fuel_short=settings.flight_fuel_surcharge_short,
         fuel_long=settings.flight_fuel_surcharge_long,
         distance_threshold_km=settings.flight_fuel_distance_threshold_km,
+        child_ticket_factor=settings.flight_child_ticket_factor,
+        infant_ticket_factor=settings.flight_infant_ticket_factor,
+        child_fuel_factor=settings.flight_child_fuel_factor,
+        infant_fuel_factor=settings.flight_infant_fuel_factor,
+        child_airport_fee=settings.flight_child_airport_fee,
+        infant_airport_fee=settings.flight_infant_airport_fee,
     )
     price_basis = PRICE_BASIS_FINAL if settings.flight_fare_include_fees else PRICE_BASIS_TICKET
 
@@ -319,6 +325,12 @@ def build_runtime(
             re_alert_cooldown_minutes=settings.re_alert_cooldown_minutes,
             notifier=notifier,
             health_per_route=settings.source_health_per_route_enabled,
+            fee_rule=fee_rule,
+            adaptive_polling=settings.real_flight_adaptive_polling_enabled,
+            base_interval_seconds=settings.real_flight_interval_seconds,
+            near_departure_days=settings.real_flight_near_departure_days,
+            near_departure_interval_seconds=settings.real_flight_near_departure_interval_seconds,
+            high_priority_interval_seconds=settings.real_flight_high_priority_interval_seconds,
         )
         # 免打扰时段暂存事件在早上补发前先复核实时行情（售罄/涨价/已起飞则不推旧卡）
         monitor_engine.set_event_revalidator(real_flight_poller.revalidate_event)

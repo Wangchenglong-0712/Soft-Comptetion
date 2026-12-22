@@ -90,6 +90,11 @@ class Settings(BaseSettings):
     # 真实盯票（飞猪 FlyAI CLI，dasai 环境内全局 npm 包）
     real_flight_enabled: bool = False
     real_flight_interval_seconds: float = Field(default=1800.0, gt=0, le=86400.0)
+    # 自适应轮询：临近出发（≤N 天）或高优先级委托按更短周期巡检，其余仍按基础周期
+    real_flight_adaptive_polling_enabled: bool = True
+    real_flight_near_departure_days: int = Field(default=3, ge=1, le=14)
+    real_flight_near_departure_interval_seconds: float = Field(default=300.0, gt=0, le=86400.0)
+    real_flight_high_priority_interval_seconds: float = Field(default=600.0, gt=0, le=86400.0)
     flyai_cli_path: str = "C:/miniconda3/envs/dasai/flyai.cmd"
     # 可选第二真实数据源（通用 HTTP JSON 适配器；主源失败时自动故障切换）
     flight_secondary_source_enabled: bool = False
@@ -108,6 +113,13 @@ class Settings(BaseSettings):
     flight_fuel_surcharge_short: int = Field(default=80, ge=0, le=5000)
     flight_fuel_surcharge_long: int = Field(default=150, ge=0, le=5000)
     flight_fuel_distance_threshold_km: int = Field(default=800, ge=1, le=10000)
+    # 儿童/婴儿票价与税费估算（国内航线公开规则近似，可按航司/政策调整）
+    flight_child_ticket_factor: float = Field(default=0.5, ge=0.0, le=1.0)
+    flight_infant_ticket_factor: float = Field(default=0.1, ge=0.0, le=1.0)
+    flight_child_fuel_factor: float = Field(default=0.5, ge=0.0, le=1.0)
+    flight_infant_fuel_factor: float = Field(default=0.0, ge=0.0, le=1.0)
+    flight_child_airport_fee: int = Field(default=0, ge=0, le=1000)
+    flight_infant_airport_fee: int = Field(default=0, ge=0, le=1000)
 
     # 数据源健康度与熔断（W3 创新点 15）：连续失败 / 窗口失败率触发 open，退避按巡检周期 1×/2×/4×
     source_health_enabled: bool = True

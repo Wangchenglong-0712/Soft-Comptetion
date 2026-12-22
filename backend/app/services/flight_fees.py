@@ -27,13 +27,25 @@ EARTH_RADIUS_KM = 6371.0
 
 @dataclass(frozen=True)
 class FlightFeeRule:
-    """含税费用规则（金额单位：元）。默认值 = 2026-12-05 起国内航线成人标准。"""
+    """含税费用规则（金额单位：元）。默认值 = 2026-12-05 起国内航线成人标准。
+
+    儿童/婴儿按公开规则近似建模（仅作预算估算，最终以官方页面为准）：
+    - 儿童（2–12 岁）：票面价按成人票面价 50%，免机场建设费，燃油附加费按成人 50%；
+    - 婴儿（<2 岁，不占座）：票面价按成人票面价 10%，免机场建设费与燃油附加费。
+    可通过环境变量调整上述比例/费用（航司与航线可能不同）。
+    """
 
     include_fees: bool = True
     airport_fee: int = 50
     fuel_short: int = 80
     fuel_long: int = 150
     distance_threshold_km: int = 800
+    child_ticket_factor: float = 0.5
+    infant_ticket_factor: float = 0.1
+    child_fuel_factor: float = 0.5
+    infant_fuel_factor: float = 0.0
+    child_airport_fee: int = 0
+    infant_airport_fee: int = 0
 
 
 DEFAULT_FEE_RULE = FlightFeeRule()
@@ -190,3 +202,148 @@ def fee_breakdown_text(ticket_price: int, airport_fee: int, fuel_surcharge: int)
         f"票面价 ¥{int(ticket_price)} + 机场建设费 ¥{int(airport_fee)}"
         f" + 燃油附加费 ¥{int(fuel_surcharge)}"
     )
+
+
+# ---------- 乘客类型（成人/儿童/婴儿）票价与税费估算 ----------
+
+
+@dataclass(frozen=True)
+class PassengerCounts:
+    adults: int = 1
+    children: int = 0
+    infants: int = 0
+
+    @property
+    def travelers(self) -> int:
+        return self.adults + self.children + self.infants
+
+    @property
+    def seats(self) -> int:
+        """占座人数：婴儿不占座（lap infant）。"""
+        return self.adults + self.children
+
+    @property
+    def has_dependents(self) -> bool:
+        return self.children > 0 or self.infants > 0
+
+
+def _round_yuan(value: float) -> int:
+    return max(0, int(round(value)))
+
+
+def _assemble_passenger_fares(
+    adult_ticket: int,
+    adult_airport: int,
+    adult_fuel: int,
+    rule: FlightFeeRule,
+    adults: int,
+    children: int,
+    infants: int,
+) -> dict:
+    adults = max(1, int(adults or 1))
+    children = max(0, int(children or 0))
+    infants = max(0, int(infants or 0))
+    if rule.include_fees:
+        child_ticket = _round_yuan(adult_ticket * rule.child_ticket_factor)
+        child_airport = max(0, int(rule.child_airport_fee))
+        child_fuel = _round_yuan(adult_fuel * rule.child_fuel_factor)
+        infant_ticket = _round_yuan(adult_ticket * rule.infant_ticket_factor)
+        infant_airport = max(0, int(rule.infant_airport_fee))
+        infant_fuel = _round_yuan(adult_fuel * rule.infant_fuel_factor)
+    else:
+        child_ticket = _round_yuan(adult_ticket * rule.child_ticket_factor)
+        child_airport = child_fuel = 0
+        infant_ticket = _round_yuan(adult_ticket * rule.infant_ticket_factor)
+        infant_airport = infant_fuel = 0
+
+    lines: list[dict] = []
+
+    def add_line(kind: str, label: str, count: int, ticket: int, airport: int, fuel: int):
+        if count <= 0:
+            return
+        unit_final = ticket + airport + fuel
+        lines.append(
+            {
+                "type": kind,
+                "label": label,
+                "count": count,
+                "unit_ticket_price": ticket,
+                "unit_airport_fee": airport,
+                "unit_fuel_surcharge": fuel,
+                "unit_final_price": unit_final,
+                "subtotal": unit_final * count,
+            }
+        )
+
+    add_line("adult", "成人", adults, adult_ticket, adult_airport, adult_fuel)
+    add_line("child", "儿童", children, child_ticket, child_airport, child_fuel)
+    add_line("infant", "婴儿", infants, infant_ticket, infant_airport, infant_fuel)
+    total_ticket = sum(line["unit_ticket_price"] * line["count"] for line in lines)
+    total_airport = sum(line["unit_airport_fee"] * line["count"] for line in lines)
+    total_fuel = sum(line["unit_fuel_surcharge"] * line["count"] for line in lines)
+    return {
+        "passengers": {
+            "adults": adults,
+            "children": children,
+            "infants": infants,
+            "seats": adults + children,
+            "travelers": adults + children + infants,
+        },
+        "lines": lines,
+        "total_ticket_price": total_ticket,
+        "total_airport_fee": total_airport,
+        "total_fuel_surcharge": total_fuel,
+        "total_price": total_ticket + total_airport + total_fuel,
+        "currency": "CNY",
+    }
+
+
+def compute_passenger_fares(
+    ticket_price: int,
+    segments: list[tuple[str | None, str | None]] | None = None,
+    rule: FlightFeeRule | None = None,
+    *,
+    adults: int = 1,
+    children: int = 0,
+    infants: int = 0,
+) -> dict:
+    """按乘客构成估算总票价与税费（元），返回可序列化 dict。"""
+    rule = rule or DEFAULT_FEE_RULE
+    base = compute_flight_fees(ticket_price, segments, rule)
+    return _assemble_passenger_fares(
+        base.ticket_price, base.airport_fee, base.fuel_surcharge, rule, adults, children, infants
+    )
+
+
+def passenger_fares_from_event(
+    payload: dict,
+    rule: FlightFeeRule | None = None,
+    *,
+    adults: int = 1,
+    children: int = 0,
+    infants: int = 0,
+) -> dict:
+    """基于事件 payload 的成人价/含税明细，估算含儿童/婴儿的整单总价。"""
+    rule = rule or DEFAULT_FEE_RULE
+    if payload.get("ticket_price") is not None:
+        ticket = int(payload.get("ticket_price") or 0)
+        airport = int(payload.get("airport_fee") or 0)
+        fuel = int(payload.get("fuel_surcharge") or 0)
+    else:
+        # 无税费明细（Mock/旧事件）：把 price 当作唯一票面成本，附加费按 0 处理
+        ticket, airport, fuel = int(payload.get("price") or 0), 0, 0
+    if not rule.include_fees:
+        airport, fuel = 0, 0
+    return _assemble_passenger_fares(
+        ticket, airport, fuel, rule, adults, children, infants
+    )
+
+
+def summarize_passenger_fares(breakdown: dict) -> str:
+    """人话摘要：2 成人 + 1 儿童 + 1 婴儿，共 ¥xxxx（成人 ¥x + 儿童 ¥y + 婴儿 ¥z）。"""
+    if not breakdown:
+        return ""
+    parts = []
+    for line in breakdown.get("lines") or []:
+        parts.append(f"{line['count']} {line['label']} ¥{line['subtotal']}")
+    return f"估算总价 ¥{breakdown.get('total_price', 0)}（{' + '.join(parts)}）"

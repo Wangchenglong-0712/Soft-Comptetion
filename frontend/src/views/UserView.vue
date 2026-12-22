@@ -109,6 +109,9 @@ function emptyCreateForm() {
     ],
     budget: '',
     quantity: 1,
+    adults: 1,
+    children: 0,
+    infants: 0,
     timePref: '',
     directOnly: false,
     cabin: '',
@@ -122,6 +125,7 @@ function emptyCreateForm() {
     quietStart: '',
     quietEnd: '',
     notifyExternal: true,
+    priorityHigh: false,
     validUntil: addDaysIso(today, 7),
   }
 }
@@ -138,6 +142,9 @@ function emptyEditForm() {
     backDateEnd: '',
     budget: '',
     quantity: 1,
+    adults: 1,
+    children: 0,
+    infants: 0,
     timePref: '',
     directOnly: false,
     cabin: '',
@@ -151,9 +158,39 @@ function emptyEditForm() {
     quietStart: '',
     quietEnd: '',
     notifyExternal: true,
+    priorityHigh: false,
     validUntil: '',
   }
 }
+
+function passengerMixOf(form) {
+  const adults = Number(form.adults ?? 1)
+  const children = Number(form.children ?? 0)
+  const infants = Number(form.infants ?? 0)
+  if (!Number.isInteger(adults) || adults < 1 || adults > 99) throw new Error('成人数需为 1–99 的整数')
+  if (!Number.isInteger(children) || children < 0 || children > 99) throw new Error('儿童数需为 0–99 的整数')
+  if (!Number.isInteger(infants) || infants < 0 || infants > 99) throw new Error('婴儿数需为 0–99 的整数')
+  if (infants > adults) throw new Error('婴儿数不能超过成人数（每名成人最多带 1 名不占座婴儿）')
+  if (adults + children > 99) throw new Error('占座乘客（成人+儿童）不能超过 99 人')
+  const seats = adults + children
+  const active = adults !== 1 || children > 0 || infants > 0
+  return { adults, children, infants, seats, active }
+}
+
+const createPassengerMix = computed(() => {
+  try {
+    return passengerMixOf(createForm)
+  } catch {
+    return { adults: 1, children: 0, infants: 0, seats: 1, active: false }
+  }
+})
+const editPassengerMix = computed(() => {
+  try {
+    return passengerMixOf(editForm)
+  } catch {
+    return { adults: 1, children: 0, infants: 0, seats: 1, active: false }
+  }
+})
 
 function addCreateLeg() {
   if (createForm.legs.length >= 4) return
@@ -854,11 +891,17 @@ const createSummary = computed(() => {
     parts.push(`免打扰 ${f.quietStart}–${f.quietEnd} 点`)
   }
   if (f.notifyExternal === false) parts.push('仅站内提醒')
+  if (f.priorityHigh) parts.push('高优先级巡检')
+  let mix = { active: false, adults: 1, children: 0, infants: 0, seats: 1 }
+  try { mix = passengerMixOf(f) } catch { /* 输入校验时提示 */ }
+  if (mix.active) {
+    parts.push(`${mix.adults}成人` + (mix.children ? `+${mix.children}儿童` : '') + (mix.infants ? `+${mix.infants}婴儿` : ''))
+  }
   if (f.tripType !== 'multicity') {
-    parts.push(`${f.quantity || '—'} 张`)
-    parts.push(f.budget !== '' && f.budget != null ? `预算 ¥${f.budget}/张` : '不限预算')
+    parts.push(`${mix.active ? mix.seats : (f.quantity || '—')} 张`)
+    parts.push(f.budget !== '' && f.budget != null ? (mix.active ? `总预算 ¥${f.budget}` : `预算 ¥${f.budget}/张`) : (mix.active ? '整单不限预算' : '不限预算'))
   } else {
-    parts.push(f.budget !== '' && f.budget != null ? `默认预算 ¥${f.budget}/张` : '每程默认不限预算')
+    parts.push(f.budget !== '' && f.budget != null ? (mix.active ? `每程总预算 ¥${f.budget}` : `默认预算 ¥${f.budget}/张`) : '每程默认不限预算')
   }
   return parts.join(' · ')
 })
@@ -899,8 +942,17 @@ function buildCreateSpec() {
   const quantity = parseQuantity(f.quantity)
   const budget = parseBudget(f.budget)
   const validUntil = validUntilToIso(f.validUntil)
+  const mix = passengerMixOf(f)
   // live_only：真实模式标记——只接受真实飞猪数据源事件，绝不落到 Mock 演示订单
   const conditions = { live_only: 'true' }
+  let effectiveQuantity = quantity
+  if (mix.active) {
+    conditions.adults = String(mix.adults)
+    conditions.children = String(mix.children)
+    conditions.infants = String(mix.infants)
+    conditions.budget_scope = 'total'
+    effectiveQuantity = mix.seats
+  }
   let target = ''
   let route = ''
   if (f.tripType === 'multicity') {
@@ -1015,11 +1067,12 @@ function buildCreateSpec() {
     conditions.quiet_end = qe
   }
   if (f.notifyExternal === false) conditions.notify_external = 'false'
+  if (f.priorityHigh) conditions.priority = 'high'
   return {
     target,
     category: 'flight',
     conditions,
-    quantity,
+    quantity: effectiveQuantity,
     budget_max: budget,
     alternatives: [],
     raw_text: '',
@@ -1245,9 +1298,13 @@ function openEdit(order) {
     editForm.minBaggageKg = c.min_checked_baggage_kg || ''
     editForm.refundable = c.refundable === 'true'
     editForm.changeable = c.changeable === 'true'
+    editForm.adults = Number(c.adults || 1)
+    editForm.children = Number(c.children || 0)
+    editForm.infants = Number(c.infants || 0)
     editForm.quietStart = c.quiet_start || ''
     editForm.quietEnd = c.quiet_end || ''
     editForm.notifyExternal = c.notify_external !== 'false'
+    editForm.priorityHigh = c.priority === 'high'
   } else {
     editForm.date = c.date || ''
   }
@@ -1270,6 +1327,7 @@ function formatChanges(changes) {
     arrive_before: '最晚到达', max_duration_hours: '最长总时长(小时)',
     min_checked_baggage_kg: '免费托运行李额(kg)', refundable: '可退票', changeable: '可改签',
     back_date_start: '回程起始日', back_date_end: '回程结束日',
+    adults: '成人数', children: '儿童数', infants: '婴儿数', budget_scope: '预算口径',
   }
   const val = (k, v) => {
     if (v === null || v === undefined) return '不限'
@@ -1290,6 +1348,7 @@ function buildEditPatch() {
   const patch = {}
   const today = localToday()
   const isMultiLeg = Array.isArray(c.legs) && c.legs.length >= 2
+  let quantityOverride = null
   if (order.category === 'flight') {
     if (isMultiLeg) {
       // 多程行程的航线/日期请在取消后重新新建；此处仅编辑偏好、预算、通知等条件
@@ -1395,6 +1454,20 @@ function buildEditPatch() {
     if (wantRefundable !== String(c.refundable || '')) patch.refundable = wantRefundable || null
     const wantChangeable = editForm.changeable ? 'true' : ''
     if (wantChangeable !== String(c.changeable || '')) patch.changeable = wantChangeable || null
+    const editMix = passengerMixOf(editForm)
+    const hadPassengerMix = c.adults != null || c.children != null || c.infants != null
+    if (editMix.active) {
+      if (String(editMix.adults) !== String(c.adults ?? '')) patch.adults = String(editMix.adults)
+      if (String(editMix.children) !== String(c.children ?? '')) patch.children = String(editMix.children)
+      if (String(editMix.infants) !== String(c.infants ?? '')) patch.infants = String(editMix.infants)
+      if (c.budget_scope !== 'total') patch.budget_scope = 'total'
+      quantityOverride = editMix.seats
+    } else if (hadPassengerMix) {
+      patch.adults = null
+      patch.children = null
+      patch.infants = null
+      if (c.budget_scope) patch.budget_scope = null
+    }
     const qs = String(editForm.quietStart ?? '').trim()
     const qe = String(editForm.quietEnd ?? '').trim()
     if ((qs !== '' || qe !== '') && (qs === '' || qe === '')) {
@@ -1411,6 +1484,9 @@ function buildEditPatch() {
     const externalAllowed = editForm.notifyExternal !== false
     const origExternal = c.notify_external !== 'false'
     if (externalAllowed !== origExternal) patch.notify_external = externalAllowed ? null : 'false'
+    const highPriority = editForm.priorityHigh === true
+    const origHigh = c.priority === 'high'
+    if (highPriority !== origHigh) patch.priority = highPriority ? 'high' : null
   } else {
     if (!editForm.date) throw new Error('请选择日期')
     if (editForm.date < today) throw new Error('日期不能早于今天')
@@ -1418,7 +1494,7 @@ function buildEditPatch() {
   }
   const budget = parseBudget(editForm.budget)
   if ((order.budget_max ?? null) !== budget) patch.budget_max = budget
-  const quantity = parseQuantity(editForm.quantity)
+  const quantity = quantityOverride != null ? quantityOverride : parseQuantity(editForm.quantity)
   if (Number(order.quantity) !== quantity) patch.quantity = quantity
   if (!editForm.validUntil) throw new Error('请选择有效期')
   if (editForm.validUntil !== localDateFromUtcIso(order.valid_until_utc)) {
@@ -1505,6 +1581,10 @@ function applyDraftSpecToForm(spec) {
     createForm.quietEnd = String(c.quiet_end)
   }
   if (c.notify_external === 'false') createForm.notifyExternal = false
+  if (c.priority === 'high') createForm.priorityHigh = true
+  if (c.adults) createForm.adults = Number(c.adults)
+  if (c.children) createForm.children = Number(c.children)
+  if (c.infants) createForm.infants = Number(c.infants)
   if (spec.budget_max != null) createForm.budget = String(spec.budget_max)
   if (spec.quantity != null) createForm.quantity = Number(spec.quantity)
   const validDate = localDateFromUtcIso(spec.valid_until)
@@ -2419,11 +2499,28 @@ onUnmounted(() => {
           </div>
 
           <div class="form-block">
-            <div class="form-block-title">预算与数量</div>
+            <div class="form-block-title">乘客构成与预算</div>
+            <div class="form-grid three" style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px">
+              <div class="field">
+                <label for="f-adults">成人（≥1）</label>
+                <input id="f-adults" v-model.number="createForm.adults" type="number" inputmode="numeric" min="1" max="99" step="1" />
+              </div>
+              <div class="field">
+                <label for="f-children">儿童（2–12 岁）</label>
+                <input id="f-children" v-model.number="createForm.children" type="number" inputmode="numeric" min="0" max="99" step="1" />
+              </div>
+              <div class="field">
+                <label for="f-infants">婴儿（<2 岁不占座）</label>
+                <input id="f-infants" v-model.number="createForm.infants" type="number" inputmode="numeric" min="0" max="99" step="1" />
+              </div>
+            </div>
+            <p v-if="createPassengerMix.active" class="form-hint">
+              共 {{ createPassengerMix.adults }} 成人 + {{ createPassengerMix.children }} 儿童 + {{ createPassengerMix.infants }} 婴儿（占座 {{ createPassengerMix.seats }} 人）；预算按<b>整单估算总价</b>比较：成人全价 + 儿童 50% + 婴儿 10%，儿童免机建、婴儿免机建燃油（实际以官方页面为准）。
+            </p>
             <div class="form-grid two">
               <div class="field">
-                <label for="f-budget">每张预算上限（元）</label>
-                <input id="f-budget" v-model="createForm.budget" type="number" inputmode="numeric" min="1" step="1" placeholder="留空 = 不限预算" />
+                <label for="f-budget">{{ createPassengerMix.active ? '整单总预算上限（元）' : '每张预算上限（元）' }}</label>
+                <input id="f-budget" v-model="createForm.budget" type="number" inputmode="numeric" min="1" step="1" :placeholder="createPassengerMix.active ? '留空 = 整单不限预算' : '留空 = 不限预算'" />
                 <div class="quick-chips">
                   <button
                     v-for="b in QUICK_BUDGETS"
@@ -2437,8 +2534,8 @@ onUnmounted(() => {
                 <p class="form-hint">预算按<b>含税估算价</b>比较：票面价 + 机场建设费 + 燃油附加费（以飞猪官方页面为准）。</p>
               </div>
               <div class="field">
-                <label for="f-qty">需要几张</label>
-                <input id="f-qty" v-model.number="createForm.quantity" type="number" inputmode="numeric" min="1" max="99" step="1" />
+                <label for="f-qty">需要几张{{ createPassengerMix.active ? '（由乘客构成自动计算）' : '' }}</label>
+                <input id="f-qty" v-model.number="createForm.quantity" type="number" inputmode="numeric" min="1" max="99" step="1" :disabled="createPassengerMix.active" :value="createPassengerMix.active ? createPassengerMix.seats : createForm.quantity" />
               </div>
             </div>
           </div>
@@ -2516,6 +2613,10 @@ onUnmounted(() => {
           <label class="check-row">
             <input v-model="createForm.notifyExternal" type="checkbox" />
             <span>允许站外提醒（Webhook / 飞书私聊；关闭后仅站内 WS 与页面提醒）</span>
+          </label>
+          <label class="check-row">
+            <input v-model="createForm.priorityHigh" type="checkbox" />
+            <span>高优先级巡检（更短轮询间隔，适合限时/稀缺票；临近出发会自动加快）</span>
           </label>
         </div>
 
@@ -2610,16 +2711,33 @@ onUnmounted(() => {
           </div>
 
           <div class="form-block">
-            <div class="form-block-title">预算与数量</div>
+            <div class="form-block-title">乘客构成与预算</div>
+            <div class="form-grid three" style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px">
+              <div class="field">
+                <label for="e-adults">成人（≥1）</label>
+                <input id="e-adults" v-model.number="editForm.adults" type="number" inputmode="numeric" min="1" max="99" step="1" />
+              </div>
+              <div class="field">
+                <label for="e-children">儿童（2–12 岁）</label>
+                <input id="e-children" v-model.number="editForm.children" type="number" inputmode="numeric" min="0" max="99" step="1" />
+              </div>
+              <div class="field">
+                <label for="e-infants">婴儿（<2 岁不占座）</label>
+                <input id="e-infants" v-model.number="editForm.infants" type="number" inputmode="numeric" min="0" max="99" step="1" />
+              </div>
+            </div>
+            <p v-if="editPassengerMix.active" class="form-hint">
+              共 {{ editPassengerMix.adults }} 成人 + {{ editPassengerMix.children }} 儿童 + {{ editPassengerMix.infants }} 婴儿（占座 {{ editPassengerMix.seats }} 人）；预算按整单估算总价比较。
+            </p>
             <div class="form-grid two">
               <div class="field">
-                <label for="e-budget">每张预算上限（元）</label>
-                <input id="e-budget" v-model="editForm.budget" type="number" inputmode="numeric" min="1" step="1" placeholder="留空 = 不限预算" />
+                <label for="e-budget">{{ editPassengerMix.active ? '整单总预算上限（元）' : '每张预算上限（元）' }}</label>
+                <input id="e-budget" v-model="editForm.budget" type="number" inputmode="numeric" min="1" step="1" :placeholder="editPassengerMix.active ? '留空 = 整单不限预算' : '留空 = 不限预算'" />
                 <p class="form-hint">按含税估算价比较（票面价 + 机场建设费 + 燃油附加费）。</p>
               </div>
               <div class="field">
-                <label for="e-qty">需要几张</label>
-                <input id="e-qty" v-model.number="editForm.quantity" type="number" inputmode="numeric" min="1" max="99" step="1" />
+                <label for="e-qty">需要几张{{ editPassengerMix.active ? '（由乘客构成自动计算）' : '' }}</label>
+                <input id="e-qty" v-model.number="editForm.quantity" type="number" inputmode="numeric" min="1" max="99" step="1" :disabled="editPassengerMix.active" :value="editPassengerMix.active ? editPassengerMix.seats : editForm.quantity" />
               </div>
             </div>
           </div>
@@ -2718,6 +2836,10 @@ onUnmounted(() => {
           <label class="check-row">
             <input v-model="editForm.notifyExternal" type="checkbox" />
             <span>允许站外提醒（Webhook / 飞书私聊）</span>
+          </label>
+          <label class="check-row">
+            <input v-model="editForm.priorityHigh" type="checkbox" />
+            <span>高优先级巡检（更短轮询间隔）</span>
           </label>
         </div>
         <p v-if="editError" class="err">{{ editError }}</p>

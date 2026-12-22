@@ -85,6 +85,13 @@ def _migrate_roundtrip_payment_and_notify_tracking(conn: Connection) -> None:
     )
 
 
+def _migrate_decision_card_passenger_breakdown(conn: Connection) -> None:
+    """0008：决策卡增加乘客构成/整单总价明细列（旧数据为空）。"""
+    _add_column_if_missing(
+        conn, "decision_cards", "passenger_breakdown", "passenger_breakdown JSON"
+    )
+
+
 def _migrate_offer_baggage_refund_columns(conn: Connection) -> None:
     """0007：报价明细增加行李额/退改签属性（未知为空）。"""
     _add_column_if_missing(conn, "flight_offer_snapshots", "baggage_kg", "baggage_kg INTEGER")
@@ -146,6 +153,11 @@ MIGRATIONS: tuple[Migration, ...] = (
         version="0007_offer_baggage_refund_columns",
         name="offer snapshot baggage allowance and refund/change flags",
         apply=_migrate_offer_baggage_refund_columns,
+    ),
+    Migration(
+        version="0008_decision_card_passenger_breakdown",
+        name="decision card passenger mix fare breakdown",
+        apply=_migrate_decision_card_passenger_breakdown,
     ),
 )
 

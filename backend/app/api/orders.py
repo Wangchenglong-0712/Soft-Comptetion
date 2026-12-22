@@ -34,6 +34,7 @@ from app.services.itinerary import collect_bookings, order_has_booked_trip
 from app.services.clock import now_utc, shanghai_now
 from app.services.order_service import DuplicateActiveOrderError, OrderEditError
 from app.services.order_validation import validate_flight_conditions
+from app.services.trip_legs import passenger_seats_from_conditions
 from app.services.price_forecast import PriceForecastError
 from app.services.price_trend import build_price_trend
 from app.services.trip_planning import TripPlanningError
@@ -54,7 +55,8 @@ _ALLOWED_UPDATE_PATCH_KEYS = {
     "back_date", "back_route", "round_trip", "arrive_before", "max_duration_hours",
     "quiet_start", "quiet_end", "notify_external",
     "back_date_start", "back_date_end", "legs", "min_checked_baggage_kg",
-    "refundable", "changeable",
+    "refundable", "changeable", "adults", "children", "infants", "budget_scope",
+    "priority",
 }
 
 
@@ -130,6 +132,9 @@ class CreateOrderRequest(ParsedOrderSpec):
             self.conditions = validate_flight_conditions(
                 self.conditions or {}, today=shanghai_now().date()
             )
+            seats = passenger_seats_from_conditions(self.conditions)
+            if seats is not None:
+                self.quantity = seats  # 占座数 = 成人 + 儿童（婴儿不占座）
         return self
 
     @field_validator("valid_until")
@@ -357,7 +362,8 @@ def refresh_order_price(
     enforce_rate_limit(
         request, rt, "real_poll", limit=rt.settings.real_poll_rate_limit_per_minute
     )
-    stats = rt.real_flight_poller.poll_once()
+    force_poll = getattr(rt.real_flight_poller, "force_poll", None)
+    stats = force_poll() if force_poll is not None else rt.real_flight_poller.poll_once()
     return {"stats": stats, "source_health": rt.source_health.status()}
 
 

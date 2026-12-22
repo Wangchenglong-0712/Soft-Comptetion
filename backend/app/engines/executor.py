@@ -85,7 +85,12 @@ class Executor:
             live_only = is_live_only(order)
             leg = leg_for_event(order, payload)
             if booking_url:
-                total = card.price * card.quantity
+                breakdown = card.passenger_breakdown if isinstance(card.passenger_breakdown, dict) else None
+                total = (
+                    int(breakdown.get("total_price"))
+                    if breakdown and breakdown.get("total_price")
+                    else card.price * card.quantity
+                )
                 order.payment_url = booking_url
                 order.payment_total = total
                 order.payment_quantity = card.quantity

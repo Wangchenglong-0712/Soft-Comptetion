@@ -310,6 +310,66 @@ def all_trip_dates(order) -> list[str]:
     return dates
 
 
+PASSENGER_KEYS = ("adults", "children", "infants")
+
+
+def passenger_mix_present(order) -> bool:
+    cond = getattr(order, "conditions", None) or {}
+    return any(key in cond for key in PASSENGER_KEYS) or cond.get("budget_scope") == "total"
+
+
+def passenger_counts(order) -> tuple[int, int, int]:
+    """返回 (成人, 儿童, 婴儿)；缺省为 (1, 0, 0)。"""
+    cond = getattr(order, "conditions", None) or {}
+    try:
+        adults = max(1, int(str(cond.get("adults") or 1)))
+    except (TypeError, ValueError):
+        adults = 1
+    try:
+        children = max(0, int(str(cond.get("children") or 0)))
+    except (TypeError, ValueError):
+        children = 0
+    try:
+        infants = max(0, int(str(cond.get("infants") or 0)))
+    except (TypeError, ValueError):
+        infants = 0
+    return adults, children, infants
+
+
+def passenger_seats(order) -> int:
+    adults, children, _infants = passenger_counts(order)
+    return max(1, adults + children)
+
+
+def passenger_counts_from_conditions(conditions: dict | None) -> tuple[int, int, int] | None:
+    """条件里是否显式包含乘客构成；没有则返回 None（兼容旧的全成人按张数量模式）。"""
+    cond = conditions or {}
+    if not any(key in cond for key in PASSENGER_KEYS):
+        return None
+    try:
+        adults = max(1, int(str(cond.get("adults") or 1)))
+        children = max(0, int(str(cond.get("children") or 0)))
+        infants = max(0, int(str(cond.get("infants") or 0)))
+    except (TypeError, ValueError):
+        return None
+    return adults, children, infants
+
+
+def passenger_seats_from_conditions(conditions: dict | None) -> int | None:
+    counts = passenger_counts_from_conditions(conditions)
+    if counts is None:
+        return None
+    return max(1, counts[0] + counts[1])
+
+
+def budget_scope(order) -> str:
+    cond = getattr(order, "conditions", None) or {}
+    scope = str(cond.get("budget_scope") or "").strip()
+    if scope in ("total", "per_ticket"):
+        return scope
+    return "total" if passenger_counts_from_conditions(cond) else "per_ticket"
+
+
 def booked_trip_date_passed(order, today_local: date_cls) -> bool:
     """所有可能的出行日期都已过去 → 委托可自动到期。"""
     dates = []

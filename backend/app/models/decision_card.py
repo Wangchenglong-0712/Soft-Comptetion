@@ -34,6 +34,9 @@ class DecisionCard(Base):
     fuel_surcharge: Mapped[int | None] = mapped_column(
         Integer, nullable=True, comment="燃油附加费（元/人，按航段距离累计）"
     )
+    passenger_breakdown: Mapped[dict | None] = mapped_column(
+        JSON, nullable=True, comment="含儿童/婴儿的乘客构成与整单估算总价明细（可空）"
+    )
     quantity: Mapped[int] = mapped_column(Integer, comment="本次可成交数量")
     deadline_at: Mapped[datetime] = mapped_column(DateTime, comment="确认截止（UTC naive）")
     alternatives: Mapped[list] = mapped_column(JSON, default=list, comment="替代方案对比")

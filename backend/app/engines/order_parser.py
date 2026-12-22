@@ -496,6 +496,7 @@ class OrderParser:
             "airline", "flight_no", "route", "back_date", "back_route", "round_trip",
             "arrive_before", "max_duration_hours", "quiet_start", "quiet_end", "notify_external",
             "back_date_start", "back_date_end", "min_checked_baggage_kg", "refundable", "changeable",
+            "adults", "children", "infants", "budget_scope", "priority",
         }
         legs_raw = raw.get("legs")
         patch: dict[str, Any] = {}
