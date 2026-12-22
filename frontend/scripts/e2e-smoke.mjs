@@ -405,7 +405,17 @@ async function main() {
     log('multi-device identity migration + order visibility OK')
 
     // 3) AI 智能体弹层：本地规划器调用 list_orders → 展示回复与执行轨迹
+    const agentHintBefore = await cdp.evaluate(
+      `(() => { const b = document.querySelector('[data-testid="open-agent-sheet"]'); return b ? { hasHint: b.classList.contains('has-hint'), seen: localStorage.getItem('ww_agent_entry_seen_v1') } : null })()`
+    )
+    if (!agentHintBefore || !agentHintBefore.hasHint || agentHintBefore.seen === '1') {
+      throw new Error('agent entry hint should be visible before first open')
+    }
     await cdp.evaluate(`document.querySelector('[data-testid="open-agent-sheet"]').click()`)
+    await cdp.waitFor(
+      `(() => { const b = document.querySelector('[data-testid="open-agent-sheet"]'); return Boolean(b) && !b.classList.contains('has-hint') && localStorage.getItem('ww_agent_entry_seen_v1') === '1' })()`,
+      { label: 'agent entry hint dismissed and remembered' }
+    )
     await cdp.waitFor(`document.querySelector('[data-testid="agent-input"]') !== null`, {
       label: 'agent sheet opened',
     })

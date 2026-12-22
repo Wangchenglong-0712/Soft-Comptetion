@@ -293,6 +293,15 @@ const manualOpen = ref(false)
 // 「我的数据」：导出 JSON 审计包 / 彻底删除（二次确认）/ 身份恢复码
 const dataSheetOpen = ref(false)
 const agentOpen = ref(false)
+// 顶部「✨ AI 智能体」首次引导提示：点开一次后消失并记住
+const AGENT_ENTRY_SEEN_KEY = 'ww_agent_entry_seen_v1'
+let agentEntrySeenInit = false
+try {
+  agentEntrySeenInit = localStorage.getItem(AGENT_ENTRY_SEEN_KEY) === '1'
+} catch {
+  /* localStorage 不可用时按未看过处理 */
+}
+const agentEntrySeen = ref(agentEntrySeenInit)
 const dataBusy = ref('')
 const deleteArmed = ref(false)
 const recoveryCodeInput = ref('')
@@ -628,6 +637,18 @@ function openManual() {
 
 function closeManual() {
   manualOpen.value = false
+}
+
+function openAgent() {
+  if (!agentEntrySeen.value) {
+    agentEntrySeen.value = true
+    try {
+      localStorage.setItem(AGENT_ENTRY_SEEN_KEY, '1')
+    } catch {
+      /* localStorage 不可用时仅本次页面隐藏提示 */
+    }
+  }
+  agentOpen.value = true
 }
 
 function onManualKeydown(event) {
@@ -2215,7 +2236,12 @@ onUnmounted(() => {
       </div>
       <div class="m-head-right">
         <button class="data-link" @click="openManual">使用手册</button>
-        <button class="data-link" data-testid="open-agent-sheet" @click="agentOpen = true">✨ AI 智能体</button>
+        <button
+          class="data-link ai-entry"
+          :class="{ 'has-hint': !agentEntrySeen }"
+          data-testid="open-agent-sheet"
+          @click="openAgent"
+        ><span class="ai-spark" aria-hidden="true">✨</span> AI 智能体<span class="entry-dot" aria-hidden="true"></span></button>
         <button class="data-link" @click="openPrefs">AI 记忆</button>
         <button class="data-link" @click="openBindings">跨端</button>
         <button class="data-link" @click="openShareHub">搭子</button>
@@ -2960,7 +2986,9 @@ onUnmounted(() => {
     </div>
 
     <!-- 用户使用手册弹窗 -->
-    <UserManualSheet v-if="manualOpen" @close="closeManual" />
+    <Transition name="sheet">
+      <UserManualSheet v-if="manualOpen" @close="closeManual" />
+    </Transition>
 
     <!-- 等待体检 / What-if 弹层 -->
     <div v-if="insightOrder" class="sheet-mask" @click.self="closeInsight">
@@ -3026,28 +3054,32 @@ onUnmounted(() => {
     </div>
 
     <!-- AI 智能体：自主规划、工具调用、多轮记忆与待确认方案（修改需人工确认） -->
-    <AgentChatSheet v-if="agentOpen" @close="agentOpen = false" @changed="refresh" />
+    <Transition name="sheet">
+      <AgentChatSheet v-if="agentOpen" @close="agentOpen = false" @changed="refresh" />
+    </Transition>
 
     <!-- 我的数据：导出 JSON 审计包 / 身份迁移 / 彻底删除 -->
-    <UserDataSheet
-      v-if="dataSheetOpen"
-      v-model:delete-armed="deleteArmed"
-      v-model:recovery-code-input="recoveryCodeInput"
-      v-model:transfer-claim-input="transferClaimInput"
-      :data-busy="dataBusy"
-      :recovery-copied="recoveryCopied"
-      :recovery-busy="recoveryBusy"
-      :transfer-code="transferCode"
-      :transfer-code-busy="transferCodeBusy"
-      :transfer-claim-busy="transferClaimBusy"
-      @close="closeDataSheet"
-      @export="exportMyData"
-      @copy-recovery="copyRecoveryCode"
-      @restore-recovery="restoreIdentity"
-      @generate-transfer="generateTransferCode"
-      @claim-transfer="claimTransferIdentity"
-      @delete="deleteMyData"
-    />
+    <Transition name="sheet">
+      <UserDataSheet
+        v-if="dataSheetOpen"
+        v-model:delete-armed="deleteArmed"
+        v-model:recovery-code-input="recoveryCodeInput"
+        v-model:transfer-claim-input="transferClaimInput"
+        :data-busy="dataBusy"
+        :recovery-copied="recoveryCopied"
+        :recovery-busy="recoveryBusy"
+        :transfer-code="transferCode"
+        :transfer-code-busy="transferCodeBusy"
+        :transfer-claim-busy="transferClaimBusy"
+        @close="closeDataSheet"
+        @export="exportMyData"
+        @copy-recovery="copyRecoveryCode"
+        @restore-recovery="restoreIdentity"
+        @generate-transfer="generateTransferCode"
+        @claim-transfer="claimTransferIdentity"
+        @delete="deleteMyData"
+      />
+    </Transition>
 
     <!-- P1-5 AI 时机预测弹层 -->
     <div v-if="forecastOrder" class="sheet-mask" @click.self="forecastOrder = null">
@@ -3173,257 +3205,263 @@ onUnmounted(() => {
     </div>
 
     <!-- P1-6 AI 记忆弹层 -->
-    <div v-if="prefOpen" class="sheet-mask" @click.self="prefOpen = false">
-      <div class="sheet">
-        <div class="sheet-head">
-          <h2>🧠 AI 记忆 · 长期偏好</h2>
-          <button class="x" @click="prefOpen = false">✕</button>
+    <Transition name="sheet">
+      <div v-if="prefOpen" class="sheet-mask" @click.self="prefOpen = false">
+        <div class="sheet">
+          <div class="sheet-head">
+            <h2>🧠 AI 记忆 · 长期偏好</h2>
+            <button class="x" @click="prefOpen = false">✕</button>
+          </div>
+          <p class="data-tip">从你的委托里学习长期偏好（至少 2 条证据），全部显式可见、可改、可清空；只在字段缺失时作为默认建议，不覆盖你明确选择。</p>
+          <div v-if="prefLoading" class="r-empty">正在读取偏好记忆…</div>
+          <p v-else-if="prefError" class="err">{{ prefError }}</p>
+          <template v-else>
+            <div v-if="prefProfile" class="pref-status">
+              <span>自动学习：{{ prefProfile.learning_enabled ? '开启' : '已暂停（手工设置或清空后）' }}</span>
+              <span v-if="prefProfile.list && prefProfile.list.length">共 {{ prefProfile.list.length }} 项</span>
+            </div>
+            <div v-if="prefProfile && prefProfile.list && prefProfile.list.length" class="pref-list">
+              <div v-for="e in prefProfile.list" :key="e.key" class="pref-row">
+                <span class="pref-key">{{ { time_pref: '起飞时段', direct_only: '直飞', cabin: '舱等', airline: '偏好航司', quantity: '常用张数', budget_max: '常见预算', route: '常蹲航线' }[e.key] || e.key }}</span>
+                <b>{{ e.label }}</b>
+                <span class="pref-src" :class="e.source">{{ e.source === 'manual' ? '手工' : `学习 ${e.evidence}/${e.total} · 置信 ${Math.round((e.confidence || 0) * 100)}%` }}</span>
+              </div>
+            </div>
+            <div v-else class="r-empty">还没有学习到偏好：多创建几条相似委托后会自动总结</div>
+            <div class="form-block">
+              <div class="form-block-title">手工设置（保存后优先于自动学习）</div>
+              <div class="form-grid two">
+                <div class="field">
+                  <label>起飞时段</label>
+                  <select v-model="prefForm.time_pref">
+                    <option value="">不设置</option><option value="早">早班</option><option value="午">午间</option><option value="晚">晚班</option><option value="红眼">凌晨/红眼</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label>舱等</label>
+                  <select v-model="prefForm.cabin">
+                    <option value="">不设置</option><option value="economy">经济舱</option><option value="business">商务舱</option><option value="first">头等舱</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label>偏好航司</label>
+                  <input v-model.trim="prefForm.airline" maxlength="32" placeholder="如 川航" />
+                </div>
+                <div class="field">
+                  <label>常蹲航线</label>
+                  <input v-model.trim="prefForm.route" maxlength="64" placeholder="如 福州-成都" />
+                </div>
+                <div class="field">
+                  <label>常见预算（元）</label>
+                  <input v-model="prefForm.budget_max" type="number" min="1" />
+                </div>
+                <div class="field">
+                  <label>常用张数</label>
+                  <input v-model="prefForm.quantity" type="number" min="1" max="99" />
+                </div>
+              </div>
+              <label class="check-row">
+                <input v-model="prefForm.direct_only" type="checkbox" />
+                <span>只看直飞</span>
+              </label>
+            </div>
+            <div class="sheet-actions">
+              <button class="btn ghost" @click="clearPrefs">清空记忆</button>
+              <button class="btn ghost" @click="refreshPrefs">重新学习</button>
+              <button class="btn primary grow" :disabled="prefSaving" @click="savePrefs">{{ prefSaving ? '保存中…' : '保存偏好' }}</button>
+            </div>
+          </template>
         </div>
-        <p class="data-tip">从你的委托里学习长期偏好（至少 2 条证据），全部显式可见、可改、可清空；只在字段缺失时作为默认建议，不覆盖你明确选择。</p>
-        <div v-if="prefLoading" class="r-empty">正在读取偏好记忆…</div>
-        <p v-else-if="prefError" class="err">{{ prefError }}</p>
-        <template v-else>
-          <div v-if="prefProfile" class="pref-status">
-            <span>自动学习：{{ prefProfile.learning_enabled ? '开启' : '已暂停（手工设置或清空后）' }}</span>
-            <span v-if="prefProfile.list && prefProfile.list.length">共 {{ prefProfile.list.length }} 项</span>
-          </div>
-          <div v-if="prefProfile && prefProfile.list && prefProfile.list.length" class="pref-list">
-            <div v-for="e in prefProfile.list" :key="e.key" class="pref-row">
-              <span class="pref-key">{{ { time_pref: '起飞时段', direct_only: '直飞', cabin: '舱等', airline: '偏好航司', quantity: '常用张数', budget_max: '常见预算', route: '常蹲航线' }[e.key] || e.key }}</span>
-              <b>{{ e.label }}</b>
-              <span class="pref-src" :class="e.source">{{ e.source === 'manual' ? '手工' : `学习 ${e.evidence}/${e.total} · 置信 ${Math.round((e.confidence || 0) * 100)}%` }}</span>
-            </div>
-          </div>
-          <div v-else class="r-empty">还没有学习到偏好：多创建几条相似委托后会自动总结</div>
-          <div class="form-block">
-            <div class="form-block-title">手工设置（保存后优先于自动学习）</div>
-            <div class="form-grid two">
-              <div class="field">
-                <label>起飞时段</label>
-                <select v-model="prefForm.time_pref">
-                  <option value="">不设置</option><option value="早">早班</option><option value="午">午间</option><option value="晚">晚班</option><option value="红眼">凌晨/红眼</option>
-                </select>
-              </div>
-              <div class="field">
-                <label>舱等</label>
-                <select v-model="prefForm.cabin">
-                  <option value="">不设置</option><option value="economy">经济舱</option><option value="business">商务舱</option><option value="first">头等舱</option>
-                </select>
-              </div>
-              <div class="field">
-                <label>偏好航司</label>
-                <input v-model.trim="prefForm.airline" maxlength="32" placeholder="如 川航" />
-              </div>
-              <div class="field">
-                <label>常蹲航线</label>
-                <input v-model.trim="prefForm.route" maxlength="64" placeholder="如 福州-成都" />
-              </div>
-              <div class="field">
-                <label>常见预算（元）</label>
-                <input v-model="prefForm.budget_max" type="number" min="1" />
-              </div>
-              <div class="field">
-                <label>常用张数</label>
-                <input v-model="prefForm.quantity" type="number" min="1" max="99" />
-              </div>
-            </div>
-            <label class="check-row">
-              <input v-model="prefForm.direct_only" type="checkbox" />
-              <span>只看直飞</span>
-            </label>
-          </div>
-          <div class="sheet-actions">
-            <button class="btn ghost" @click="clearPrefs">清空记忆</button>
-            <button class="btn ghost" @click="refreshPrefs">重新学习</button>
-            <button class="btn primary grow" :disabled="prefSaving" @click="savePrefs">{{ prefSaving ? '保存中…' : '保存偏好' }}</button>
-          </div>
-        </template>
       </div>
-    </div>
+    </Transition>
 
     <!-- P1-7 跨端连接弹层 -->
-    <div v-if="bindOpen" class="sheet-mask" @click.self="bindOpen = false">
-      <div class="sheet">
-        <div class="sheet-head">
-          <h2>🔗 跨端连接</h2>
-          <button class="x" @click="bindOpen = false">✕</button>
-        </div>
-        <p class="data-tip">把望航连接到手机系统分享和飞书机器人：在手机上把文本/截图「分享到望航」会自动生成 AI 草稿；在飞书绑定后可用对话查委托、建草稿、确认。</p>
-        <div class="data-block">
-          <b>📱 手机系统分享到望航</b>
-          <p>安装/添加到主屏幕后，在浏览器或聊天 App 点分享 → 选择「望航」；页面会打开并自动用 AI 解析分享的文字或截图（只生成草稿，不直接提交）。</p>
-        </div>
-        <div class="data-block">
-          <b>🤖 飞书应用机器人</b>
-          <p>在望航用户端生成一次性绑定码，然后在飞书机器人对话里发送「绑定 绑定码」。</p>
-          <button class="btn ghost block" @click="generateBindCode">生成飞书绑定码</button>
-          <div v-if="bindCode" class="bind-code-box">
-            <div class="bind-code">{{ bindCode.code }}</div>
-            <p>{{ bindCode.instructions }}</p>
-            <p class="form-hint">可用命令：我的委托 / 帮我蹲 明天福州飞成都 预算800 两张 / 确认 单号 / 取消 单号 / 帮助</p>
+    <Transition name="sheet">
+      <div v-if="bindOpen" class="sheet-mask" @click.self="bindOpen = false">
+        <div class="sheet">
+          <div class="sheet-head">
+            <h2>🔗 跨端连接</h2>
+            <button class="x" @click="bindOpen = false">✕</button>
           </div>
-        </div>
-        <div class="data-block">
-          <b>已绑定渠道</b>
-          <div v-if="bindLoading" class="r-empty">加载中…</div>
-          <div v-else-if="!bindings.length" class="r-empty">还没有绑定任何渠道</div>
-          <div v-for="b in bindings" :key="b.id" class="pref-row">
-            <span>{{ b.channel }} · {{ b.external_id_masked }}</span>
-            <button class="btn danger-outline small" @click="unbindChannel(b.id)">解绑</button>
+          <p class="data-tip">把望航连接到手机系统分享和飞书机器人：在手机上把文本/截图「分享到望航」会自动生成 AI 草稿；在飞书绑定后可用对话查委托、建草稿、确认。</p>
+          <div class="data-block">
+            <b>📱 手机系统分享到望航</b>
+            <p>安装/添加到主屏幕后，在浏览器或聊天 App 点分享 → 选择「望航」；页面会打开并自动用 AI 解析分享的文字或截图（只生成草稿，不直接提交）。</p>
           </div>
+          <div class="data-block">
+            <b>🤖 飞书应用机器人</b>
+            <p>在望航用户端生成一次性绑定码，然后在飞书机器人对话里发送「绑定 绑定码」。</p>
+            <button class="btn ghost block" @click="generateBindCode">生成飞书绑定码</button>
+            <div v-if="bindCode" class="bind-code-box">
+              <div class="bind-code">{{ bindCode.code }}</div>
+              <p>{{ bindCode.instructions }}</p>
+              <p class="form-hint">可用命令：我的委托 / 帮我蹲 明天福州飞成都 预算800 两张 / 确认 单号 / 取消 单号 / 帮助</p>
+            </div>
+          </div>
+          <div class="data-block">
+            <b>已绑定渠道</b>
+            <div v-if="bindLoading" class="r-empty">加载中…</div>
+            <div v-else-if="!bindings.length" class="r-empty">还没有绑定任何渠道</div>
+            <div v-for="b in bindings" :key="b.id" class="pref-row">
+              <span>{{ b.channel }} · {{ b.external_id_masked }}</span>
+              <button class="btn danger-outline small" @click="unbindChannel(b.id)">解绑</button>
+            </div>
+          </div>
+          <p v-if="bindError" class="err">{{ bindError }}</p>
         </div>
-        <p v-if="bindError" class="err">{{ bindError }}</p>
       </div>
-    </div>
+    </Transition>
 
     <!-- P2-3 搭子共享委托弹层 -->
-    <div v-if="shareOpen" class="sheet-mask" @click.self="shareOpen = false">
-      <div class="sheet insight-sheet">
-        <div class="sheet-head">
-          <h2>👥 搭子共享委托</h2>
-          <button class="x" @click="shareOpen = false">✕</button>
+    <Transition name="sheet">
+      <div v-if="shareOpen" class="sheet-mask" @click.self="shareOpen = false">
+        <div class="sheet insight-sheet">
+          <div class="sheet-head">
+            <h2>👥 搭子共享委托</h2>
+            <button class="x" @click="shareOpen = false">✕</button>
+          </div>
+          <p v-if="shareError" class="err">{{ shareError }}</p>
+          <template v-if="!shareOrder && !shareData">
+            <div class="form-block">
+              <div class="form-block-title">有邀请码？加入搭子的共享委托</div>
+              <div class="form-grid two">
+                <div class="field">
+                  <label>邀请码</label>
+                  <input v-model.trim="shareJoinCode" maxlength="16" placeholder="8 位邀请码" />
+                </div>
+                <div class="field">
+                  <label>你的昵称</label>
+                  <input v-model.trim="shareJoinName" maxlength="20" placeholder="如 小王" />
+                </div>
+                <div class="field">
+                  <label>你的预算（元，可选）</label>
+                  <input v-model="shareJoinPrefs.budget_max" type="number" min="1" />
+                </div>
+                <div class="field">
+                  <label>你的时段偏好</label>
+                  <select v-model="shareJoinPrefs.time_pref">
+                    <option value="">不限</option><option value="早">早班</option><option value="午">午间</option><option value="晚">晚班</option><option value="红眼">凌晨/红眼</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label>偏好航司（可选）</label>
+                  <input v-model.trim="shareJoinPrefs.airline" maxlength="32" />
+                </div>
+              </div>
+              <label class="check-row">
+                <input v-model="shareJoinPrefs.direct_only" type="checkbox" />
+                <span>必须直飞</span>
+              </label>
+              <button class="btn primary block" :disabled="shareJoining" @click="joinShareFlow()">
+                {{ shareJoining ? '加入中…' : '加入共享委托' }}
+              </button>
+            </div>
+            <div class="ins-block">
+              <div class="ins-block-title">我参与的共享</div>
+              <div v-if="!shareList.length" class="r-empty">还没有共享委托。在「正在帮你盯」的委托下点「搭子共享」即可开启。</div>
+              <div v-for="s in shareList" :key="s.code" class="share-list-row">
+                <div>
+                  <b>#{{ s.order_id }} {{ s.order_target }}</b>
+                  <span>{{ s.role === 'owner' ? '我是发起人' : '我是成员' }} · 邀请码 {{ s.code }}</span>
+                </div>
+                <button class="btn ghost small" @click="loadShareByCode(s.code)">打开</button>
+              </div>
+            </div>
+          </template>
+          <template v-else-if="shareOrder && !shareData && !shareLoading">
+            <p class="ins-sub">{{ shareOrder.target }}</p>
+            <p class="data-tip">开启后生成邀请码，搭子可以加入并填写各自预算/时段/直飞偏好；系统自动汇总最严格共识与冲突提示，只有你确认后才会更新委托条件。</p>
+            <button class="btn primary block" @click="createShareForOrder">开启共享并生成邀请码</button>
+          </template>
+          <div v-else-if="shareLoading && !shareData" class="r-empty">正在加载共享信息…</div>
+          <template v-else-if="shareData">
+            <div class="share-head">
+              <div>
+                <b>#{{ shareData.order_id }} {{ shareData.order_target }}</b>
+                <span class="share-role">{{ shareData.viewer_role === 'owner' ? '发起人' : shareData.viewer_role === 'member' ? '成员' : '管理员' }}</span>
+              </div>
+              <div class="share-code">邀请码 <b>{{ shareData.code }}</b><span v-if="shareData.expires_at_local"> · {{ shareData.expires_at_local }} 前有效</span></div>
+            </div>
+            <p class="ins-sub">把邀请码或链接 {{ shareData.code }} 发给搭子（用户端「搭子」入口输入邀请码即可加入）。</p>
+            <div class="ins-block">
+              <div class="ins-block-title">成员（{{ (shareData.members || []).length }}）</div>
+              <div v-for="m in shareData.members" :key="m.id" class="share-member">
+                <b>{{ m.display_name }}</b>
+                <span>{{ m.role === 'owner' ? '发起人' : '成员' }}</span>
+                <em>
+                  {{ m.budget_max != null ? `预算¥${m.budget_max}` : '预算不限' }}
+                  {{ m.time_pref ? ' · ' + ({ 早: '早班', 午: '午间', 晚: '晚班', 红眼: '凌晨/红眼' }[m.time_pref] || m.time_pref) : '' }}
+                  {{ m.direct_only ? ' · 必须直飞' : '' }}
+                  {{ m.airline ? ' · ' + m.airline : '' }}
+                </em>
+              </div>
+            </div>
+            <div class="ins-block">
+              <div class="ins-block-title">多人偏好共识（最严格约束聚合）</div>
+              <div class="ai-kv">
+                <span>预算 ¥{{ shareData.consensus.budget_max ?? '不限' }}</span>
+                <span>时段 {{ shareData.consensus.time_pref || '不限/冲突' }}</span>
+                <span>直飞 {{ shareData.consensus.direct_only ? '必须' : '不限' }}</span>
+                <span v-if="shareData.consensus.cabin">舱等 {{ ({ economy: '经济舱', business: '商务舱', first: '头等舱' }[shareData.consensus.cabin] || shareData.consensus.cabin) }}</span>
+                <span v-if="shareData.consensus.airline">航司 {{ shareData.consensus.airline }}</span>
+              </div>
+              <p v-if="(shareData.consensus.conflicts || []).length" class="ai-draft-meta warn">冲突：{{ shareData.consensus.conflicts.join('；') }}</p>
+              <p class="ins-summary">{{ shareData.consensus.advice }}</p>
+              <button v-if="shareData.can_apply" class="btn primary small" @click="applyShareConsensus">按共识更新我的委托</button>
+              <p v-if="!shareData.consensus.needs_update" class="form-hint">当前委托条件已符合共识，无需更新。</p>
+            </div>
+            <div v-if="shareData.viewer_role === 'member'" class="ins-block">
+              <div class="ins-block-title">我的偏好</div>
+              <div class="form-grid two">
+                <div class="field">
+                  <label>预算（元）</label>
+                  <input v-model="shareJoinPrefs.budget_max" type="number" min="1" />
+                </div>
+                <div class="field">
+                  <label>时段</label>
+                  <select v-model="shareJoinPrefs.time_pref">
+                    <option value="">不限</option><option value="早">早班</option><option value="午">午间</option><option value="晚">晚班</option><option value="红眼">凌晨/红眼</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label>航司</label>
+                  <input v-model.trim="shareJoinPrefs.airline" maxlength="32" />
+                </div>
+              </div>
+              <label class="check-row">
+                <input v-model="shareJoinPrefs.direct_only" type="checkbox" />
+                <span>必须直飞</span>
+              </label>
+              <div class="sheet-actions">
+                <button class="btn ghost" @click="leaveShare">退出共享</button>
+                <button class="btn primary grow" @click="saveShareMemberPrefs">保存我的偏好</button>
+              </div>
+            </div>
+            <div v-if="(shareData.cards || []).length" class="ins-block">
+              <div class="ins-block-title">决策卡投票（仅参考，不自动下单）</div>
+              <div v-for="c in shareData.cards" :key="c.id" class="share-card">
+                <div>
+                  <b>{{ c.title }}</b>
+                  <span>¥{{ c.price }} × {{ c.quantity }} · {{ c.status }}</span>
+                </div>
+                <div class="share-votes">
+                  同意 {{ c.votes.agree }} · 再等等 {{ c.votes.wait }}
+                  <template v-if="shareData.viewer_role !== 'admin'">
+                    <button class="btn ghost small" :class="{ active: c.votes.viewer_vote === 'agree' }" @click="voteShareCard(c.id, 'agree')">同意</button>
+                    <button class="btn ghost small" :class="{ active: c.votes.viewer_vote === 'wait' }" @click="voteShareCard(c.id, 'wait')">再等等</button>
+                  </template>
+                </div>
+              </div>
+            </div>
+            <div v-if="shareData.viewer_role === 'owner'" class="sheet-actions">
+              <button class="btn ghost" @click="closeShareForOrder">关闭共享</button>
+              <button class="btn primary grow" @click="loadShareByCode(shareData.code)">刷新共享信息</button>
+            </div>
+            <p class="ins-tip">{{ shareData.disclaimer }}</p>
+          </template>
         </div>
-        <p v-if="shareError" class="err">{{ shareError }}</p>
-        <template v-if="!shareOrder && !shareData">
-          <div class="form-block">
-            <div class="form-block-title">有邀请码？加入搭子的共享委托</div>
-            <div class="form-grid two">
-              <div class="field">
-                <label>邀请码</label>
-                <input v-model.trim="shareJoinCode" maxlength="16" placeholder="8 位邀请码" />
-              </div>
-              <div class="field">
-                <label>你的昵称</label>
-                <input v-model.trim="shareJoinName" maxlength="20" placeholder="如 小王" />
-              </div>
-              <div class="field">
-                <label>你的预算（元，可选）</label>
-                <input v-model="shareJoinPrefs.budget_max" type="number" min="1" />
-              </div>
-              <div class="field">
-                <label>你的时段偏好</label>
-                <select v-model="shareJoinPrefs.time_pref">
-                  <option value="">不限</option><option value="早">早班</option><option value="午">午间</option><option value="晚">晚班</option><option value="红眼">凌晨/红眼</option>
-                </select>
-              </div>
-              <div class="field">
-                <label>偏好航司（可选）</label>
-                <input v-model.trim="shareJoinPrefs.airline" maxlength="32" />
-              </div>
-            </div>
-            <label class="check-row">
-              <input v-model="shareJoinPrefs.direct_only" type="checkbox" />
-              <span>必须直飞</span>
-            </label>
-            <button class="btn primary block" :disabled="shareJoining" @click="joinShareFlow()">
-              {{ shareJoining ? '加入中…' : '加入共享委托' }}
-            </button>
-          </div>
-          <div class="ins-block">
-            <div class="ins-block-title">我参与的共享</div>
-            <div v-if="!shareList.length" class="r-empty">还没有共享委托。在「正在帮你盯」的委托下点「搭子共享」即可开启。</div>
-            <div v-for="s in shareList" :key="s.code" class="share-list-row">
-              <div>
-                <b>#{{ s.order_id }} {{ s.order_target }}</b>
-                <span>{{ s.role === 'owner' ? '我是发起人' : '我是成员' }} · 邀请码 {{ s.code }}</span>
-              </div>
-              <button class="btn ghost small" @click="loadShareByCode(s.code)">打开</button>
-            </div>
-          </div>
-        </template>
-        <template v-else-if="shareOrder && !shareData && !shareLoading">
-          <p class="ins-sub">{{ shareOrder.target }}</p>
-          <p class="data-tip">开启后生成邀请码，搭子可以加入并填写各自预算/时段/直飞偏好；系统自动汇总最严格共识与冲突提示，只有你确认后才会更新委托条件。</p>
-          <button class="btn primary block" @click="createShareForOrder">开启共享并生成邀请码</button>
-        </template>
-        <div v-else-if="shareLoading && !shareData" class="r-empty">正在加载共享信息…</div>
-        <template v-else-if="shareData">
-          <div class="share-head">
-            <div>
-              <b>#{{ shareData.order_id }} {{ shareData.order_target }}</b>
-              <span class="share-role">{{ shareData.viewer_role === 'owner' ? '发起人' : shareData.viewer_role === 'member' ? '成员' : '管理员' }}</span>
-            </div>
-            <div class="share-code">邀请码 <b>{{ shareData.code }}</b><span v-if="shareData.expires_at_local"> · {{ shareData.expires_at_local }} 前有效</span></div>
-          </div>
-          <p class="ins-sub">把邀请码或链接 {{ shareData.code }} 发给搭子（用户端「搭子」入口输入邀请码即可加入）。</p>
-          <div class="ins-block">
-            <div class="ins-block-title">成员（{{ (shareData.members || []).length }}）</div>
-            <div v-for="m in shareData.members" :key="m.id" class="share-member">
-              <b>{{ m.display_name }}</b>
-              <span>{{ m.role === 'owner' ? '发起人' : '成员' }}</span>
-              <em>
-                {{ m.budget_max != null ? `预算¥${m.budget_max}` : '预算不限' }}
-                {{ m.time_pref ? ' · ' + ({ 早: '早班', 午: '午间', 晚: '晚班', 红眼: '凌晨/红眼' }[m.time_pref] || m.time_pref) : '' }}
-                {{ m.direct_only ? ' · 必须直飞' : '' }}
-                {{ m.airline ? ' · ' + m.airline : '' }}
-              </em>
-            </div>
-          </div>
-          <div class="ins-block">
-            <div class="ins-block-title">多人偏好共识（最严格约束聚合）</div>
-            <div class="ai-kv">
-              <span>预算 ¥{{ shareData.consensus.budget_max ?? '不限' }}</span>
-              <span>时段 {{ shareData.consensus.time_pref || '不限/冲突' }}</span>
-              <span>直飞 {{ shareData.consensus.direct_only ? '必须' : '不限' }}</span>
-              <span v-if="shareData.consensus.cabin">舱等 {{ ({ economy: '经济舱', business: '商务舱', first: '头等舱' }[shareData.consensus.cabin] || shareData.consensus.cabin) }}</span>
-              <span v-if="shareData.consensus.airline">航司 {{ shareData.consensus.airline }}</span>
-            </div>
-            <p v-if="(shareData.consensus.conflicts || []).length" class="ai-draft-meta warn">冲突：{{ shareData.consensus.conflicts.join('；') }}</p>
-            <p class="ins-summary">{{ shareData.consensus.advice }}</p>
-            <button v-if="shareData.can_apply" class="btn primary small" @click="applyShareConsensus">按共识更新我的委托</button>
-            <p v-if="!shareData.consensus.needs_update" class="form-hint">当前委托条件已符合共识，无需更新。</p>
-          </div>
-          <div v-if="shareData.viewer_role === 'member'" class="ins-block">
-            <div class="ins-block-title">我的偏好</div>
-            <div class="form-grid two">
-              <div class="field">
-                <label>预算（元）</label>
-                <input v-model="shareJoinPrefs.budget_max" type="number" min="1" />
-              </div>
-              <div class="field">
-                <label>时段</label>
-                <select v-model="shareJoinPrefs.time_pref">
-                  <option value="">不限</option><option value="早">早班</option><option value="午">午间</option><option value="晚">晚班</option><option value="红眼">凌晨/红眼</option>
-                </select>
-              </div>
-              <div class="field">
-                <label>航司</label>
-                <input v-model.trim="shareJoinPrefs.airline" maxlength="32" />
-              </div>
-            </div>
-            <label class="check-row">
-              <input v-model="shareJoinPrefs.direct_only" type="checkbox" />
-              <span>必须直飞</span>
-            </label>
-            <div class="sheet-actions">
-              <button class="btn ghost" @click="leaveShare">退出共享</button>
-              <button class="btn primary grow" @click="saveShareMemberPrefs">保存我的偏好</button>
-            </div>
-          </div>
-          <div v-if="(shareData.cards || []).length" class="ins-block">
-            <div class="ins-block-title">决策卡投票（仅参考，不自动下单）</div>
-            <div v-for="c in shareData.cards" :key="c.id" class="share-card">
-              <div>
-                <b>{{ c.title }}</b>
-                <span>¥{{ c.price }} × {{ c.quantity }} · {{ c.status }}</span>
-              </div>
-              <div class="share-votes">
-                同意 {{ c.votes.agree }} · 再等等 {{ c.votes.wait }}
-                <template v-if="shareData.viewer_role !== 'admin'">
-                  <button class="btn ghost small" :class="{ active: c.votes.viewer_vote === 'agree' }" @click="voteShareCard(c.id, 'agree')">同意</button>
-                  <button class="btn ghost small" :class="{ active: c.votes.viewer_vote === 'wait' }" @click="voteShareCard(c.id, 'wait')">再等等</button>
-                </template>
-              </div>
-            </div>
-          </div>
-          <div v-if="shareData.viewer_role === 'owner'" class="sheet-actions">
-            <button class="btn ghost" @click="closeShareForOrder">关闭共享</button>
-            <button class="btn primary grow" @click="loadShareByCode(shareData.code)">刷新共享信息</button>
-          </div>
-          <p class="ins-tip">{{ shareData.disclaimer }}</p>
-        </template>
       </div>
-    </div>
+    </Transition>
 
     <div v-if="toast" class="toast">{{ toast }}</div>
   </div>
@@ -3758,6 +3796,7 @@ textarea:focus { border-color: var(--primary); background: #fff; }
 
 .m-head-right { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px; }
 .data-link {
+  position: relative;
   font-size: 12px;
   color: var(--text-2);
   background: var(--card);
@@ -3765,8 +3804,85 @@ textarea:focus { border-color: var(--primary); background: #fff; }
   border-radius: 999px;
   padding: 4px 8px;
   white-space: nowrap;
+  -webkit-tap-highlight-color: transparent;
+  transition: color 0.18s ease, border-color 0.18s ease, background-color 0.18s ease,
+    box-shadow 0.18s ease, transform 0.16s ease;
+  animation: ww-chip-in 0.36s cubic-bezier(0.22, 1, 0.36, 1) backwards;
 }
-.data-link:hover { color: var(--primary); border-color: var(--primary); }
+.m-head-right .data-link:nth-of-type(1) { animation-delay: 0.02s; }
+.m-head-right .data-link:nth-of-type(2) { animation-delay: 0.055s; }
+.m-head-right .data-link:nth-of-type(3) { animation-delay: 0.09s; }
+.m-head-right .data-link:nth-of-type(4) { animation-delay: 0.125s; }
+.m-head-right .data-link:nth-of-type(5) { animation-delay: 0.16s; }
+.m-head-right .data-link:nth-of-type(6) { animation-delay: 0.195s; }
+@media (hover: hover) and (pointer: fine) {
+  .data-link:hover {
+    color: var(--primary);
+    border-color: rgba(47, 109, 246, 0.55);
+    background: #f8fbff;
+    box-shadow: 0 4px 12px rgba(47, 109, 246, 0.16);
+    transform: translateY(-1px);
+  }
+}
+.data-link:active {
+  color: var(--primary);
+  border-color: var(--primary);
+  background: var(--primary-soft);
+  box-shadow: none;
+  transform: scale(0.96);
+}
+.data-link:focus-visible {
+  outline: none;
+  color: var(--primary);
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px rgba(47, 109, 246, 0.22);
+}
+
+.ai-entry .ai-spark { display: inline-block; transform-origin: center; }
+.data-link.has-hint .ai-spark { animation: ww-spark 3.4s ease-in-out infinite; }
+.entry-dot {
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--primary);
+  box-shadow: 0 0 0 2px var(--card);
+  opacity: 0;
+  transform: scale(0.5);
+  transition: opacity 0.2s ease, transform 0.2s ease;
+  pointer-events: none;
+}
+.data-link.has-hint .entry-dot {
+  opacity: 1;
+  transform: scale(1);
+  animation: ww-dot-breathe 2.4s ease-in-out infinite;
+}
+
+@keyframes ww-chip-in {
+  from { opacity: 0; transform: translateY(6px) scale(0.97); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes ww-spark {
+  0%, 82%, 100% { transform: rotate(0deg) scale(1); }
+  88% { transform: rotate(-10deg) scale(1.14); }
+  94% { transform: rotate(8deg) scale(1.06); }
+}
+@keyframes ww-dot-breathe {
+  0%, 100% { box-shadow: 0 0 0 2px var(--card), 0 0 0 0 rgba(47, 109, 246, 0.34); }
+  50% { box-shadow: 0 0 0 2px var(--card), 0 0 0 5px rgba(47, 109, 246, 0); opacity: 0.72; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .data-link,
+  .data-link.has-hint .ai-spark,
+  .data-link.has-hint .entry-dot {
+    animation: none !important;
+    transition: none !important;
+  }
+  .data-link:hover,
+  .data-link:active { transform: none; }
+}
 .data-tip { font-size: 13px; color: var(--text-2); line-height: 1.6; margin-bottom: 12px; }
 .data-block {
   background: var(--bg);
