@@ -61,6 +61,7 @@ from app.services.trip_legs import (
     passenger_counts_from_conditions,
     uses_leg_progress,
 )
+from app.services.fare_rules import FARE_TIERS, infer_fare_tier
 from app.services.flight_fees import (
     PRICE_BASIS_FINAL,
     PRICE_BASIS_TICKET,
@@ -225,6 +226,27 @@ class FlyAISource:
         changeable = _to_bool(
             item.get("changeable", seg.get("changeable", item.get("canChange")))
         )
+        fare_basis = str(
+            item.get("fareBasis")
+            or item.get("fareBasisCode")
+            or item.get("fareClass")
+            or seg.get("fareBasis")
+            or seg.get("fareClass")
+            or ""
+        ).strip().upper()
+        fare_tier_raw = str(item.get("fareTier") or seg.get("fareTier") or "").strip().lower()
+        fare_tier = (
+            fare_tier_raw
+            if fare_tier_raw in FARE_TIERS
+            else infer_fare_tier(
+                {
+                    "cabin_class": str(seg.get("seatClassName") or ""),
+                    "fare_basis": fare_basis,
+                    "refundable": refundable,
+                    "changeable": changeable,
+                }
+            )
+        )
         fee_segments = [
             (
                 s.get("depCityName") or s.get("depStationName"),
@@ -289,6 +311,8 @@ class FlyAISource:
             "baggage_kg": baggage_kg,
             "refundable": refundable,
             "changeable": changeable,
+            "fare_basis": fare_basis or None,
+            "fare_tier": fare_tier,
             "dep_airport": str(
                 seg.get("depStationName") or seg.get("depAirportName") or ""
             ),
@@ -404,6 +428,22 @@ class HttpFlightSource:
                 "baggage",
             )
         )
+        fare_basis = str(
+            self._first(item, "fare_basis", "fareBasis", "fare_class", "fareClass") or ""
+        ).strip().upper()
+        fare_tier_raw = str(self._first(item, "fare_tier", "fareTier") or "").strip().lower()
+        fare_tier = (
+            fare_tier_raw
+            if fare_tier_raw in FARE_TIERS
+            else infer_fare_tier(
+                {
+                    "cabin_class": cabin,
+                    "fare_basis": fare_basis,
+                    "refundable": refundable,
+                    "changeable": changeable,
+                }
+            )
+        )
         duration_min = _to_int(self._first(item, "duration_min", "duration", "totalDuration")) or 0
         stops_raw = self._first(item, "stops", "stop_count")
         if stops_raw is None:
@@ -440,6 +480,8 @@ class HttpFlightSource:
             "baggage_kg": baggage_kg,
             "refundable": refundable,
             "changeable": changeable,
+            "fare_basis": fare_basis or None,
+            "fare_tier": fare_tier,
             "dep_airport": origin,
             "arr_airport": dest,
             "booking_url": str(self._first(item, "booking_url", "bookingUrl", "jumpUrl") or ""),
@@ -976,6 +1018,7 @@ class RealFlightPoller:
                     "min_checked_baggage_kg": cond.get("min_checked_baggage_kg"),
                     "refundable": cond.get("refundable"),
                     "changeable": cond.get("changeable"),
+                    "fare_tier": cond.get("fare_tier"),
                     "awaiting_payment": awaiting_payment,
                     "payment_offer": None,
                     "passenger_counts": p_counts,
@@ -1339,6 +1382,12 @@ class RealFlightPoller:
                 actual = flight.get(flag)
                 if actual is None or bool(actual) != (preference == "true"):
                     return False
+        wanted_tier = str(leg.get("fare_tier") or "").strip().lower()
+        if wanted_tier:
+            from app.services.fare_rules import infer_fare_tier
+
+            if infer_fare_tier(flight) != wanted_tier:
+                return False
         pref = leg["time_pref"]
         if pref:
             lo, hi = _TIME_WINDOWS.get(pref, (0, 24))
@@ -1706,6 +1755,9 @@ class RealFlightPoller:
         for key in ("ticket_price", "airport_fee", "fuel_surcharge", "tax"):
             if flight.get(key) is not None:
                 payload[key] = flight[key]
+        payload["fare_tier"] = str(flight.get("fare_tier") or infer_fare_tier(flight))
+        if flight.get("fare_basis"):
+            payload["fare_basis"] = flight["fare_basis"]
         if passenger_fares:
             payload["passenger_fares"] = passenger_fares
             payload["total_price"] = int(passenger_fares.get("total_price") or 0)
@@ -1829,6 +1881,8 @@ class RealFlightPoller:
             "baggage_kg",
             "refundable",
             "changeable",
+            "fare_basis",
+            "fare_tier",
         ):
             if key in matched:
                 updated_payload[key] = matched[key]

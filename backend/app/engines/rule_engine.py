@@ -10,7 +10,8 @@ from dataclasses import dataclass, field
 from enum import Enum
 
 from app.models import DelegationOrder
-from app.services.clock import now_utc
+from app.services.clock import now_utc, utc_to_local
+from app.services.fare_rules import build_fare_policy
 from app.services.flight_fees import (
     passenger_fares_from_event,
     summarize_passenger_fares,
@@ -162,6 +163,14 @@ class RuleEngine:
             route = str(payload.get("route") or (order.conditions or {}).get("route") or "")
             if route:
                 reasons.extend(travel_advice(route))
+            try:
+                policy = build_fare_policy(
+                    {**payload, "route": route} if route else payload,
+                    now_local=utc_to_local(self._now_fn()),
+                )
+                reasons.append(policy["summary"])
+            except Exception:  # noqa: BLE001  # 退改签估算是增强信息，失败不影响主链路
+                pass
 
         time_pref = (order.conditions or {}).get("time_pref")
         depart_time = str(payload.get("depart_time") or "")

@@ -92,6 +92,21 @@ function diffText(c) {
       <span class="k">当地天气</span><span>{{ card.weather }}</span>
     </div>
 
+    <div v-if="card.fare_policy" class="d-block">
+      <div class="k">退改签估算（{{ card.fare_policy.tier_label }}）</div>
+      <ul>
+        <li v-if="card.fare_policy.refund && card.fare_policy.refund.allowed">
+          退票：扣 {{ Math.round((card.fare_policy.refund.rate || 0) * 100) }}% 约 ¥{{ card.fare_policy.refund.fee }}，预计退回 ¥{{ card.fare_policy.refund.refund_amount }}
+        </li>
+        <li v-else>退票：不可退</li>
+        <li v-if="card.fare_policy.change && card.fare_policy.change.allowed">
+          改签：手续费 {{ Math.round((card.fare_policy.change.rate || 0) * 100) }}% 约 ¥{{ card.fare_policy.change.fee }}<template v-if="card.fare_policy.change.fare_diff_estimated">，差价 ¥{{ card.fare_policy.change.fare_diff }}，合计约 ¥{{ card.fare_policy.change.total_cost }}</template><template v-else>，票价差价按新票价另计</template>
+        </li>
+        <li v-else>改签：不可改签</li>
+        <li style="color:#64748b">按票价档位与时间阶梯估算，最终以航司/飞猪官方退改规则为准</li>
+      </ul>
+    </div>
+
     <div v-if="card.comparisons && card.comparisons.length" class="d-block">
       <div class="k">同航线比价{{ hasFeeBreakdown ? '（含税估算）' : '' }}</div>
       <ul>

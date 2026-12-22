@@ -128,8 +128,12 @@ def parse_weather_brief(brief: str | None) -> dict:
     }
 
 
-def build_reminder_specs(order: DelegationOrder, weather_brief: str | None = None) -> list[dict]:
-    """生成规则 + 天气驱动的清单规格（纯函数，不访问数据库/网络）。"""
+def build_reminder_specs(
+    order: DelegationOrder,
+    weather_brief: str | None = None,
+    fare_policy: dict | None = None,
+) -> list[dict]:
+    """生成规则 + 天气 + 退改签提示驱动的清单规格（纯函数，不访问数据库/网络）。"""
     cond = order.conditions or {}
     specs = [
         _spec(
@@ -250,6 +254,15 @@ def build_reminder_specs(order: DelegationOrder, weather_brief: str | None = Non
                 "weather",
             )
         )
+    if isinstance(fare_policy, dict) and fare_policy.get("summary"):
+        specs.append(
+            _spec(
+                "fare_policy",
+                "退改签规则提醒",
+                f"{fare_policy['summary']}（改签/退票前请以航司或飞猪官方页面为准）",
+                "document",
+            )
+        )
     specs.sort(key=lambda s: (s["sort_order"], s["item_key"]))
     return specs
 
@@ -326,6 +339,8 @@ def _build_reminder_message(
 ) -> dict:
     top = [_short_title(r.title) for r in rows if not r.done][:4]
     top_text = "、".join(top)
+    fare_row = next((r for r in rows if r.item_key == "fare_policy"), None)
+    fare_note = f" 退改签提示：{fare_row.note}" if fare_row is not None and fare_row.note else ""
     route = (order.conditions or {}).get("route") or order.target
     md = _md(trip_date)
     prefix = f"{leg_label} " if leg_label else ""
@@ -338,6 +353,7 @@ def _build_reminder_message(
         )
         if top_text:
             body += f" 先记几个关键的：{top_text}。"
+        body += fare_note
     elif stage == "eve":
         title = f"明天出发 · {prefix}{md}"
         body = (
@@ -346,6 +362,7 @@ def _build_reminder_message(
         if weather_brief:
             body += f" 目的地天气：{weather_brief}。"
         body += " 建议提前在线值机选座；充电宝记得随身、别托运。"
+        body += fare_note
     else:
         day_word = "今天" if same_day else "即将"
         title = f"{day_word}出发 · {prefix}{md}"
@@ -355,6 +372,7 @@ def _build_reminder_message(
         if weather_brief:
             body += f" 目的地天气：{weather_brief}。"
         body += " 建议提前 2 小时到机场，带好身份证，充电宝随身不托运。"
+        body += fare_note
 
     return {
         "stage": stage,
@@ -465,7 +483,23 @@ class ReminderAssistant:
         primary_date = trips[0]["date"] if trips else None
         primary_label = trips[0].get("label", "") if trips else ""
         weather_brief = self._weather_brief(order, primary_date, primary_label)
-        specs = build_reminder_specs(order, weather_brief)
+        fare_policy = None
+        try:
+            latest_card = session.scalars(
+                select(DecisionCard)
+                .where(
+                    DecisionCard.order_id == order.id,
+                    DecisionCard.status == CardStatus.CONFIRMED,
+                    DecisionCard.fare_policy.isnot(None),
+                )
+                .order_by(DecisionCard.id.desc())
+                .limit(1)
+            ).first()
+            if latest_card is not None:
+                fare_policy = latest_card.fare_policy
+        except Exception:  # noqa: BLE001
+            fare_policy = None
+        specs = build_reminder_specs(order, weather_brief, fare_policy=fare_policy)
         generated_keys = {s["item_key"] for s in specs}
 
         existing = session.scalars(

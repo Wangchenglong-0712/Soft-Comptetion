@@ -12,7 +12,8 @@ from sqlalchemy.orm import Session
 from app.engines.rule_engine import MatchLevel, RuleResult, event_available_quantity
 from app.enums import CardStatus, EventType
 from app.models import DelegationOrder, DecisionCard, MonitorEvent
-from app.services.clock import now_utc
+from app.services.clock import now_utc, utc_to_local
+from app.services.fare_rules import build_fare_policy
 from app.services.flight_fees import passenger_fares_from_event
 from app.services.trip_legs import (
     leg_for_event,
@@ -204,6 +205,16 @@ class CardGenerator:
             and ticket_price is not None
         )
 
+        fare_policy = None
+        if event.get("source") == "flight":
+            try:
+                fare_policy = build_fare_policy(
+                    {**payload, "route": str(payload.get("route") or order.conditions.get("route") or "")},
+                    now_local=utc_to_local(self._now_fn()),
+                )
+            except Exception:  # noqa: BLE001
+                fare_policy = None
+
         card = DecisionCard(
             order_id=order.id,
             event_id=event_row.id,
@@ -217,6 +228,7 @@ class CardGenerator:
                 int(fuel_surcharge) if has_fee_breakdown and fuel_surcharge is not None else None
             ),
             tax=int(tax) if has_fee_breakdown and tax is not None else None,
+            fare_policy=fare_policy,
             quantity=deal_quantity,
             passenger_breakdown=breakdown,
             deadline_at=self._now_fn() + timedelta(minutes=self._effective_window()),

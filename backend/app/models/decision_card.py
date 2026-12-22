@@ -37,6 +37,9 @@ class DecisionCard(Base):
     tax: Mapped[int | None] = mapped_column(
         Integer, nullable=True, comment="国际/港澳台航线境外税费估算（元/人，可空）"
     )
+    fare_policy: Mapped[dict | None] = mapped_column(
+        JSON, nullable=True, comment="退改签估算（票价档位/退票阶梯手续费/改签成本，可空）"
+    )
     passenger_breakdown: Mapped[dict | None] = mapped_column(
         JSON, nullable=True, comment="含儿童/婴儿的乘客构成与整单估算总价明细（可空）"
     )

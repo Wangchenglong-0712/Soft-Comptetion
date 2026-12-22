@@ -44,6 +44,15 @@ const TIME_OPTIONS = [
   { value: '晚', label: '晚班（16–24 点）' },
   { value: '红眼', label: '凌晨/红眼（00–05 点）' },
 ]
+const FARE_TIER_OPTIONS = [
+  { value: '', label: '不限票价档位' },
+  { value: 'economy_full', label: '经济舱全价档' },
+  { value: 'economy_standard', label: '经济舱标准/折扣档' },
+  { value: 'economy_discount', label: '经济舱特价档' },
+  { value: 'business_flex', label: '商务舱（灵活）' },
+  { value: 'first_flex', label: '头等舱（灵活）' },
+  { value: 'basic', label: '特价基础档（不可退改）' },
+]
 const CABIN_OPTIONS = [
   { value: '', label: '不限舱等' },
   { value: 'economy', label: '经济舱' },
@@ -119,6 +128,7 @@ function emptyCreateForm() {
     cabin: '',
     airline: '',
     flightNo: '',
+    fareTier: '',
     arriveBefore: '',
     maxDurationHours: '',
     minBaggageKg: '',
@@ -152,6 +162,7 @@ function emptyEditForm() {
     cabin: '',
     airline: '',
     flightNo: '',
+    fareTier: '',
     arriveBefore: '',
     maxDurationHours: '',
     minBaggageKg: '',
@@ -889,6 +900,7 @@ const createSummary = computed(() => {
   if (f.minBaggageKg !== '' && f.minBaggageKg != null) parts.push(`需托运${f.minBaggageKg}kg`)
   if (f.refundable) parts.push('可退票')
   if (f.changeable) parts.push('可改签')
+  if (f.fareTier) parts.push((FARE_TIER_OPTIONS.find((o) => o.value === f.fareTier) || {}).label || f.fareTier)
   if (f.quietStart !== '' && f.quietEnd !== '' && f.quietStart != null && f.quietEnd != null) {
     parts.push(`免打扰 ${f.quietStart}–${f.quietEnd} 点`)
   }
@@ -1038,6 +1050,7 @@ function buildCreateSpec() {
   if (f.directOnly) conditions.direct_only = 'true'
   if (f.cabin) conditions.cabin = f.cabin
   if (f.airline) conditions.airline = String(f.airline).trim()
+  if (f.fareTier) conditions.fare_tier = f.fareTier
   const arriveBefore = String(f.arriveBefore || '').trim()
   if (arriveBefore) {
     if (!/^([01]?\d|2[0-3]):[0-5]\d$/.test(arriveBefore)) throw new Error('最晚到达时间格式应为 HH:MM')
@@ -1295,6 +1308,7 @@ function openEdit(order) {
     editForm.cabin = c.cabin || ''
     editForm.airline = c.airline || ''
     editForm.flightNo = c.flight_no || ''
+    editForm.fareTier = c.fare_tier || ''
     editForm.arriveBefore = c.arrive_before || ''
     editForm.maxDurationHours = c.max_duration_hours || ''
     editForm.minBaggageKg = c.min_checked_baggage_kg || ''
@@ -1328,6 +1342,7 @@ function formatChanges(changes) {
     quiet_start: '免打扰开始', quiet_end: '免打扰结束', notify_external: '站外提醒',
     arrive_before: '最晚到达', max_duration_hours: '最长总时长(小时)',
     min_checked_baggage_kg: '免费托运行李额(kg)', refundable: '可退票', changeable: '可改签',
+    fare_tier: '票价档位',
     back_date_start: '回程起始日', back_date_end: '回程结束日',
     adults: '成人数', children: '儿童数', infants: '婴儿数', budget_scope: '预算口径',
   }
@@ -1434,6 +1449,7 @@ function buildEditPatch() {
     if (editForm.cabin !== (c.cabin || '')) patch.cabin = editForm.cabin || null
     const newAirline = String(editForm.airline || '').trim()
     if (newAirline !== (c.airline || '')) patch.airline = newAirline || null
+    if (editForm.fareTier !== (c.fare_tier || '')) patch.fare_tier = editForm.fareTier || null
     const flightNos = parseFlightNos(editForm.flightNo).join(',')
     if (flightNos !== String(c.flight_no || '').toUpperCase()) patch.flight_no = flightNos || null
     const arriveBefore = String(editForm.arriveBefore || '').trim()
@@ -1573,6 +1589,7 @@ function applyDraftSpecToForm(spec) {
   if (c.direct_only === 'true') createForm.directOnly = true
   if (c.cabin) createForm.cabin = String(c.cabin)
   if (c.airline) createForm.airline = String(c.airline)
+  if (c.fare_tier) createForm.fareTier = String(c.fare_tier)
   if (c.arrive_before) createForm.arriveBefore = String(c.arrive_before)
   if (c.max_duration_hours) createForm.maxDurationHours = String(c.max_duration_hours)
   if (c.min_checked_baggage_kg) createForm.minBaggageKg = String(c.min_checked_baggage_kg)
@@ -2569,6 +2586,12 @@ onUnmounted(() => {
                 <input id="f-flightno" v-model.trim="createForm.flightNo" type="text" maxlength="80" placeholder="如 MU5108，多个用逗号" />
               </div>
               <div class="field">
+                <label for="f-faretier">票价档位（可选）</label>
+                <select id="f-faretier" v-model="createForm.fareTier">
+                  <option v-for="o in FARE_TIER_OPTIONS" :key="o.value" :value="o.value">{{ o.label }}</option>
+                </select>
+              </div>
+              <div class="field">
                 <label for="f-arrive">最晚到达时间（可选）</label>
                 <input id="f-arrive" v-model="createForm.arriveBefore" type="time" />
               </div>
@@ -2770,6 +2793,12 @@ onUnmounted(() => {
               <div class="field">
                 <label for="e-flightno">指定航班号（可选）</label>
                 <input id="e-flightno" v-model.trim="editForm.flightNo" type="text" maxlength="80" placeholder="留空 = 不限航班" />
+              </div>
+              <div class="field">
+                <label for="e-faretier">票价档位（可选）</label>
+                <select id="e-faretier" v-model="editForm.fareTier">
+                  <option v-for="o in FARE_TIER_OPTIONS" :key="o.value" :value="o.value">{{ o.label }}</option>
+                </select>
               </div>
               <div class="field">
                 <label for="e-arrive">最晚到达时间（可选）</label>

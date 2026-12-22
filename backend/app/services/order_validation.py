@@ -23,6 +23,7 @@ from app.services.flight_fees import (
     combine_route_regions,
     route_region,
 )
+from app.services.fare_rules import FARE_TIER_KEYS
 
 MAX_WINDOW_DAYS = 14
 TIME_PREFS = {"早", "午", "晚", "红眼"}
@@ -311,6 +312,13 @@ def validate_flight_conditions(
     if min_baggage:
         if not min_baggage.isdigit() or not (0 <= int(min_baggage) <= 50):
             raise ValueError("免费托运行李额需为 0–50 的整数（kg）")
+    fare_tier_raw = str(cond.get("fare_tier") or "").strip().lower()
+    if fare_tier_raw and fare_tier_raw not in FARE_TIER_KEYS:
+        raise ValueError(
+            f"不支持的票价档位: {fare_tier_raw}（可选 {', '.join(FARE_TIER_KEYS)}）"
+        )
+    if fare_tier_raw:
+        cond["fare_tier"] = fare_tier_raw
     for flag_key, label in (("refundable", "可退票"), ("changeable", "可改签")):
         flag_value = str(cond.get(flag_key) or "").strip().lower()
         if flag_value and flag_value not in ("true", "false", "1", "0"):

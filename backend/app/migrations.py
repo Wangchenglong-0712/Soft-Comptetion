@@ -85,6 +85,11 @@ def _migrate_roundtrip_payment_and_notify_tracking(conn: Connection) -> None:
     )
 
 
+def _migrate_decision_card_fare_policy(conn: Connection) -> None:
+    """0010：决策卡增加退改签估算 JSON（票价档位/阶梯手续费/改签成本，旧数据为空）。"""
+    _add_column_if_missing(conn, "decision_cards", "fare_policy", "fare_policy JSON")
+
+
 def _migrate_decision_card_tax_column(conn: Connection) -> None:
     """0009：决策卡增加国际/港澳台航线境外税费估算列（旧数据为空）。"""
     _add_column_if_missing(conn, "decision_cards", "tax", "tax INTEGER")
@@ -168,6 +173,11 @@ MIGRATIONS: tuple[Migration, ...] = (
         version="0009_decision_card_tax_column",
         name="decision card international tax estimate column",
         apply=_migrate_decision_card_tax_column,
+    ),
+    Migration(
+        version="0010_decision_card_fare_policy",
+        name="decision card refund/change fare policy estimate",
+        apply=_migrate_decision_card_fare_policy,
     ),
 )
 

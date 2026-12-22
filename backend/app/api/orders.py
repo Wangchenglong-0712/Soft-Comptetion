@@ -56,7 +56,7 @@ _ALLOWED_UPDATE_PATCH_KEYS = {
     "quiet_start", "quiet_end", "notify_external",
     "back_date_start", "back_date_end", "legs", "min_checked_baggage_kg",
     "refundable", "changeable", "adults", "children", "infants", "budget_scope",
-    "priority",
+    "priority", "fare_tier",
 }
 
 

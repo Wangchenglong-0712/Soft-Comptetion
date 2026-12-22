@@ -26,7 +26,7 @@ export const CONDITION_ORDER = [
   'back_route', 'back_date', 'back_date_start', 'back_date_end',
   'time_pref', 'direct_only', 'cabin',
   'airline', 'flight_no', 'arrive_before', 'max_duration_hours',
-  'min_checked_baggage_kg', 'refundable', 'changeable',
+  'min_checked_baggage_kg', 'refundable', 'changeable', 'fare_tier',
   'adults', 'children', 'infants', 'budget_scope', 'priority', 'route_region',
   'quiet_start', 'quiet_end', 'notify_external', 'live_only', 'legs',
 ]
@@ -52,6 +52,7 @@ export const CONDITION_LABEL = {
   min_checked_baggage_kg: '免费托运行李额',
   refundable: '可退票',
   changeable: '可改签',
+  fare_tier: '票价档位',
   adults: '成人',
   children: '儿童',
   infants: '婴儿',
@@ -86,6 +87,13 @@ export function formatConditionValue(key, raw) {
   if (key === 'max_duration_hours') return `全程 ≤${value} 小时`
   if (key === 'min_checked_baggage_kg') return `免费托运 ≥${value}kg`
   if (key === 'refundable' || key === 'changeable') return value === 'true' ? '要求' : '不限'
+  if (key === 'fare_tier') {
+    return {
+      economy_full: '经济舱全价档', economy_standard: '经济舱标准/折扣档',
+      economy_discount: '经济舱特价档', business_flex: '商务舱（灵活）',
+      first_flex: '头等舱（灵活）', basic: '特价基础档（不可退改）',
+    }[value] || value
+  }
   if (key === 'adults' || key === 'children' || key === 'infants') return `${value} 人`
   if (key === 'budget_scope') return value === 'total' ? '整单总预算' : '按张预算'
   if (key === 'priority') return value === 'high' ? '高优先级' : '普通'
