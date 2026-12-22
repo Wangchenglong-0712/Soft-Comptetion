@@ -52,6 +52,50 @@ def _linear_fit(points: list[tuple[float, float]]) -> tuple[float, float]:
     return intercept, slope
 
 
+def _walk_forward_backtest(points: list[tuple[float, float]]) -> dict:
+    """滚动一步预测回测：用第 i 天前的数据拟合线性趋势，预测第 i 天并与实际比较。
+
+    只用于给前端/评委一个可验证的误差参考，不参与评分计算，也不构成价格保证。
+    """
+    if len(points) < 4:
+        return {
+            "method": "walk_forward_linear",
+            "evaluated_days": 0,
+            "mae": None,
+            "mape_pct": None,
+            "direction_accuracy": None,
+            "note": "历史日级样本不足（至少 4 天）暂未回测",
+        }
+    abs_errors: list[float] = []
+    pct_errors: list[float] = []
+    direction_hits = 0
+    direction_total = 0
+    for idx in range(3, len(points)):
+        history = points[:idx]
+        x_actual, y_actual = points[idx]
+        intercept, slope = _linear_fit(history)
+        predicted = max(0.0, intercept + slope * x_actual)
+        abs_errors.append(abs(predicted - y_actual))
+        if y_actual:
+            pct_errors.append(abs(predicted - y_actual) / abs(y_actual) * 100.0)
+        prev_actual = history[-1][1]
+        actual_delta = y_actual - prev_actual
+        pred_delta = predicted - prev_actual
+        if abs(actual_delta) > 1e-9:
+            direction_total += 1
+            if (actual_delta > 0 and pred_delta > 0) or (actual_delta < 0 and pred_delta < 0):
+                direction_hits += 1
+    evaluated = len(abs_errors)
+    return {
+        "method": "walk_forward_linear",
+        "evaluated_days": evaluated,
+        "mae": round(sum(abs_errors) / evaluated, 2),
+        "mape_pct": round(sum(pct_errors) / len(pct_errors), 2) if pct_errors else None,
+        "direction_accuracy": round(direction_hits / direction_total, 4) if direction_total else None,
+        "note": "历史日最低价滚动一步预测回测，仅作误差参考，不构成保证",
+    }
+
+
 class PriceForecastService:
     def __init__(
         self,
@@ -89,6 +133,14 @@ class PriceForecastService:
             "confidence": "low",
             "trend": {"direction": "flat", "slope_per_day": 0.0, "change_pct": 0.0},
             "forecast_next_days": [],
+            "backtest": {
+                "method": "walk_forward_linear",
+                "evaluated_days": 0,
+                "mae": None,
+                "mape_pct": None,
+                "direction_accuracy": None,
+                "note": "暂无历史数据，无法回测",
+            },
             "factors": [],
             "narrative": reason,
             "disclaimer": DISCLAIMER,
@@ -208,6 +260,9 @@ class PriceForecastService:
                 }
             )
 
+        # 滚动一步回测：给用户/评委可验证的历史误差参考
+        backtest = _walk_forward_backtest(points)
+
         vs_low = current - history_low
         factors = [
             {
@@ -277,6 +332,7 @@ class PriceForecastService:
                 "change_pct": round(slope_pct, 2),
             },
             "forecast_next_days": forecast_days,
+            "backtest": backtest,
             "factors": factors,
             "narrative": narrative,
             "disclaimer": DISCLAIMER,

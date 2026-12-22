@@ -70,6 +70,13 @@ def test_forecast_downtrend_low_price_recommends_buy(user_client, runtime, clien
     assert "不构成" in report["disclaimer"]
     assert report["narrative"]
     assert report["sufficient_data"] is True
+    # 历史回测：7 天日级序列至少产生若干滚动一步评估
+    backtest = report["backtest"]
+    assert backtest["method"] == "walk_forward_linear"
+    assert backtest["evaluated_days"] >= 3
+    assert backtest["mae"] is not None and backtest["mae"] >= 0
+    assert backtest["mape_pct"] is not None
+    assert backtest["direction_accuracy"] is not None
 
     # 每次调用写入 AI 调用审计
     invocations = client.get("/api/ai/invocations", params={"user_id": reg["user_id"]}).json()["invocations"]
@@ -83,6 +90,7 @@ def test_forecast_empty_snapshots_and_access_control(user_client, runtime, clien
     assert empty["sample_count"] == 0
     assert empty["recommendation"] == "insufficient_data"
     assert empty["buy_score"] is None
+    assert empty["backtest"]["evaluated_days"] == 0
 
     _, other_headers = _register(user_client)
     denied = user_client.get(f"/api/orders/{order_id}/forecast", headers=other_headers)

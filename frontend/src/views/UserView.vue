@@ -2598,6 +2598,16 @@ onUnmounted(() => {
               <em>{{ f.detail }}</em>
             </div>
           </div>
+          <div v-if="activeForecast.backtest" class="ins-block">
+            <div class="ins-block-title">历史回测（滚动一步预测，仅供参考）</div>
+            <div v-if="activeForecast.backtest.evaluated_days" class="ai-kv">
+              <span>评估 {{ activeForecast.backtest.evaluated_days }} 天</span>
+              <span>MAE ¥{{ activeForecast.backtest.mae }}</span>
+              <span v-if="activeForecast.backtest.mape_pct != null">MAPE {{ activeForecast.backtest.mape_pct }}%</span>
+              <span v-if="activeForecast.backtest.direction_accuracy != null">方向准确率 {{ Math.round(activeForecast.backtest.direction_accuracy * 100) }}%</span>
+            </div>
+            <p class="ins-tip">{{ activeForecast.backtest.note }}</p>
+          </div>
           <div v-if="(activeForecast.forecast_next_days || []).length" class="ins-block">
             <div class="ins-block-title">未来 5 天趋势外推（线性回归，仅供参考）</div>
             <div class="ai-forecast-days">

@@ -98,7 +98,11 @@ class LocalAIEngine:
             "feature_space": model.get("feature_space", _FEATURE_SPACE),
             "trained_samples": model.get("samples"),
             "train_accuracy": model.get("accuracy"),
-            "note": "端侧/本地轻量意图模型（字符哈希 + 多项逻辑回归），零网络可运行",
+            "eval_samples": (model.get("eval") or {}).get("samples"),
+            "eval_accuracy": (model.get("eval") or {}).get("accuracy"),
+            "eval_macro_f1": (model.get("eval") or {}).get("macro_f1"),
+            "eval_per_label": (model.get("eval") or {}).get("per_label"),
+            "note": "端侧/本地轻量意图模型（字符哈希 + 多项逻辑回归），零网络可运行；含独立留出评估集指标",
         }
 
     def _load(self) -> dict | None:

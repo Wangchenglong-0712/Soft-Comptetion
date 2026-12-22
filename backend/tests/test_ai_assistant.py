@@ -48,6 +48,12 @@ def test_local_intent_model_and_draft_offline():
     assert info["available"] is True
     assert info["version"] == "ww-local-intent-v1"
     assert info["train_accuracy"] >= 0.9
+    # 独立留出评估集：训练样本从 57 扩充后应保持可泛化，而非只背训练集
+    assert info["trained_samples"] >= 100
+    assert info["eval_samples"] >= 50
+    assert info["eval_accuracy"] >= 0.85
+    assert info["eval_macro_f1"] >= 0.8
+    assert set(info["eval_per_label"]) == {"create", "query", "cancel", "update", "other"}
 
     assert engine.predict_intent("帮我蹲福州到成都的机票")["intent"] == "create"
     assert engine.predict_intent("我的委托")["intent"] == "query"
