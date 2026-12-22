@@ -1,12 +1,19 @@
 ﻿# 启动演示.ps1 —— 「望航」一键启动（局域网可访问）
 # 用法：PowerShell 中执行  .\启动演示.ps1
+#       HTTPS（手机 PWA/系统通知/分享目标需要安全上下文）：.\启动演示.ps1 -Https
 # 前端源码有更新会自动重新构建；删除 frontend\dist 可强制重建。
+# Python/NPM 路径可用环境变量 WINGWATCH_PYTHON / WINGWATCH_NPM 覆盖。
+param(
+    [switch]$Https
+)
 
 $ErrorActionPreference = "Stop"
 
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
-$npm = "C:\miniconda3\envs\dasai\npm.cmd"
-$py  = "C:\miniconda3\envs\dasai\python.exe"
+$py = if ($env:WINGWATCH_PYTHON) { $env:WINGWATCH_PYTHON } else { "C:\miniconda3\envs\dasai\python.exe" }
+$npm = if ($env:WINGWATCH_NPM) { $env:WINGWATCH_NPM } else { "C:\miniconda3\envs\dasai\npm.cmd" }
+if (-not (Test-Path $py)) { throw "未找到 Python：$py（可设置 WINGWATCH_PYTHON）" }
+if (-not (Test-Path $npm)) { throw "未找到 npm：$npm（可设置 WINGWATCH_NPM）" }
 
 # 1) 前端构建（产物不存在，或 src/public/配置 比 dist 新时才构建）
 $distIndex = "$root\frontend\dist\index.html"
@@ -77,19 +84,37 @@ if (-not (Test-Path $envFile)) {
     }
 }
 
+$scheme = if ($Https) { "https" } else { "http" }
+$serverArgs = @("-X", "utf8", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000")
+if ($Https) {
+    $certDir = "$root\backend\data\certs"
+    $cert = "$certDir\dev.crt"
+    $key = "$certDir\dev.key"
+    Write-Host "[HTTPS] 生成本地开发证书（SAN 含 localhost / 127.0.0.1 / $ip）..."
+    & $py -X utf8 "$root\backend\scripts\gen_dev_cert.py" --output-dir $certDir --host-ip $ip
+    if ($LASTEXITCODE -ne 0) { throw "生成 HTTPS 开发证书失败" }
+    $serverArgs += @("--ssl-certfile", $cert, "--ssl-keyfile", $key)
+}
+
 Write-Host ""
 Write-Host "============================================================"
 Write-Host "  服务启动中... 看到下方访问地址即可开始演示"
 Write-Host ""
-Write-Host "  管理员端（PC）:    http://$ip`:8000/admin   口令见 backend\.env 的 ADMIN_TOKEN"
-Write-Host "  用户端（手机）:    http://$ip`:8000/u       手机连同一 Wi-Fi 打开（首次自动获得匿名身份）"
-Write-Host "  本机自检:          http://127.0.0.1:8000/u"
+Write-Host "  管理员端（PC）:    ${scheme}://$ip`:8000/admin   口令见 backend\.env 的 ADMIN_TOKEN"
+Write-Host "  用户端（手机）:    ${scheme}://$ip`:8000/u       手机连同一 Wi-Fi 打开（首次自动获得匿名身份）"
+Write-Host "  手机演示沙箱:      ${scheme}://$ip`:8000/demo     Mock 演示数据（与真实委托隔离）"
+Write-Host "  本机自检:          ${scheme}://127.0.0.1:8000/u"
+if ($Https) {
+    Write-Host ""
+    Write-Host "  [HTTPS 提示] 自签名证书：手机首次访问需信任/安装 backend\data\certs\dev.crt 后，"
+    Write-Host "  浏览器才会启用 Service Worker、系统通知与 PWA 分享目标；不信任证书时仅能普通浏览。"
+}
 Write-Host ""
 Write-Host "  旧链接 /board、/m 会自动跳转到新入口"
-Write-Host "  停止服务:  Ctrl + C"
+Write-Host "  停止服务:  Ctrl+C"
 Write-Host "============================================================"
 Write-Host ""
 
 Push-Location "$root\backend"
-& $py -X utf8 -m uvicorn app.main:app --host 0.0.0.0 --port 8000
+& $py @serverArgs
 Pop-Location

@@ -7,10 +7,11 @@ param(
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
-$py = "C:\miniconda3\envs\dasai\python.exe"
-$npm = "C:\miniconda3\envs\dasai\npm.cmd"
+$py = if ($env:WINGWATCH_PYTHON) { $env:WINGWATCH_PYTHON } else { "C:\miniconda3\envs\dasai\python.exe" }
+$npm = if ($env:WINGWATCH_NPM) { $env:WINGWATCH_NPM } else { "C:\miniconda3\envs\dasai\npm.cmd" }
 
-if (-not (Test-Path $py)) { throw "conda dasai python not found: $py" }
+if (-not (Test-Path $py)) { throw "python not found: $py (set WINGWATCH_PYTHON)" }
+if (-not (Test-Path $npm)) { throw "npm not found: $npm (set WINGWATCH_NPM)" }
 
 function Assert-LastExit([string]$step) {
     if ($LASTEXITCODE -ne 0) { throw "quality step failed: $step (exit=$LASTEXITCODE)" }

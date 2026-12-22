@@ -17,6 +17,7 @@ from fastapi import Depends, Header, HTTPException, Request
 from app.enums import OrderCategory, OrderStatus
 from app.models import DelegationOrder
 from app.runtime import Runtime
+from app.services.client_ip import resolve_client_ip
 
 logger = logging.getLogger(__name__)
 
@@ -59,8 +60,13 @@ def get_auth(
 def enforce_rate_limit(
     request: Request, rt: Runtime, bucket: str, *, limit: int, window_seconds: float = 60.0
 ) -> None:
-    """按「场景 + 客户端 IP」限流，超限返回 429。"""
-    host = request.client.host if request.client else "unknown"
+    """按「场景 + 客户端 IP」限流，超限返回 429；仅信任配置的反向代理转发头。"""
+    peer = request.client.host if request.client else "unknown"
+    host = resolve_client_ip(
+        peer,
+        request.headers.get("X-Forwarded-For"),
+        rt.settings.trusted_proxies,
+    )
     if not rt.rate_limiter.allow(f"{bucket}:{host}", limit=limit, window_seconds=window_seconds):
         raise HTTPException(
             status_code=429,

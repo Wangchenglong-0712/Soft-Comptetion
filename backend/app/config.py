@@ -12,6 +12,8 @@ from pathlib import Path
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.services.client_ip import validate_trusted_proxies
+
 # 固定读取 backend/.env（与启动目录无关），避免从仓库根目录启动时漏载 DeepSeek / 高德 Key
 _ENV_FILE = Path(__file__).resolve().parents[1] / ".env"
 
@@ -119,6 +121,8 @@ class Settings(BaseSettings):
     flight_secondary_source_timeout_seconds: float = Field(default=8.0, ge=0.1, le=60.0)
     # 限流存储后端：memory（单进程默认）或 database（SQLite 共享，支持多进程/多实例）
     rate_limit_backend: str = Field(default="memory", pattern="^(memory|database)$")
+    # 反向代理信任列表（逗号分隔 IP/CIDR）：仅当 TCP 对端属于可信代理时才解析 X-Forwarded-For
+    trusted_proxies: str = ""
 
     # 真实机票含税估算（FlyAI 只返回票面价 ticketPrice；默认按国内航线成人标准累加）
     # 机场建设费（民航发展基金）默认 50 元/人/航段；燃油附加费默认 800 公里(含)以下 80 元、
@@ -198,6 +202,14 @@ class Settings(BaseSettings):
         if normalized not in {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}:
             raise ValueError("LOG_LEVEL 必须是 DEBUG/INFO/WARNING/ERROR/CRITICAL 之一")
         return normalized
+
+    @field_validator("trusted_proxies")
+    @classmethod
+    def _normalize_trusted_proxies(cls, value: str) -> str:
+        try:
+            return validate_trusted_proxies(value)
+        except ValueError as exc:
+            raise ValueError("TRUSTED_PROXIES 必须是逗号分隔的合法 IP 或 CIDR") from exc
 
     @model_validator(mode="after")
     def _validate_cross_fields(self) -> "Settings":
