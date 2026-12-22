@@ -24,6 +24,8 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.enums import ReceiptAction
 from app.models import (
+    AgentRun,
+    AgentSession,
     AIInvocation,
     ChannelBindCode,
     ChannelBinding,
@@ -498,6 +500,20 @@ class AuditChainService:
                     )
                 ).all()
             )
+            agent_sessions = list(
+                session.scalars(
+                    select(AgentSession)
+                    .where(AgentSession.user_id == user_id)
+                    .order_by(AgentSession.id.asc())
+                ).all()
+            )
+            agent_runs = list(
+                session.scalars(
+                    select(AgentRun)
+                    .where(AgentRun.user_id == user_id)
+                    .order_by(AgentRun.id.asc())
+                ).all()
+            )
             for order_id in order_ids:
                 verifications.append(
                     _verify_in_session(
@@ -651,6 +667,43 @@ class AuditChainService:
                     }
                     for inv in ai_invocations
                 ],
+                "agent_sessions": [
+                    {
+                        "session_id": item.session_id,
+                        "title": item.title,
+                        "workflow": item.workflow,
+                        "channel": item.channel,
+                        "status": item.status,
+                        "context": item.context or {},
+                        "turn_count": item.turn_count,
+                        "created_at": _dt(item.created_at),
+                        "updated_at": _dt(item.updated_at),
+                    }
+                    for item in agent_sessions
+                ],
+                "agent_runs": [
+                    {
+                        "run_id": item.run_id,
+                        "session_id": item.session_id,
+                        "channel": item.channel,
+                        "workflow": item.workflow,
+                        "input_text": item.input_text,
+                        "reply": item.reply,
+                        "status": item.status,
+                        "mode": item.mode,
+                        "provider": item.provider,
+                        "model": item.model,
+                        "plan": item.plan or [],
+                        "steps": item.steps or [],
+                        "sources": item.sources or [],
+                        "proposals": item.proposals or [],
+                        "guardrails": item.guardrails or {},
+                        "fallback_reason": item.fallback_reason,
+                        "latency_ms": item.latency_ms,
+                        "created_at": _dt(item.created_at),
+                    }
+                    for item in agent_runs
+                ],
             }
             verification = {
                 "valid": all(item["valid"] for item in verifications),
@@ -707,6 +760,8 @@ class AuditChainService:
                 "channel_bindings": 0,
                 "shared_memberships": 0,
                 "ai_invocations": 0,
+                "agent_sessions": 0,
+                "agent_runs": 0,
             }
             member_ids = list(
                 session.scalars(
@@ -815,6 +870,32 @@ class AuditChainService:
             session.execute(
                 delete(AIInvocation)
                 .where(or_(*ai_conditions))
+                .execution_options(synchronize_session=False)
+            )
+            counts["agent_sessions"] = int(
+                session.scalar(
+                    select(func.count())
+                    .select_from(AgentSession)
+                    .where(AgentSession.user_id == user_id)
+                )
+                or 0
+            )
+            session.execute(
+                delete(AgentSession)
+                .where(AgentSession.user_id == user_id)
+                .execution_options(synchronize_session=False)
+            )
+            counts["agent_runs"] = int(
+                session.scalar(
+                    select(func.count())
+                    .select_from(AgentRun)
+                    .where(AgentRun.user_id == user_id)
+                )
+                or 0
+            )
+            session.execute(
+                delete(AgentRun)
+                .where(AgentRun.user_id == user_id)
                 .execution_options(synchronize_session=False)
             )
             if order_ids:

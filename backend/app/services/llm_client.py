@@ -69,6 +69,76 @@ class DeepSeekClient:
         """向后兼容旧调用：同 chat_json。"""
         return self.chat_json(system_prompt, user_prompt)
 
+    def chat_with_tools(
+        self,
+        messages: list[dict],
+        tools: list[dict] | None = None,
+        *,
+        temperature: float = 0.1,
+    ) -> dict:
+        """OpenAI 兼容 function calling：支持多轮 tool 消息，返回内容与工具调用。
+
+        返回 ``{"content": str, "tool_calls": [{"id", "name", "arguments": dict}], "finish_reason": str}``。
+        测试通过注入 ``httpx.MockTransport`` 客户端，绝不发起真实网络请求。
+        """
+        url = f"{self._base_url}/chat/completions"
+        headers = {}
+        if self._api_key:
+            headers["Authorization"] = f"Bearer {self._api_key}"
+        payload: dict = {
+            "model": self._model,
+            "messages": messages,
+            "temperature": temperature,
+        }
+        if tools:
+            payload["tools"] = tools
+            payload["tool_choice"] = "auto"
+        try:
+            response = self._http.post(url, json=payload, headers=headers)
+            response.raise_for_status()
+            data = response.json()
+            choice = data["choices"][0]
+            message = choice["message"]
+            content = message.get("content") or ""
+            if isinstance(content, list):
+                content = "".join(
+                    str(item.get("text", "")) for item in content if isinstance(item, dict)
+                )
+            tool_calls: list[dict] = []
+            for index, call in enumerate(message.get("tool_calls") or []):
+                if not isinstance(call, dict):
+                    continue
+                function = call.get("function") or {}
+                name = str(function.get("name") or "").strip()
+                if not name:
+                    continue
+                raw_args = function.get("arguments")
+                if isinstance(raw_args, str):
+                    try:
+                        parsed_args = json.loads(raw_args) if raw_args.strip() else {}
+                    except ValueError:
+                        parsed_args = {}
+                    if not isinstance(parsed_args, dict):
+                        parsed_args = {}
+                elif isinstance(raw_args, dict):
+                    parsed_args = raw_args
+                else:
+                    parsed_args = {}
+                tool_calls.append(
+                    {
+                        "id": str(call.get("id") or f"call_{index}"),
+                        "name": name,
+                        "arguments": parsed_args,
+                    }
+                )
+            return {
+                "content": str(content),
+                "tool_calls": tool_calls,
+                "finish_reason": str(choice.get("finish_reason") or ""),
+            }
+        except (httpx.HTTPError, KeyError, TypeError, ValueError, IndexError) as exc:
+            raise LLMError(f"LLM 工具调用失败: {exc}") from exc
+
 
 class VisionClient:
     """可选多模态客户端（OpenAI 兼容 chat/completions，image_url data URI）。"""

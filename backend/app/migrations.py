@@ -132,6 +132,63 @@ def _migrate_deferred_events_table(conn: Connection) -> None:
     )
 
 
+def _migrate_agent_sessions_and_runs(conn: Connection) -> None:
+    """0011：AI 智能体会话（多轮记忆/待确认方案）与运行轨迹表（新库已由模型建表，幂等）。"""
+    conn.execute(
+        text(
+            "CREATE TABLE IF NOT EXISTS agent_sessions ("
+            "id INTEGER PRIMARY KEY, "
+            "session_id VARCHAR(64) NOT NULL UNIQUE, "
+            "user_id VARCHAR(64) NOT NULL, "
+            "title VARCHAR(120) NOT NULL DEFAULT '', "
+            "workflow VARCHAR(32) NOT NULL DEFAULT 'concierge', "
+            "channel VARCHAR(16) NOT NULL DEFAULT 'api', "
+            "status VARCHAR(16) NOT NULL DEFAULT 'active', "
+            "context JSON NOT NULL, "
+            "turn_count INTEGER NOT NULL DEFAULT 0, "
+            "created_at DATETIME NOT NULL, "
+            "updated_at DATETIME NOT NULL)"
+        )
+    )
+    conn.execute(
+        text(
+            "CREATE INDEX IF NOT EXISTS ix_agent_sessions_user_id ON agent_sessions (user_id)"
+        )
+    )
+    conn.execute(
+        text(
+            "CREATE TABLE IF NOT EXISTS agent_runs ("
+            "id INTEGER PRIMARY KEY, "
+            "run_id VARCHAR(64) NOT NULL UNIQUE, "
+            "session_id VARCHAR(64) NOT NULL, "
+            "user_id VARCHAR(64) NOT NULL, "
+            "channel VARCHAR(16) NOT NULL DEFAULT 'api', "
+            "workflow VARCHAR(32) NOT NULL DEFAULT 'concierge', "
+            "input_text TEXT NOT NULL DEFAULT '', "
+            "reply TEXT NOT NULL DEFAULT '', "
+            "status VARCHAR(24) NOT NULL DEFAULT 'completed', "
+            "mode VARCHAR(16) NOT NULL DEFAULT 'local', "
+            "provider VARCHAR(32) NOT NULL DEFAULT 'local', "
+            "model VARCHAR(96) NOT NULL DEFAULT '', "
+            "plan JSON NOT NULL, "
+            "steps JSON NOT NULL, "
+            "sources JSON NOT NULL, "
+            "proposals JSON NOT NULL, "
+            "guardrails JSON NOT NULL, "
+            "fallback_reason VARCHAR(320), "
+            "latency_ms INTEGER NOT NULL DEFAULT 0, "
+            "invocation_id INTEGER, "
+            "created_at DATETIME NOT NULL)"
+        )
+    )
+    conn.execute(
+        text("CREATE INDEX IF NOT EXISTS ix_agent_runs_session_id ON agent_runs (session_id)")
+    )
+    conn.execute(
+        text("CREATE INDEX IF NOT EXISTS ix_agent_runs_user_id ON agent_runs (user_id)")
+    )
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(version=BASELINE_VERSION, name="baseline schema managed by SQLAlchemy models"),
     Migration(
@@ -178,6 +235,11 @@ MIGRATIONS: tuple[Migration, ...] = (
         version="0010_decision_card_fare_policy",
         name="decision card refund/change fare policy estimate",
         apply=_migrate_decision_card_fare_policy,
+    ),
+    Migration(
+        version="0011_agent_sessions_and_runs",
+        name="agent session memory and run traces",
+        apply=_migrate_agent_sessions_and_runs,
     ),
 )
 

@@ -1,5 +1,6 @@
 """数据模型包：import 本包即完成全部模型注册。"""
 
+from .agent import AgentRun, AgentSession
 from .ai_invocation import AIInvocation
 from .audit_chain import ReceiptAuditChain, ReceiptAuditState
 from .base import Base
@@ -26,6 +27,8 @@ from .user_preference import UserPreference
 
 __all__ = [
     "Base",
+    "AgentRun",
+    "AgentSession",
     "AIInvocation",
     "ReceiptAuditChain",
     "ReceiptAuditState",

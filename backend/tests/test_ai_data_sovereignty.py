@@ -5,6 +5,8 @@ from __future__ import annotations
 from sqlalchemy import func, select
 
 from app.models import (
+    AgentRun,
+    AgentSession,
     AIInvocation,
     ChannelBindCode,
     ChannelBinding,
@@ -38,6 +40,7 @@ def test_ai_data_export_and_delete_cleanup(user_client, runtime):
     # 产生各类 AI 数据：偏好记忆、AI 草稿审计、时机预测审计、行程规划、绑定码
     assert user_client.get("/api/me/preferences", headers=headers).json()["preferences"]["entries"]
     user_client.post("/api/ai/draft", json={"text": "明天福州飞成都 预算800 两张"}, headers=headers)
+    user_client.post("/api/agent/run", json={"text": "我的委托"}, headers=headers)
     user_client.get(f"/api/orders/{order_id}/forecast", headers=headers)
     user_client.post(f"/api/orders/{order_id}/trip-plan", json={"notes": "住春熙路"}, headers=headers)
     code = user_client.post("/api/me/channel-bindings/feishu/code", headers=headers).json()["binding_code"]["code"]
@@ -61,6 +64,9 @@ def test_ai_data_export_and_delete_cleanup(user_client, runtime):
     assert len(data["channel_bindings"]) == 1
     assert any(item["purpose"] == "ai_draft" for item in data["ai_invocations"])
     assert any(item["purpose"] == "price_forecast" for item in data["ai_invocations"])
+    assert any(item["purpose"] == "agent_run" for item in data["ai_invocations"])
+    assert len(data["agent_sessions"]) == 1
+    assert len(data["agent_runs"]) >= 1
     assert exported.json()["verification"]["valid"] is True
 
     # 删除全部数据：新表数据一并清理，只留匿名清理审计
@@ -71,6 +77,8 @@ def test_ai_data_export_and_delete_cleanup(user_client, runtime):
     assert counts["trip_plans"] >= 1
     assert counts["channel_bindings"] == 1
     assert counts["ai_invocations"] >= 2
+    assert counts["agent_sessions"] == 1
+    assert counts["agent_runs"] >= 1
 
     with runtime.session_factory() as session:
         assert session.scalar(select(func.count()).select_from(UserPreference).where(UserPreference.user_id == uid)) == 0
@@ -78,6 +86,8 @@ def test_ai_data_export_and_delete_cleanup(user_client, runtime):
         assert session.scalar(select(func.count()).select_from(ChannelBinding).where(ChannelBinding.user_id == uid)) == 0
         assert session.scalar(select(func.count()).select_from(ChannelBindCode).where(ChannelBindCode.user_id == uid)) == 0
         assert session.scalar(select(func.count()).select_from(AIInvocation).where(AIInvocation.user_id == uid)) == 0
+        assert session.scalar(select(func.count()).select_from(AgentSession).where(AgentSession.user_id == uid)) == 0
+        assert session.scalar(select(func.count()).select_from(AgentRun).where(AgentRun.user_id == uid)) == 0
 
 
 def test_owner_delete_cleans_shared_order_memberships(user_client, runtime):

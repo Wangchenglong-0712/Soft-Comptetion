@@ -74,6 +74,13 @@ class Settings(BaseSettings):
     notification_outbox_base_backoff_seconds: float = Field(default=30.0, ge=1.0, le=3600.0)
     # 本地轻量意图模型（端侧降级推理，随仓库提供权重文件）
     local_ai_enabled: bool = True
+    # AI 智能体编排（工具调用 + 规划/观察循环 + 多轮记忆 + 待确认方案）
+    ai_agent_enabled: bool = True
+    ai_agent_max_steps: int = Field(default=6, ge=1, le=12)
+    ai_agent_max_tool_calls: int = Field(default=8, ge=1, le=20)
+    ai_agent_history_turns: int = Field(default=6, ge=0, le=30)
+    ai_agent_max_text_chars: int = Field(default=1000, ge=50, le=4000)
+    ai_agent_max_pending_proposals: int = Field(default=8, ge=1, le=30)
 
     # 决策卡确认窗口（分钟）：超时自动释放回蹲守，不确认绝不乱买
     card_confirm_window_minutes: int = Field(default=15, ge=1, le=1440)

@@ -193,6 +193,7 @@ class ChannelBotService:
         assistant: AIAssistantService | None = None,
         audit: AIAuditService | None = None,
         feishu: FeishuClient | None = None,
+        agent=None,
         now_fn=None,
     ) -> None:
         self._session_factory = session_factory
@@ -200,6 +201,7 @@ class ChannelBotService:
         self._order_service = order_service or OrderService(session_factory)
         self._assistant = assistant
         self._audit = audit
+        self._agent = agent
         self._feishu = feishu or FeishuClient(settings)
         self._now_fn = now_fn or now_utc
         # 飞书事件重试去重：同一 event_id 只处理一次（内存有界，重启后由飞书重试兜底）
@@ -486,14 +488,31 @@ class ChannelBotService:
         user_id = self._binding_user(open_id)
         if user_id is None:
             return "你的飞书还未绑定望航账号：请打开望航用户端 →「跨端连接」生成绑定码，然后发送「绑定 ABC123」。"
-        if text in ("我的委托", "委托", "我的订单", "列表", "订单"):
-            return self._format_orders(user_id)
         m = _RE_CONFIRM.match(text)
         if m:
             return self._handle_confirm(user_id, int(m.group(1)))
         m = _RE_CANCEL.match(text)
         if m:
             return self._handle_cancel(user_id, int(m.group(1)))
+        # 自然语言交给 AI 智能体（工作流/工具由智能体按目标自主选择）；
+        # 智能体不可用或失败时再走下方规则命令兜底，保证离线也能用。
+        if self._agent is not None and getattr(self._agent, "enabled", False):
+            try:
+                session_id = self._agent.channel_session_id(f"feishu:{open_id}", user_id)
+                result = self._agent.run(
+                    user_id=user_id,
+                    text=text,
+                    session_id=session_id,
+                    workflow="bot",
+                    channel="feishu",
+                )
+                reply = str(result.get("reply") or "").strip()
+                if reply:
+                    return reply
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("飞书智能体回复失败，降级为规则命令: %s", exc)
+        if text in ("我的委托", "委托", "我的订单", "列表", "订单"):
+            return self._format_orders(user_id)
         if text in ("帮助", "help", "?", "？"):
             return "可用命令：\n· 我的委托\n· 帮我蹲 <一句话条件>\n· 确认 <单号>\n· 取消 <单号>\n（AI 只创建草稿与提醒，不代付、不自动下单）"
         if any(k in text for k in ("帮我", "蹲", "盯", "机票", "航班", "飞")):

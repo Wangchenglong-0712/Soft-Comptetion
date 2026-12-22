@@ -33,6 +33,7 @@ class DraftRequest(BaseModel):
 def ai_status(rt: Runtime = Depends(get_runtime)) -> dict:
     """公开 AI 能力状态（不泄露任何密钥）。"""
     assistant = rt.assistant.status()
+    agent_caps = rt.agent.capabilities()
     return {
         **assistant,
         "forecast_enabled": bool(rt.settings.ai_forecast_enabled),
@@ -41,6 +42,13 @@ def ai_status(rt: Runtime = Depends(get_runtime)) -> dict:
         "weather_available": bool(rt.settings.gaode_api_key),
         "feishu_bot_configured": bool(rt.feishu_client.configured),
         "feishu_inbound_enabled": True,
+        "agent": {
+            "enabled": agent_caps["enabled"],
+            "mode": agent_caps["mode"],
+            "cloud_llm_available": agent_caps["cloud_llm_available"],
+            "local_planner": agent_caps["local_planner"],
+            "workflows": [item["id"] for item in agent_caps["workflows"]],
+        },
         "features": [
             "ai_draft",
             "multimodal_intake",
@@ -51,6 +59,9 @@ def ai_status(rt: Runtime = Depends(get_runtime)) -> dict:
             "feishu_bot",
             "pwa_share_target",
             "local_fallback_model",
+            "agent_orchestrator",
+            "agent_tool_calling",
+            "agent_human_confirmation",
         ],
     }
 

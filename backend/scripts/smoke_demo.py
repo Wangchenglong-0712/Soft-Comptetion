@@ -200,6 +200,39 @@ def main() -> int:
                 ok = False
             else:
                 print(f"[14a] 身份校验: user_id={me.json()['user_id']} ✓")
+            # AI 智能体：工具调用/本地规划 → 待确认方案 → 用户确认后创建并开始盯守
+            caps = uclient.get("/api/agent/capabilities")
+            agent_run = uclient.post(
+                "/api/agent/run",
+                json={
+                    "text": "帮我蹲明天福州飞成都的晚班直飞机票，预算800，两张",
+                    "workflow": "order_intake",
+                },
+            )
+            agent_body = agent_run.json() if agent_run.status_code == 200 else {}
+            agent_proposal = (agent_body.get("proposals") or [None])[0]
+            if caps.status_code != 200 or agent_run.status_code != 200 or not agent_proposal:
+                print(
+                    f"!! 失败：AI 智能体运行/方案生成异常 "
+                    f"caps={caps.status_code} run={agent_run.status_code} body={agent_body}"
+                )
+                ok = False
+            else:
+                confirm = uclient.post(
+                    f"/api/agent/sessions/{agent_body['session_id']}"
+                    f"/proposals/{agent_proposal['proposal_id']}/confirm"
+                )
+                confirm_body = confirm.json() if confirm.status_code == 200 else {}
+                agent_order = (confirm_body.get("result") or {}).get("order") or {}
+                if confirm.status_code != 200 or agent_order.get("status") != "watching":
+                    print(f"!! 失败：AI 智能体确认方案异常 status={confirm.status_code} body={confirm_body}")
+                    ok = False
+                else:
+                    print(
+                        f"[14b] AI 智能体: mode={agent_body.get('mode')} "
+                        f"steps={len(agent_body.get('steps') or [])} → 确认后委托 "
+                        f"#{agent_order.get('id')} watching ✓"
+                    )
             exported = uclient.get("/api/me/export")
             pkg = exported.json() if exported.status_code == 200 else {}
             if exported.status_code != 200 or len(str(pkg.get("sha256") or "")) != 64:
@@ -208,11 +241,20 @@ def main() -> int:
             else:
                 print(f"[14] 我的数据导出: sha256={pkg['sha256'][:12]}… · 格式 {pkg.get('format')} ✓")
             removed = uclient.request("DELETE", "/api/me/data", json={"confirm": True})
-            if removed.status_code != 200 or removed.json().get("status") != "deleted":
-                print(f"!! 失败：我的数据删除异常 status={removed.status_code}")
+            deleted_body = removed.json() if removed.status_code == 200 else {}
+            deleted_counts = deleted_body.get("deleted") or {}
+            if (
+                removed.status_code != 200
+                or deleted_body.get("status") != "deleted"
+                or int(deleted_counts.get("agent_sessions") or 0) < 1
+            ):
+                print(f"!! 失败：我的数据删除异常 status={removed.status_code} body={deleted_body}")
                 ok = False
             else:
-                print(f"     数据删除与匿名清理审计: receipt #{removed.json().get('audit_receipt_id')} ✓")
+                print(
+                    f"     数据删除与匿名清理审计: receipt #{deleted_body.get('audit_receipt_id')} ✓ "
+                    f"（含智能体会话 {deleted_counts.get('agent_sessions')} / 运行 {deleted_counts.get('agent_runs')}）"
+                )
 
         # 15) 工程化加固：Prometheus 指标 / 通知 outbox / 订单分页过滤
         metrics = client.get("/metrics")

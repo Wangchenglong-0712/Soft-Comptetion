@@ -25,6 +25,8 @@ from app.mock import (
     MockScalperSource,
     MockTicketService,
 )
+from app.services.agent_service import AgentService
+from app.services.agent_tools import AgentToolDeps
 from app.services.ai_assistant import AIAssistantService
 from app.services.ai_audit import AIAuditService
 from app.services.audit_chain import AuditChainService, configure_audit_hmac_key
@@ -94,6 +96,7 @@ class Runtime:
     assistant: AIAssistantService
     preferences: PreferenceMemoryService
     forecast: PriceForecastService
+    agent: AgentService
     trip_planning: TripPlanningService
     shared_delegation: SharedDelegationService
     channel_bot: ChannelBotService
@@ -381,6 +384,26 @@ def build_runtime(
         enabled=settings.ai_shared_delegation_enabled,
         code_ttl_hours=settings.share_code_ttl_hours,
     )
+    agent_deps = AgentToolDeps(
+        session_factory=session_factory,
+        settings=settings,
+        order_service=order_service,
+        assistant=assistant,
+        parser=parser,
+        forecast=forecast,
+        wait_insight=wait_insight,
+        trip_planning=trip_planning,
+        reminder_assistant=reminder_assistant,
+        preferences=preferences,
+        shared_delegation=shared_delegation,
+        audit=ai_audit,
+    )
+    agent_service = AgentService(
+        agent_deps,
+        llm=llm,
+        local_engine=local_ai,
+        ws_notifier=ws_notifier,
+    )
     channel_bot = ChannelBotService(
         session_factory,
         settings,
@@ -388,6 +411,7 @@ def build_runtime(
         assistant=assistant,
         audit=ai_audit,
         feishu=feishu_client,
+        agent=agent_service,
     )
 
     return Runtime(
@@ -421,6 +445,7 @@ def build_runtime(
         assistant=assistant,
         preferences=preferences,
         forecast=forecast,
+        agent=agent_service,
         trip_planning=trip_planning,
         shared_delegation=shared_delegation,
         channel_bot=channel_bot,
