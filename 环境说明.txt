@@ -1,6 +1,7 @@
 「望航」(WingWatch) 项目环境说明
 ====================================================
-更新日期: 2026-12-22（新增 AI 模拟下单核价智能体：只读打开官方下单链接观察费用/登录门槛，AI+本地规则估算并有证据护栏；无新增 pip/npm 依赖）
+更新日期: 2026-12-22（v4.1 全部改进项：演示沙箱隔离/数据生命周期备份恢复/本地 HTTPS/定向刷新/可信代理/
+          AI 数据边界/交互适配器与飞书卡片/Pareto 备选/语音输入/工具链门禁；无新增 pip/npm 下载）
 操作系统: Windows (用户终端为 PowerShell 环境)
 品牌说明: 产品名称为「望航」WingWatch；历史 SQLite 文件名 data\wait4you.db 与旧 localStorage 键保留向后兼容
 
@@ -11,142 +12,121 @@ Python   : 3.12.16
 激活方式 : conda activate dasai
 创建方式 : conda create -n dasai python=3.12 -c conda-forge
 
-已安装的关键包 (conda list 摘要, 截至 2026-12-20):
+已安装的关键包 (conda dasai / pip freeze 摘要, 2026-12-22):
   - fastapi 0.168.3          Web 框架 (后端 API + WebSocket)
-  - uvicorn 0.58.0           ASGI 服务器
+  - uvicorn 0.58.0           ASGI 服务器 (HTTPS 启动时直接读自签名证书)
   - websockets 17.4.0        实时事件推送
   - pydantic 2.14.4          数据校验 (委托单 Schema / 入参边界)
   - pydantic-settings 2.16.4 配置管理
   - sqlalchemy 2.1.10        ORM (SQLite 存储)
-  - httpx 0.29.0             异步/同步 HTTP 客户端 (DeepSeek / 高德 / Webhook)
-  - requests 2.34.2          同步 HTTP 客户端
-  - pytest 9.2.0             单元测试 (当前 487 项后端 + 5 项前端 node:test + 浏览器 E2E，零网络)
-  - cryptography 51.0.1      可选：飞书加密事件 AES-256-CBC 解密（环境已有，不新增安装）
+  - httpx 0.29.0             HTTP 客户端 (DeepSeek / 高德 / Webhook / 核价 / 压测脚本)
+  - pytest 9.2.0             单元测试 (当前 522 项后端 + 9 项前端 node:test + 浏览器 E2E，零网络)
+  - cryptography 51.0.1      飞书加密事件 AES-256-CBC 解密 + 本地 HTTPS 自签名证书生成
   - python-dotenv 1.2.4       .env 密钥管理 (API Key 不入库)
-  - beautifulsoup4 4.15.0    页面监控 (二期预留)
   - nodejs 22.24.0 (conda-forge)  前端构建工具链
+  - 精确版本锁定见 backend/requirements.lock (与当前 dasai 环境一致；本机未安装 coverage.py/ruff/eslint，
+    覆盖率与 lint 均使用 Python/Node 内置能力，未新增下载)
+  - 说明: 早期环境中的 requests / beautifulsoup4 仍保留但当前代码未依赖；如需精简可按需移除
 
-二、已安装依赖 (2026-12-22 AI 智能体编排更新，无新增 pip/npm 依赖)
+二、已安装依赖 (无新增 pip/npm 包)
 ----------------------------------------------------
-1. 后端: 无新增 pip 包 (DeepSeek 文本/多模态 deepseek-flash 均用 httpx 直调 OpenAI 兼容 REST，
-   默认复用 DEEPSEEK_API_KEY；本地端侧小模型
-   为纯 Python 字符哈希 + 多项逻辑回归，权重文件随仓库提供：backend/app/ai_assets/local_intent_model.json，
-   可用 `python -X utf8 scripts/train_local_model.py` 重新训练导出，无需新依赖)
+1. 后端: 无新增 pip 包；DeepSeek 文本/多模态复用 DEEPSEEK_API_KEY + httpx 直调 OpenAI 兼容 REST；
+   本地端侧小模型权重随仓库提供：backend/app/ai_assets/local_intent_model.json
+   (`python -X utf8 scripts/train_local_model.py` 可重新训练，无需新依赖)。
 2. 前端 (frontend/ 目录内, node_modules 仅在该目录, 不污染全局):
-   npm install  (使用 conda dasai 环境自带 Node 22.24.0)
+   npm install (使用 conda dasai 环境自带 Node 22)
    依赖: vue 3.5 / vue-router 4.5 / vite 6 / @vitejs/plugin-vue 5
-   (PWA 分享目标使用浏览器原生 Service Worker，无新增 npm 依赖)
+   PWA 使用浏览器原生 Service Worker；PNG 图标已随仓库提供，无新增 npm 依赖。
 3. 真实机票数据源 (npm 全局包装入 dasai 环境, 卸载: npm rm -g @fly-ai/flyai-cli):
    npm i -g @fly-ai/flyai-cli    # 飞猪官方开源 FlyAI, 免 Key 体验模式
    CLI 路径: C:\miniconda3\envs\dasai\flyai.cmd (可在 .env 的 FLYAI_CLI_PATH 修改)
+   注: 该 CLI 此前已安装；本次改进未下载任何新工具。
 
 三、常用命令 (均在 conda dasai 环境下, PowerShell)
 ----------------------------------------------------
-一键演示（推荐, 局域网手机可访问, 前端源码有更新会自动重建）:
-  D:\软件大赛\启动演示.ps1
+一键演示（推荐, 局域网手机可访问, 前端源码有更新会自动重建; 路径可用 WINGWATCH_PYTHON/WINGWATCH_NPM 覆盖）:
+  D:\软件大赛\启动演示.ps1              # 普通 HTTP 局域网
+  D:\软件大赛\启动演示.ps1 -Https       # 本地 HTTPS（自签名证书 backend\data\certs\dev.crt，手机需信任）
   → PC 管理员端 http://<本机IP>:8000/admin  （需管理员口令，见 backend/.env 的 ADMIN_TOKEN）
-  → 手机用户端   http://<本机IP>:8000/u      （同一 Wi-Fi，首次自动获得匿名身份）
+  → 手机真实用户端 http://<本机IP>:8000/u   （同一 Wi-Fi，首次自动获得匿名身份）
+  → 手机演示沙箱   http://<本机IP>:8000/demo（Mock 数据，与真实模式完全隔离）
   旧链接 /board、/m 会自动跳转到新入口
 后端单独启动 (backend/ 目录):
   C:\miniconda3\envs\dasai\python.exe -X utf8 -m uvicorn app.main:app --host 0.0.0.0 --port 8000
 前端开发模式 (frontend/ 目录, 另开终端, 热更新):
-  C:\miniconda3\envs\dasai\npm.cmd run dev   # http://localhost:5173  (管理员端 /admin, 用户端 /u)
+  C:\miniconda3\envs\dasai\npm.cmd run dev   # http://localhost:5173  (管理员端 /admin, 用户端 /u, 沙箱 /demo)
 测试 (backend/ 目录):
   C:\miniconda3\envs\dasai\python.exe -X utf8 -m pytest
-前端单元测试 (frontend/ 目录):
-  C:\miniconda3\envs\dasai\npm.cmd test
-浏览器 E2E 冒烟 (frontend/ 目录; 自动启动临时后端与无头 Chrome/Edge, 无浏览器时 SKIP):
+后端 lint / 覆盖率门禁 (backend/ 目录, 零新增依赖):
+  C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\lint.py
+  C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\coverage_check.py --min 80 --show 10 -q -p no:cacheprovider
+前端 lint / 单测覆盖率 / 构建 (frontend/ 目录):
+  C:\miniconda3\envs\dasai\npm.cmd run lint
+  C:\miniconda3\envs\dasai\npm.cmd run test:coverage
+  C:\miniconda3\envs\dasai\npm.cmd run test
+  C:\miniconda3\envs\dasai\npm.cmd run build
+浏览器 E2E 冒烟 (frontend/ 目录; 自动启动临时后端与无头 Chrome/Edge, 含手机视口 /demo; 无浏览器时 SKIP):
   C:\miniconda3\envs\dasai\npm.cmd run e2e
-本地质量门禁 (项目根目录; 编译检查 + 隔离临时库迁移 upgrade/check + pytest + 前端 node:test + 前端构建 + 浏览器 E2E):
+本地质量门禁 (项目根目录; 8 步: 编译 + 临时库迁移 + 后端 lint + pytest/覆盖率 + 前端 lint + 单测覆盖率 + 构建 + E2E):
   powershell -ExecutionPolicy Bypass -File scripts\quality.ps1
-数据保留期清理 (backend/ 目录; 先 dry-run 评估再执行):
+数据库备份/恢复 (backend/ 目录; 恢复前请先停服务, 自动生成 pre_restore 安全备份):
+  C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\backup_db.py backup --output data\backups\manual.db
+  C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\backup_db.py restore --input data\backups\manual.db --yes
+  C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\backup_db.py list
+数据保留期清理 (backend/ 目录; 默认已自动周期清理, 也可手动 dry-run 评估):
   C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\prune_data.py --days 90 --dry-run
   C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\prune_data.py --days 90
-运维指标: GET /metrics (Prometheus 文本; 无密钥/用户数据) · GET /ready · GET /health
-数据库迁移 (backend/ 目录; 启动也会自动 upgrade):
-  C:\miniconda3\envs\dasai\python.exe -X utf8 -m app.migrate status
-  C:\miniconda3\envs\dasai\python.exe -X utf8 -m app.migrate upgrade
-  C:\miniconda3\envs\dasai\python.exe -X utf8 -m app.migrate check
-运维探针: GET /health (存活) · GET /ready (数据库/迁移就绪 + 配置告警)
-演示自检 (需先启动后端, 彩排前跑一遍; 默认连 127.0.0.1:8000, 口令默认 wingwatch-admin):
-  C:\miniconda3\envs\dasai\python.exe -X utf8 scripts/smoke_demo.py
+真实数据源探活 / 本地轻量压测 (backend/ 目录):
+  C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\live_probe.py --origin 福州 --destination 成都 --date 2027-02-14
+  C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\load_probe.py --base-url http://127.0.0.1:8000 --requests 200 --concurrency 10
+运维指标: GET /metrics (需请求头 X-Admin-Token) · GET /ready · GET /health
+数据库迁移 (backend/ 目录; 启动也会自动 upgrade; 当前最新 0015_offer_duration_columns):
+  C:\miniconda3\envs\dasai\python.exe -X utf8 -m app.migrate status|upgrade|check
+演示自检 (需先启动后端, 彩排前跑一遍; 默认连 127.0.0.1:8000):
+  C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\smoke_demo.py
   可选环境变量: WINGWATCH_BASE_URL / WINGWATCH_ADMIN_TOKEN
-注意: Node 22 在 Windows 下 vite 默认监听 IPv6 (localhost), 请用
-  http://localhost:5173 访问, 而非 http://127.0.0.1:5173
+注意: Node 22 在 Windows 下 vite 默认监听 IPv6 (localhost), 请用 http://localhost:5173 访问
 
 四、可选配置 (backend/.env, 均已写入 .env.example)
 ----------------------------------------------------
 - DEEPSEEK_API_KEY / GAODE_API_KEY : 可选，缺失时自动降级（规则解析 / 无天气）
 - REAL_FLIGHT_ENABLED / REAL_FLIGHT_INTERVAL_SECONDS / FLYAI_CLI_PATH : 真实盯票
-- FLIGHT_SECONDARY_SOURCE_ENABLED / FLIGHT_SECONDARY_SOURCE_NAME / FLIGHT_SECONDARY_SOURCE_URL /
-  FLIGHT_SECONDARY_SOURCE_TOKEN / FLIGHT_SECONDARY_SOURCE_TIMEOUT_SECONDS : 可选第二真实数据源
-  （通用 HTTP JSON 适配器，主源 FlyAI 失败/异常时自动故障切换；GET ?origin=&destination=&date=）
-- RATE_LIMIT_BACKEND : memory（默认单进程）或 database（SQLite 共享限流，支持多进程/多实例）
-- 后台清扫/真实巡检使用 runtime_locks 跨进程租约锁，多实例同时运行不会重复执行同一轮任务
-- FLIGHT_FARE_INCLUDE_FEES / FLIGHT_AIRPORT_FEE / FLIGHT_FUEL_SURCHARGE_SHORT /
-  FLIGHT_FUEL_SURCHARGE_LONG / FLIGHT_FUEL_DISTANCE_THRESHOLD_KM : 真实机票含税估算
-  （默认 = 票面价 + 机场建设费 50 元/人/航段 + 燃油附加费 800 公里及以下 80 元、以上 150 元/航段，
-  2026-12-05 起标准；燃油附加费按月调整，标准变化时改 .env；估算值最终以飞猪官方页面为准）
-- ADMIN_TOKEN : 管理员端口令（默认 wingwatch-admin，部署/公网演示前请修改；ENV=prod/production 时仍为默认值会启动即报错）
-- CARD_CONFIRM_WINDOW_MINUTES : 决策卡确认窗口分钟数（默认 15，超时自动释放回蹲守）
-- AUDIT_CHAIN_HMAC_KEY : 可选回执审计链 HMAC-SHA256 签名密钥（生产建议配置，防数据库整体重写伪造）
-- NOTIFICATION_OUTBOX_MAX_ATTEMPTS / NOTIFICATION_OUTBOX_BASE_BACKOFF_SECONDS :
-  外部通知失败持久化重试参数（默认最多 5 次、首次退避 30 秒；管理员端「通知队列」可查看与手动重试）
-- FEISHU_ENCRYPT_KEY / FEISHU_EVENT_MAX_AGE_SECONDS : 飞书回调签名校验与加密事件解密（强烈建议配置）
-- NOTIFY_WEBHOOK_URL : 可选真实推送通道（页面关闭也能收到决策卡与出行提醒）；
-  填飞书/Lark 群机器人地址会自动识别并转换为 msg_type/content.text 格式，
-  企微/钉钉/自建网关使用默认 msgtype/text 格式；飞书应用机器人交互卡片/对话式委托为规划项
-- QUIET_HOURS_START / QUIET_HOURS_END : 免打扰时段（时段内候选事件暂存，结束后自动补发；
-  演示若恰好在夜间，启动脚本会提示，建议先注释掉这两行）
-- LLM_RATE_LIMIT_PER_MINUTE / REGISTER_RATE_LIMIT_PER_MINUTE : 按 IP 限流（默认 30 / 10）
-- LOG_LEVEL / LOG_JSON : 日志级别（默认 INFO）与是否输出单行 JSON（工程化采集用，默认 false）
-- 运维就绪探针 GET /ready；错误响应统一带 error/request_id（并回写 X-Request-ID 响应头）
-- SOURCE_HEALTH_* : W3 数据源健康度/熔断阈值与退避上限（默认开启，无需新依赖）；
-  SOURCE_HEALTH_ALERT_WEBHOOK_URL 为可选的管理员专用告警 Webhook
-- WAIT_INSIGHT_* : W3 等待洞察 v1 开关、历史窗口天数、24h 无命中阈值与起飞前提醒天数
-- 审计链（receipt_audit_chain / receipt_audit_state，含迁移 0003 可选 signature 列）与等待洞察历史报价（flight_offer_snapshots /
-  insight_reports）均为新增表/列，启动时自动建表/迁移，无需手工执行迁移命令
-- 身份恢复：用户端「我的数据」可复制/粘贴 WW1: 静态身份恢复码，或生成 6 位一次性设备迁移码（10 分钟有效）；
-  新设备凭迁移码换取独立设备令牌（旧设备不受影响），可在多设备同时访问同一匿名身份与数据
-- AI 模拟下单核价智能体（默认开启；无新增依赖，HTTP 探测复用已有 httpx）：
-  * FARE_PROBE_ENABLED / FARE_PROBE_ON_HIT_ENABLED：只读打开官方下单链接核价；命中候选时自动核价；
-  * FARE_PROBE_TIMEOUT_SECONDS / FARE_PROBE_CACHE_TTL_SECONDS / FARE_PROBE_MAX_PAGE_CHARS /
-    FARE_PROBE_RATE_LIMIT_PER_MINUTE：页面探测超时、结果缓存、送给 AI 的页面摘录上限与接口限流；
-    登录页/验证码不绕过，取不到可核验金额时由 AI/本地规则估算并标注来源（official_page /
-    provider_final / ai_estimate / local_rule）；接口 POST /api/orders/{id}/fare-probe（?refresh=1 跳缓存），
-    智能体工具 probe_fare_total；决策卡新增 fare_source（迁移 0012），不登录、不提交订单、不代付
-  * AI 帮助/审计：purpose=fare_probe 记录 AI 调用；无 DEEPSEEK_API_KEY 自动回退本地规则
-- 真实模式（日常使用）：用户端 /u 只创建真实机票委托（条件内 live_only=true），只接受真实
-  飞猪巡检事件、只走飞猪官方预订链接，管理端 Mock 演示注入不会影响真实委托，缺官方链接时
-  绝不降级为模拟订单；未启用真实巡检时表单会显式告警。手机离开页面接收提醒需配置
-  NOTIFY_WEBHOOK_URL（飞书/企微/钉钉群机器人）；REAL_POLL_RATE_LIMIT_PER_MINUTE 控制
-  「立即查真实价」按钮的每 IP 限流（默认 3 次/分钟）
-- AI+ 能力（P1/P2，默认开启，均可关闭；详见 backend/.env.example）：
-  * AI_ASSISTANT_ENABLED / AI_AUDIT_ENABLED：AI 帮填草稿与 AI 调用审计；
-    未配 DEEPSEEK_API_KEY 时自动用本地端侧小模型，再降级规则模板
-  * AI_FORECAST_ENABLED / AI_FORECAST_HISTORY_DAYS：本地价格预测与时机评分（零网络）
-  * AI_PREFERENCE_ENABLED：长期偏好记忆（显式可查看/编辑/清空/重新学习）
-  * AI_TRIP_PLAN_ENABLED / AI_VISION_BASE_URL / AI_VISION_API_KEY / AI_VISION_MODEL /
-    AI_VISION_TIMEOUT_SECONDS / AI_MAX_IMAGE_BYTES：多模态行程规划与截图 AI 帮填；
-    默认 AI_VISION_BASE_URL=https://api.deepseek.com、AI_VISION_MODEL=deepseek-flash，
-    未单独配置 AI_VISION_API_KEY 时自动复用 DEEPSEEK_API_KEY（deepseek-flash 支持图片）；
-    也可改成其他 OpenAI 兼容视觉模型；未配置视觉能力时明确提示图片未识别
-  * AI_SHARED_DELEGATION_ENABLED / SHARE_CODE_TTL_HOURS：搭子共享委托（邀请码/共识/投票）
-  * LOCAL_AI_ENABLED：本地端侧小模型（权重随仓库提供，可离线运行）
-  * AI_AGENT_ENABLED / AI_AGENT_MAX_STEPS / AI_AGENT_MAX_TOOL_CALLS / AI_AGENT_HISTORY_TURNS /
-    AI_AGENT_MAX_TEXT_CHARS / AI_AGENT_MAX_PENDING_PROPOSALS：AI 智能体编排（工具调用循环、
-    多轮记忆、待确认方案上限；未配云端 Key 时自动使用本地规划器；入口 /api/agent/* 与用户端
-    「✨ AI 智能体」；飞书机器人自然语言也走同一智能体，详见 docs/智能体架构.md）
-  * FEISHU_VERIFICATION_TOKEN / FEISHU_APP_ID / FEISHU_APP_SECRET / FEISHU_API_BASE_URL /
-    FEISHU_TIMEOUT_SECONDS：飞书应用机器人入站回调（跨应用对话式委托；未配应用凭证时
-    回复文本仅在接口返回，便于本地联调/测试）
-  * 新表：ai_invocations / user_preferences / trip_plans / order_shares / order_members /
-    order_member_votes / channel_bindings / channel_bind_codes / agent_sessions / agent_runs，
-    启动时自动建表并应用迁移（当前最新 0012_decision_card_fare_source）
+- FLIGHT_SECONDARY_SOURCE_* : 可选第二真实数据源（HTTP JSON 适配器 + 自动 failover）
+- RATE_LIMIT_BACKEND : memory（默认）或 database（SQLite 共享限流）
+- TRUSTED_PROXIES : 逗号分隔 IP/CIDR；仅可信代理的 X-Forwarded-For 用于按真实客户端 IP 限流（默认空）
+- AUTH_FAILURE_LIMIT_PER_MINUTE : 管理员/用户凭证失败独立限流（默认 20 次/分钟/IP，HTTP 与 WS 均计）
+- REFRESH_WAIT_SECONDS / REFRESH_DEBOUNCE_SECONDS : 定向单订单刷新等待上限（默认 12s）与去抖（默认 5s）
+- RETENTION_AUTO_ENABLED / RETENTION_DAYS / RETENTION_INTERVAL_SECONDS / RETENTION_DB_WARN_MB :
+  自动保留期清理与 SQLite 容量告警（默认开启/90 天/24h/512MB）
+- DEMO_BACKUP_ENABLED / DEMO_BACKUP_KEEP : 演示重置前自动备份与保留份数（默认开启/5 份）
+- ADMIN_TOKEN : 管理员端口令（默认 wingwatch-admin，部署/公网演示前请修改；ENV=prod/production 时默认值拒绝启动）
+- CARD_CONFIRM_WINDOW_MINUTES / PAYMENT_TIMEOUT_MINUTES / PAYMENT_WARN_MINUTES : 决策卡确认窗口/待付款时限/催办
+- AUDIT_CHAIN_HMAC_KEY : 可选回执审计链 HMAC-SHA256 签名密钥（生产建议配置）
+- NOTIFICATION_OUTBOX_MAX_ATTEMPTS / NOTIFICATION_OUTBOX_BASE_BACKOFF_SECONDS : 外部通知失败重试 outbox
+- NOTIFY_WEBHOOK_URL : 可选群机器人/自建网关推送（决策卡/待付款/出行提醒）
+- FEISHU_VERIFICATION_TOKEN / FEISHU_ENCRYPT_KEY / FEISHU_APP_ID / FEISHU_APP_SECRET / FEISHU_API_BASE_URL :
+  飞书应用机器人入站回调 + 主动私聊 + 交互卡片按钮；生产环境未配置验签/加密会 fail-closed 403
+- GENERIC_ADAPTER_ENABLED / GENERIC_ADAPTER_SECRET : 通用 HMAC 签名入站参考适配器（默认关闭）
+- QUIET_HOURS_START / QUIET_HOURS_END : 全局免打扰时段（免打扰事件持久化，结束后复核再补发）
+- LLM_RATE_LIMIT_PER_MINUTE / REGISTER_RATE_LIMIT_PER_MINUTE / REAL_POLL_RATE_LIMIT_PER_MINUTE : 按 IP 限流
+- LOG_LEVEL / LOG_JSON : 日志级别与结构化单行 JSON
+- SOURCE_HEALTH_* : 数据源健康度/熔断/退避（含按航线隔离）与管理员告警 Webhook
+- WAIT_INSIGHT_* : 等待洞察 What-if 历史窗口/触发阈值
+- FARE_PROBE_* : AI 模拟下单核价（只读打开官方下单页，证据/上下界护栏，来源标注，不登录/不提交/不代付）
+- 真实模式（日常使用）：/u 只创建 live_only 真实机票委托，只接受真实巡检事件与官方链接，Mock 注入不影响真实委托；
+  手机离开页面接收提醒需配置 NOTIFY_WEBHOOK_URL；手机端 PWA/系统通知/分享目标需 HTTPS 安全上下文
+- AI+ 能力 (P1/P2，默认开启，均可关闭；详见 backend/.env.example):
+  * AI_ASSISTANT_ENABLED / AI_AUDIT_ENABLED / AI_FORECAST_ENABLED / AI_PREFERENCE_ENABLED /
+    AI_TRIP_PLAN_ENABLED / AI_SHARED_DELEGATION_ENABLED / LOCAL_AI_ENABLED / AI_AGENT_* 等
+  * 每个用户可在用户端「我的数据 → AI 数据边界」开启「仅本地 AI」：AI 帮填/行程规划/智能体/核价
+    跳过云端调用，强制本地模型/规划器/规则（GET/PUT /api/me/ai-policy，迁移 0014）
+  * 语音输入：前端 Web Speech API（浏览器支持时可用；仅回填草稿输入框，不自动提交）
+- 数据表/迁移：迁移当前最新 0015_offer_duration_columns（含 0013 outbox user_id、0014 user_ai_settings、
+  0015 报价时长/到达时间）；启动时自动建表/迁移，无需手工执行
 
 五、环境使用约束
 ----------------------------------------------------
 - 所有依赖仅安装于 conda dasai 虚拟环境内, 不改动用户电脑全局环境。
 - 若需安装新的全局工具, 必须先征得用户确认。
-- 所有测试在 dasai 环境中执行; 测试过程中产生的新文件(缓存/临时文件)
-  在测试完成后清理干净, 可复现环境以本文件为准。
+- 所有测试在 dasai 环境中执行; 测试过程中产生的新文件(缓存/临时文件)在测试完成后清理干净。
+- 可复现依赖以 backend/requirements.lock + 本文件为准。
