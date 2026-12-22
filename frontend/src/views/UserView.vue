@@ -109,6 +109,9 @@ function emptyCreateForm() {
     flightNo: '',
     arriveBefore: '',
     maxDurationHours: '',
+    quietStart: '',
+    quietEnd: '',
+    notifyExternal: true,
     validUntil: addDaysIso(today, 7),
   }
 }
@@ -129,6 +132,9 @@ function emptyEditForm() {
     flightNo: '',
     arriveBefore: '',
     maxDurationHours: '',
+    quietStart: '',
+    quietEnd: '',
+    notifyExternal: true,
     validUntil: '',
   }
 }
@@ -783,6 +789,10 @@ const createSummary = computed(() => {
   if (String(f.flightNo || '').trim()) parts.push(String(f.flightNo).trim().toUpperCase())
   if (f.arriveBefore) parts.push(`${f.arriveBefore} 前到达`)
   if (f.maxDurationHours) parts.push(`全程≤${f.maxDurationHours}小时`)
+  if (f.quietStart !== '' && f.quietEnd !== '' && f.quietStart != null && f.quietEnd != null) {
+    parts.push(`免打扰 ${f.quietStart}–${f.quietEnd} 点`)
+  }
+  if (f.notifyExternal === false) parts.push('仅站内提醒')
   parts.push(`${f.quantity || '—'} 张`)
   parts.push(f.budget !== '' && f.budget != null ? `预算 ¥${f.budget}/张` : '不限预算')
   return parts.join(' · ')
@@ -873,6 +883,20 @@ function buildCreateSpec() {
     if (!Number.isInteger(hours) || hours < 1 || hours > 48) throw new Error('最长总时长请输入 1–48 的整数（小时）')
     conditions.max_duration_hours = String(hours)
   }
+  const qs = String(f.quietStart ?? '').trim()
+  const qe = String(f.quietEnd ?? '').trim()
+  if ((qs !== '' || qe !== '') && (qs === '' || qe === '')) {
+    throw new Error('免打扰开始与结束小时需同时填写（0–23，留空 = 使用全局设置）')
+  }
+  if (qs !== '' && qe !== '') {
+    for (const raw of [qs, qe]) {
+      const h = Number(raw)
+      if (!Number.isInteger(h) || h < 0 || h > 23) throw new Error('免打扰小时需为 0–23 的整数')
+    }
+    conditions.quiet_start = qs
+    conditions.quiet_end = qe
+  }
+  if (f.notifyExternal === false) conditions.notify_external = 'false'
   return {
     target,
     category: 'flight',
@@ -1097,6 +1121,9 @@ function openEdit(order) {
     editForm.flightNo = c.flight_no || ''
     editForm.arriveBefore = c.arrive_before || ''
     editForm.maxDurationHours = c.max_duration_hours || ''
+    editForm.quietStart = c.quiet_start || ''
+    editForm.quietEnd = c.quiet_end || ''
+    editForm.notifyExternal = c.notify_external !== 'false'
   } else {
     editForm.date = c.date || ''
   }
@@ -1115,6 +1142,7 @@ function formatChanges(changes) {
     budget_max: '预算', quantity: '数量', date: '出发日期', date_start: '起始日', date_end: '结束日',
     time_pref: '时段', direct_only: '只看直飞', cabin: '舱等', airline: '航司',
     flight_no: '航班号', valid_until: '有效期', back_date: '回程',
+    quiet_start: '免打扰开始', quiet_end: '免打扰结束', notify_external: '站外提醒',
     arrive_before: '最晚到达', max_duration_hours: '最长总时长(小时)',
   }
   const val = (k, v) => {
@@ -1191,6 +1219,22 @@ function buildEditPatch() {
       if (!Number.isInteger(hours) || hours < 1 || hours > 48) throw new Error('最长总时长请输入 1–48 的整数（小时）')
     }
     if (maxDurRaw !== String(c.max_duration_hours || '')) patch.max_duration_hours = maxDurRaw || null
+    const qs = String(editForm.quietStart ?? '').trim()
+    const qe = String(editForm.quietEnd ?? '').trim()
+    if ((qs !== '' || qe !== '') && (qs === '' || qe === '')) {
+      throw new Error('免打扰开始与结束小时需同时填写（0–23，留空 = 使用全局设置）')
+    }
+    if (qs !== '' && qe !== '') {
+      for (const raw of [qs, qe]) {
+        const h = Number(raw)
+        if (!Number.isInteger(h) || h < 0 || h > 23) throw new Error('免打扰小时需为 0–23 的整数')
+      }
+    }
+    if (qs !== String(c.quiet_start || '')) patch.quiet_start = qs || null
+    if (qe !== String(c.quiet_end || '')) patch.quiet_end = qe || null
+    const externalAllowed = editForm.notifyExternal !== false
+    const origExternal = c.notify_external !== 'false'
+    if (externalAllowed !== origExternal) patch.notify_external = externalAllowed ? null : 'false'
   } else {
     if (!editForm.date) throw new Error('请选择日期')
     if (editForm.date < today) throw new Error('日期不能早于今天')
@@ -1277,6 +1321,11 @@ function applyDraftSpecToForm(spec) {
   if (c.airline) createForm.airline = String(c.airline)
   if (c.arrive_before) createForm.arriveBefore = String(c.arrive_before)
   if (c.max_duration_hours) createForm.maxDurationHours = String(c.max_duration_hours)
+  if (c.quiet_start && c.quiet_end) {
+    createForm.quietStart = String(c.quiet_start)
+    createForm.quietEnd = String(c.quiet_end)
+  }
+  if (c.notify_external === 'false') createForm.notifyExternal = false
   if (spec.budget_max != null) createForm.budget = String(spec.budget_max)
   if (spec.quantity != null) createForm.quantity = Number(spec.quantity)
   const validDate = localDateFromUtcIso(spec.valid_until)
@@ -1771,12 +1820,36 @@ onMounted(async () => {
   connectWS({ userId: creds.userId, userSecret: creds.userSecret })
   offMsg = onWSMessage(async (msg) => {
     if (msg.type === 'card') {
+      const mine = orders.value.some((o) => o.id === msg.card.order_id)
       notify('望航 · 蹲到了', msg.card.title)
+      if (!mine) showToast('搭子共享委托有新决策卡，请打开「搭子」查看详情与投票')
       await refresh()
+      if (shareData.value && shareData.value.order_id === msg.card.order_id) {
+        await loadShareByCode(shareData.value.code)
+      }
     }
     if (msg.type === 'deadline_warning') {
       showToast(`「${msg.target}」快到期了，还没蹲到`)
       await refresh()
+    }
+    if (msg.type === 'payment_change') {
+      const text = (msg.info && msg.info.message) || '待付款报价状态有变化，请查看'
+      notify('望航 · 待付款提醒', text)
+      showToast(text)
+      await refresh()
+      if (shareData.value && shareData.value.order_id === msg.order_id) {
+        await loadShareByCode(shareData.value.code)
+      }
+    }
+    if (msg.type === 'payment_warning') {
+      const mins = msg.minutes_left != null ? `约 ${Math.max(1, Math.round(msg.minutes_left))} 分钟后` : ''
+      const text = `「${msg.target || '你的委托'}」待付款${mins}到期，请尽快到官方页面完成付款`
+      notify('望航 · 待付款催办', text)
+      showToast(text)
+      await refresh()
+      if (shareData.value && shareData.value.order_id === msg.order_id) {
+        await loadShareByCode(shareData.value.code)
+      }
     }
     if (msg.type === 'departure_warning') {
       showToast(`「${msg.target}」${msg.days_left}就出发了，还没蹲到，要不要放宽点条件？`)
@@ -1805,6 +1878,12 @@ onMounted(async () => {
     }
     if (msg.type === 'event' || msg.type === 'card_update' || msg.type === 'order_update') {
       await refresh()
+      if (
+        shareData.value &&
+        (msg.order_id === shareData.value.order_id || msg.order_id === undefined)
+      ) {
+        await loadShareByCode(shareData.value.code)
+      }
     }
   })
   offStatus = onWSStatus((ok) => (wsOk.value = ok))
@@ -1897,6 +1976,7 @@ onUnmounted(() => {
           <span class="pay-amt">¥{{ po.payment.total }}<span class="pay-unit">（{{ po.payment.quantity }} 张）</span></span>
         </div>
         <p class="pay-tip">{{ po.target }} · 请到飞猪官方页面完成下单并付款（在官方页面提交订单后平台通常会短暂保留座位/价格，以页面为准；AI 不会替你付钱）<template v-if="po.payment.leg"> · {{ po.payment.leg === 'back' ? '回程' : '去程' }}</template><template v-if="po.payment.deadline_local"> · 请在 {{ po.payment.deadline_local }} 前完成付款，超时自动释放回蹲守</template></p>
+        <p v-if="po.payment.monitor_state && po.payment.monitor_state.notice" class="pay-tip" style="color:#b45309"><b>价格/余票提示：</b>{{ po.payment.monitor_state.notice }}</p>
         <a class="btn green block" :href="po.payment.url" target="_blank" rel="noopener">去飞猪官方付款 →</a>
         <input
           v-model.trim="payOrderNos[po.id]"
@@ -2171,10 +2251,29 @@ onUnmounted(() => {
           </div>
 
         <div class="form-block compact">
+          <div class="form-block-title">有效至</div>
           <div class="field">
             <label for="f-valid">有效至（到期自动结束）</label>
             <input id="f-valid" v-model="createForm.validUntil" type="date" :min="todayIso" />
           </div>
+        </div>
+
+        <div class="form-block compact">
+          <div class="form-block-title">通知设置（可选，留空沿用全局）</div>
+          <div class="form-grid two">
+            <div class="field">
+              <label for="f-quiet-start">免打扰开始（0–23 点）</label>
+              <input id="f-quiet-start" v-model="createForm.quietStart" type="number" inputmode="numeric" min="0" max="23" step="1" placeholder="如 23" />
+            </div>
+            <div class="field">
+              <label for="f-quiet-end">免打扰结束（0–23 点）</label>
+              <input id="f-quiet-end" v-model="createForm.quietEnd" type="number" inputmode="numeric" min="0" max="23" step="1" placeholder="如 7" />
+            </div>
+          </div>
+          <label class="check-row">
+            <input v-model="createForm.notifyExternal" type="checkbox" />
+            <span>允许站外提醒（Webhook / 飞书私聊；关闭后仅站内 WS 与页面提醒）</span>
+          </label>
         </div>
 
         <div class="form-summary">
@@ -2322,10 +2421,29 @@ onUnmounted(() => {
         </template>
 
         <div class="form-block compact">
+          <div class="form-block-title">有效至</div>
           <div class="field">
             <label for="e-valid">有效至（到期自动结束）</label>
             <input id="e-valid" v-model="editForm.validUntil" type="date" :min="todayIso" />
           </div>
+        </div>
+
+        <div v-if="editOrder.category === 'flight'" class="form-block compact">
+          <div class="form-block-title">通知设置（可选，留空沿用全局）</div>
+          <div class="form-grid two">
+            <div class="field">
+              <label for="e-quiet-start">免打扰开始（0–23 点）</label>
+              <input id="e-quiet-start" v-model="editForm.quietStart" type="number" inputmode="numeric" min="0" max="23" step="1" placeholder="留空 = 全局" />
+            </div>
+            <div class="field">
+              <label for="e-quiet-end">免打扰结束（0–23 点）</label>
+              <input id="e-quiet-end" v-model="editForm.quietEnd" type="number" inputmode="numeric" min="0" max="23" step="1" placeholder="留空 = 全局" />
+            </div>
+          </div>
+          <label class="check-row">
+            <input v-model="editForm.notifyExternal" type="checkbox" />
+            <span>允许站外提醒（Webhook / 飞书私聊）</span>
+          </label>
         </div>
         <p v-if="editError" class="err">{{ editError }}</p>
         <div class="sheet-actions">

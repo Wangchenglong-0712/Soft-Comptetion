@@ -285,6 +285,7 @@ def build_runtime(
         scheduler_lock=scheduler_lock,
         lock_ttl_seconds=max(60.0, min(600.0, float(settings.real_flight_interval_seconds) * 2)),
         payment_timeout_minutes=settings.payment_timeout_minutes,
+        payment_warn_minutes=settings.payment_warn_minutes,
     )
 
     # 真实盯票（飞猪 FlyAI + 可选第二真实数据源故障切换）：开关启用时装配，事件走同一条总线
@@ -316,6 +317,8 @@ def build_runtime(
             scheduler_lock=scheduler_lock,
             lock_ttl_seconds=max(60.0, min(600.0, float(settings.real_flight_interval_seconds) * 2)),
             re_alert_cooldown_minutes=settings.re_alert_cooldown_minutes,
+            notifier=notifier,
+            health_per_route=settings.source_health_per_route_enabled,
         )
         # 免打扰时段暂存事件在早上补发前先复核实时行情（售罄/涨价/已起飞则不推旧卡）
         monitor_engine.set_event_revalidator(real_flight_poller.revalidate_event)

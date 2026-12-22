@@ -93,6 +93,8 @@ class Executor:
                 order.payment_deadline_at = self._now_fn() + timedelta(
                     minutes=self._payment_timeout_minutes
                 )
+                order.payment_monitor_state = None
+                order.payment_warned_at = None
                 transition(order, OrderStatus.AWAITING_PAYMENT)
                 record_receipt(
                     session,
@@ -252,6 +254,10 @@ class Executor:
             if order.payment_deadline_at is not None and self._now_fn() > order.payment_deadline_at:
                 raise ExecutionError("待付款已超时，系统将自动释放回蹲守，请重新等待新报价")
             locked_qty = int(order.payment_quantity or 0)
+            if locked_qty <= 0 or order.payment_total is None:
+                raise ExecutionError("待付款状态异常（缺少锁价数量/金额），请取消后重新蹲守")
+            if order.payment_url is not None and not str(order.payment_url).startswith(("http://", "https://")):
+                raise ExecutionError("待付款状态异常（官方购买链接无效），请取消后重新蹲守")
             total = order.payment_total
             leg = order.payment_leg
             carrier_order_no = (external_order_no or "").strip() or None
@@ -260,6 +266,8 @@ class Executor:
             order.payment_quantity = None
             order.payment_leg = None
             order.payment_deadline_at = None
+            order.payment_monitor_state = None
+            order.payment_warned_at = None
             record_receipt(
                 session,
                 order.id,
@@ -330,6 +338,8 @@ class Executor:
             order.payment_quantity = None
             order.payment_leg = None
             order.payment_deadline_at = None
+            order.payment_monitor_state = None
+            order.payment_warned_at = None
             self._clear_notify_dedupe(order)
             record_receipt(
                 session,

@@ -89,8 +89,17 @@ class FeishuAppNotifier:
             sent = self._send(user_id, text, kind="trip_reminder") or sent
         return sent
 
+    def notify_payment_change(self, order: DelegationOrder, info: dict) -> bool:
+        text = f"【望航 · 待付款提醒】{order.target}\n{info.get('message') or '报价状态有变化，请打开望航查看'}"
+        sent = False
+        for user_id in order_recipient_ids(self._session_factory, order):
+            sent = self._send(user_id, text, kind="payment_change") or sent
+        return sent
+
     def notify_blocked(self, order: DelegationOrder, event: dict, violations: list[str]) -> None:
         return None
+
+    is_in_app = False
 
 
 __all__ = ["FeishuAppNotifier"]

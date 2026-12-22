@@ -161,16 +161,16 @@ def test_custom_migration_applies_once_and_failed_migration_not_recorded(tmp_pat
 
         migrations = (
             *MIGRATIONS,
-            Migration("0005_good", "create eng_demo", good),
-            Migration("0006_bad", "always fail", bad),
+            Migration("0007_good", "create eng_demo", good),
+            Migration("0008_bad", "always fail", bad),
         )
         with pytest.raises(RuntimeError, match="migration boom"):
             run_migrations(engine, migrations=migrations)
         # 本批次迁移在同一事务内：任一项失败则整批回滚（版本记录不落库）
         assert applied_versions(engine) == ALL_VERSIONS
         assert pending_versions(engine, migrations=migrations) == [
-            "0005_good",
-            "0006_bad",
+            "0007_good",
+            "0008_bad",
         ]
         assert not inspect(engine).has_table("eng_demo")
 
@@ -183,16 +183,16 @@ def test_custom_migration_applies_once_and_failed_migration_not_recorded(tmp_pat
 
         repaired = (
             *MIGRATIONS,
-            Migration("0005_good", "create eng_demo", good),
-            Migration("0006_bad", "fixed", fixed),
+            Migration("0007_good", "create eng_demo", good),
+            Migration("0008_bad", "fixed", fixed),
         )
         newly = run_migrations(engine, migrations=repaired)
-        assert newly == ["0005_good", "0006_bad"]
+        assert newly == ["0007_good", "0008_bad"]
         assert executed == ["fixed"]
         assert applied_versions(engine) == [
             *ALL_VERSIONS,
-            "0005_good",
-            "0006_bad",
+            "0007_good",
+            "0008_bad",
         ]
         assert inspect(engine).has_table("eng_demo") and inspect(engine).has_table("eng_fixed")
     finally:

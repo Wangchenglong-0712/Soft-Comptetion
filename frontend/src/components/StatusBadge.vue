@@ -26,6 +26,8 @@ const LABELS = {
   blocked: ['已拦下', 'red'],
   execution_failed: ['下单没成', 'red'],
   card_expired: ['超时放下', 'amber'],
+  payment_change_notice: ['报价有变', 'amber'],
+  payment_expiring: ['待付款催办', 'amber'],
   trip_reminder: ['出行提醒', 'blue'],
   data_deleted: ['已清理数据', 'red'],
 }

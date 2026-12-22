@@ -51,6 +51,7 @@ _ALLOWED_UPDATE_PATCH_KEYS = {
     "budget_max", "quantity", "valid_until", "date", "date_start", "date_end",
     "time_pref", "direct_only", "cabin", "airline", "flight_no", "route",
     "back_date", "back_route", "round_trip", "arrive_before", "max_duration_hours",
+    "quiet_start", "quiet_end", "notify_external",
 }
 
 

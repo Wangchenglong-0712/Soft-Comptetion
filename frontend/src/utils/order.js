@@ -24,7 +24,8 @@ export const CABIN_LABEL = { economy: '经济舱', business: '商务舱', first:
 export const CONDITION_ORDER = [
   'route', 'round_trip', 'date', 'date_start', 'date_end',
   'back_route', 'back_date', 'time_pref', 'direct_only', 'cabin',
-  'airline', 'flight_no', 'arrive_before', 'max_duration_hours', 'live_only',
+  'airline', 'flight_no', 'arrive_before', 'max_duration_hours',
+  'quiet_start', 'quiet_end', 'notify_external', 'live_only',
 ]
 
 export const CONDITION_LABEL = {
@@ -42,6 +43,9 @@ export const CONDITION_LABEL = {
   flight_no: '航班号',
   arrive_before: '最晚到达',
   max_duration_hours: '最长总时长',
+  quiet_start: '免打扰开始(点)',
+  quiet_end: '免打扰结束(点)',
+  notify_external: '允许站外提醒',
   live_only: '仅真实数据',
 }
 
@@ -65,6 +69,8 @@ export function formatConditionValue(key, raw) {
   if (key === 'flight_no') return value.replace(/,/g, '、')
   if (key === 'arrive_before') return `${value} 前到达`
   if (key === 'max_duration_hours') return `全程 ≤${value} 小时`
+  if (key === 'quiet_start' || key === 'quiet_end') return `${value} 点`
+  if (key === 'notify_external') return value === 'false' ? '仅站内提醒' : '允许站外提醒'
   return value
 }
 
@@ -121,6 +127,8 @@ export function formatChanges(changes) {
   const label = {
     budget_max: '预算', quantity: '数量', date: '出发日', date_start: '起始日', date_end: '结束日',
     time_pref: '时段', direct_only: '直飞', cabin: '舱等', airline: '航司', flight_no: '航班号', valid_until: '有效期',
+    arrive_before: '最晚到达', max_duration_hours: '最长总时长', quiet_start: '免打扰开始',
+    quiet_end: '免打扰结束', notify_external: '站外提醒',
   }
   return Object.entries(changes || {})
     .map(([k, pair]) => `${label[k] || k} ${fmtChange(k, pair[0])} → ${fmtChange(k, pair[1])}`)
@@ -179,6 +187,10 @@ export function receiptSummary(r, mode = 'user') {
       return admin ? '委托已取消' : '已取消委托'
     case 'card_expired':
       return '确认超时，已自动释放继续蹲守'
+    case 'payment_change_notice':
+      return d.message || (admin ? `待付款期间报价变化：${d.kind || ''}` : '待付款期间报价/余票/链接有变化，请查看')
+    case 'payment_expiring':
+      return `待付款即将到期（还剩约 ${Math.max(1, Math.round(d.minutes_left || 0))} 分钟）`
     case 'execution_failed':
       return admin ? d.reason : `下单没成功，已回蹲守：${d.reason || ''}`
     case 'trip_reminder': {

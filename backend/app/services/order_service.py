@@ -32,7 +32,7 @@ EDITABLE_STATUSES = (OrderStatus.DRAFT, OrderStatus.WATCHING)
 _EDITABLE_CONDITION_KEYS = {
     "date", "date_start", "date_end", "time_pref", "direct_only", "cabin",
     "airline", "flight_no", "route", "back_date", "back_route", "round_trip",
-    "arrive_before", "max_duration_hours",
+    "arrive_before", "max_duration_hours", "quiet_start", "quiet_end", "notify_external",
 }
 
 
@@ -159,6 +159,8 @@ class OrderService:
             order.payment_quantity = None
             order.payment_leg = None
             order.payment_deadline_at = None
+            order.payment_monitor_state = None
+            order.payment_warned_at = None
             record_receipt(session, order.id, ReceiptAction.CANCELLED, {})
         return order
 

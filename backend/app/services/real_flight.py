@@ -38,6 +38,7 @@ from app.enums import (
     EventType,
     OrderCategory,
     OrderStatus,
+    ReceiptAction,
 )
 from app.models import (
     DecisionCard,
@@ -50,6 +51,7 @@ from app.models import (
 from app.services.city_adcode import route_destination_adcode
 from app.services.clock import now_utc, shanghai_now, utc_to_local
 from app.services.price_history import airline_matches, offer_matches_leg
+from app.services.receipt_service import record_receipt
 from app.services.trip_legs import is_round_trip, leg_remaining
 from app.services.flight_fees import (
     PRICE_BASIS_FINAL,
@@ -466,11 +468,15 @@ class RealFlightPoller:
         lock_ttl_seconds: float = 300.0,
         lock_name: str = "background:real_flight",
         re_alert_cooldown_minutes: int = 180,
+        notifier=None,
+        health_per_route: bool = True,
     ) -> None:
         self._session_factory = session_factory
         self._bus = bus
         self._source = source
         self._source_name = source_name
+        self._notifier = notifier
+        self._health_per_route = bool(health_per_route)
         self._scheduler_lock = scheduler_lock
         self._lock_ttl_seconds = max(10.0, float(lock_ttl_seconds))
         self._lock_name = lock_name
@@ -523,61 +529,107 @@ class RealFlightPoller:
 
         # 同一 (航线, 日期) 只查一次
         keys = sorted({(leg["route"], d) for leg in legs for d in leg["dates"]})
-        tracker = self._health
-        decision = (
-            tracker.allow_request(self._source_name)
-            if tracker is not None
-            else CircuitDecision(allowed=True, state="closed")
-        )
-        if not decision.allowed:
-            # 熔断开启：本轮跳过真实查询（不调用数据源、不写快照/日志、不影响 Mock 注入）
-            stats["skipped"] = True
-            stats["circuit_state"] = decision.state
-            stats["retry_after_seconds"] = round(decision.retry_after_seconds, 1)
+        if not keys:
             return stats
-
+        tracker = self._health
         results: dict[tuple[str, str], list[dict] | None] = {}
         latencies: dict[tuple[str, str], float] = {}
-        if decision.probe:
-            # 半开状态：只放行 1 次试探；试探成功恢复 closed 后再查剩余查询
-            probe_key = keys[0]
-            flights, elapsed = self._timed_query(probe_key)
-            results[probe_key] = flights
-            latencies[probe_key] = elapsed
-            if tracker is not None:
-                if flights is None:
+        blocked_routes: set[str] = set()
+        if tracker is None:
+            results, latencies = self._query_all_timed(keys)
+        elif not self._health_per_route:
+            decision = tracker.allow_request(self._source_name)
+            if not decision.allowed:
+                # 熔断开启：本轮跳过真实查询（不调用数据源、不写快照/日志、不影响 Mock 注入）
+                stats["skipped"] = True
+                stats["circuit_state"] = decision.state
+                stats["retry_after_seconds"] = round(decision.retry_after_seconds, 1)
+                return stats
+            if decision.probe:
+                # 半开状态：只放行 1 次试探；试探成功恢复 closed 后再查剩余查询
+                probe_key = keys[0]
+                flights, elapsed = self._timed_query(probe_key)
+                results[probe_key] = flights
+                latencies[probe_key] = elapsed
+                if flights is None or len(flights) == 0:
                     tracker.record_failure(
-                        self._source_name, error="FlyAI 试探查询失败", latency_ms=elapsed
+                        self._source_name,
+                        error="FlyAI 试探查询失败/空结果",
+                        latency_ms=elapsed,
                     )
                 else:
                     tracker.record_success(self._source_name, latency_ms=elapsed)
-            if flights is not None and len(keys) > 1:
-                rest_results, rest_latencies = self._query_all_timed(keys[1:])
-                results.update(rest_results)
-                latencies.update(rest_latencies)
-                if tracker is not None:
+                if flights is not None and len(keys) > 1:
+                    rest_results, rest_latencies = self._query_all_timed(keys[1:])
+                    results.update(rest_results)
+                    latencies.update(rest_latencies)
                     self._record_outcomes(rest_results, rest_latencies)
-        else:
-            # 并发查询：窗口/多航线时 N 次串行子进程调用 → 最多 4 路并发（约 1 次耗时）
-            results, latencies = self._query_all_timed(keys)
-            if tracker is not None:
+            else:
+                # 并发查询：窗口/多航线时 N 次串行子进程调用 → 最多 4 路并发（约 1 次耗时）
+                results, latencies = self._query_all_timed(keys)
                 self._record_outcomes(results, latencies)
+        else:
+            # 按航线熔断：单条航线失败/空结果只隔离该航线，其他航线照常查询
+            routes = sorted({route for route, _ in keys})
+            allowed_routes: set[str] = set()
+            probe_routes: set[str] = set()
+            open_state = "open"
+            retry_after = 0.0
+            for route in routes:
+                route_decision = tracker.allow_request(self._route_source(route))
+                if not route_decision.allowed:
+                    blocked_routes.add(route)
+                    if not blocked_routes or len(blocked_routes) == 1:
+                        open_state = route_decision.state
+                        retry_after = route_decision.retry_after_seconds
+                    continue
+                allowed_routes.add(route)
+                if route_decision.probe:
+                    probe_routes.add(route)
+            if not allowed_routes:
+                stats["skipped"] = True
+                stats["circuit_state"] = open_state
+                stats["retry_after_seconds"] = round(float(retry_after), 1)
+                stats["skipped_routes"] = len(blocked_routes)
+                return stats
+            query_keys: list[tuple[str, str]] = []
+            for route in routes:
+                if route not in allowed_routes:
+                    continue
+                route_keys = [key for key in keys if key[0] == route]
+                if route in probe_routes:
+                    query_keys.append(route_keys[0])  # 半开航线只试探首个日期
+                else:
+                    query_keys.extend(route_keys)
+            results, latencies = self._query_all_timed(query_keys)
+            for key in sorted(query_keys):
+                self._record_outcome(key, results.get(key), latencies.get(key, 0.0))
 
         health_snapshot = tracker.status(self._source_name) if tracker is not None else None
         health_label = "healthy"
-        if any(flights is None for flights in results.values()) or (
-            health_snapshot is not None and health_snapshot.get("state") != "closed"
+        if (
+            any(flights is None or len(flights) == 0 for flights in results.values())
+            or blocked_routes
+            or (health_snapshot is not None and health_snapshot.get("state") != "closed")
         ):
             health_label = "degraded"
 
         stats["queries"] = len(results)
+        empty_count = 0
         for flights in results.values():
             if flights is None:
                 stats["failed"] += 1
                 continue
+            if len(flights) == 0:
+                empty_count += 1
+                continue
             stats["directs"] += len(
                 [f for f in flights if f["journey_type"] == "直达" and f["flight_no"] and f["seats"] > 0]
             )
+        if empty_count:
+            stats["empty"] = empty_count
+        if blocked_routes:
+            stats["skipped_routes"] = len(blocked_routes)
 
         now = now_utc()
         hist_lows = self._history_lows(keys, now)  # 单条聚合查询（在本轮写入前读历史）
@@ -586,9 +638,17 @@ class RealFlightPoller:
         hits_by_query: dict[tuple[str, str], int] = {}
         # (order_id, price, leg, date, flight_no, notified_at)
         marks: list[tuple[int, int, str | None, str, str, datetime]] = []
+        payment_notices = 0
         for leg in legs:
+            order_status = self._status_of(leg["order_id"])
+            if leg.get("awaiting_payment"):
+                if order_status is OrderStatus.AWAITING_PAYMENT and self._check_payment_offer(
+                    leg, results
+                ):
+                    payment_notices += 1
+                continue
             # 同一委托单的多程（往返回程）：前序程已触发时，后续程本轮跳过
-            if self._status_of(leg["order_id"]) is not OrderStatus.WATCHING:
+            if order_status is not OrderStatus.WATCHING:
                 continue
             eligible: list[dict] = []
             for d in leg["dates"]:
@@ -650,6 +710,8 @@ class RealFlightPoller:
 
         # 快照 + 巡检日志 + 防重标记 合并为一个写事务（一次提交）
         self._persist_poll(results, hits_by_query, marks, now)
+        if payment_notices:
+            stats["payment_notices"] = payment_notices
         return stats
 
     # ---- 委托单 → 蹲守“程”（单程 / 往返两程 / 日期窗口） ----
@@ -660,7 +722,9 @@ class RealFlightPoller:
         with self._session_factory() as session:
             orders = session.scalars(
                 select(DelegationOrder).where(
-                    DelegationOrder.status == OrderStatus.WATCHING,
+                    DelegationOrder.status.in_(
+                        [OrderStatus.WATCHING, OrderStatus.AWAITING_PAYMENT]
+                    ),
                     DelegationOrder.category == OrderCategory.FLIGHT,
                 )
             ).all()
@@ -669,12 +733,18 @@ class RealFlightPoller:
                 route = cond.get("route")
                 if not route or "-" not in route:
                     continue
+                awaiting_payment = order.status is OrderStatus.AWAITING_PAYMENT
                 latest_card = session.scalars(
                     select(DecisionCard)
                     .where(DecisionCard.order_id == order.id)
                     .order_by(DecisionCard.id.desc())
                     .limit(1)
                 ).first()
+                payment_payload: dict = {}
+                if awaiting_payment and latest_card is not None and latest_card.status is CardStatus.CONFIRMED:
+                    event_row = session.get(MonitorEvent, latest_card.event_id)
+                    if event_row is not None:
+                        payment_payload = event_row.payload or {}
                 base = {
                     "order_id": order.id,
                     "budget": order.budget_max,
@@ -696,7 +766,70 @@ class RealFlightPoller:
                     "cooldown_seconds": self._re_alert_cooldown_seconds,
                     "arrive_before": cond.get("arrive_before"),
                     "max_duration_hours": cond.get("max_duration_hours"),
+                    "awaiting_payment": awaiting_payment,
+                    "payment_offer": None,
                 }
+                if awaiting_payment:
+                    # 待付款期间继续盯这一程：跟踪用户正在付款的报价（价格/余票/官方链接）
+                    if is_round_trip(order):
+                        pay_leg = order.payment_leg or "out"
+                        pay_route = str(
+                            payment_payload.get("route")
+                            or (
+                                cond.get("back_route")
+                                if pay_leg == "back"
+                                else cond.get("route")
+                            )
+                            or ""
+                        )
+                        pay_date = str(
+                            payment_payload.get("date")
+                            or (
+                                cond.get("back_date")
+                                if pay_leg == "back"
+                                else cond.get("date")
+                            )
+                            or ""
+                        )
+                    else:
+                        pay_leg = None
+                        pay_route = str(payment_payload.get("route") or route)
+                        pay_date = str(
+                            payment_payload.get("date")
+                            or cond.get("date")
+                            or cond.get("date_start")
+                            or ""
+                        )
+                    if not pay_route or "-" not in pay_route or not pay_date or pay_date < today_iso:
+                        continue
+                    offer = {
+                        "flight_no": str(
+                            payment_payload.get("flight_no")
+                            or order.last_notified_flight
+                            or ""
+                        ),
+                        "date": pay_date,
+                        "route": pay_route,
+                        "price": int(
+                            payment_payload.get("price")
+                            or order.last_notified_price
+                            or order.payment_total
+                            or 0
+                        ),
+                        "url": str(
+                            payment_payload.get("booking_url") or order.payment_url or ""
+                        ),
+                    }
+                    legs.append(
+                        {
+                            **base,
+                            "leg": pay_leg,
+                            "route": pay_route,
+                            "dates": [pay_date],
+                            "payment_offer": offer,
+                        }
+                    )
+                    continue
                 if is_round_trip(order):
                     out_date = str(cond.get("date") or "")
                     back_date = str(cond.get("back_date") or "")
@@ -721,6 +854,192 @@ class RealFlightPoller:
                 if dates:
                     legs.append({**base, "leg": None, "route": route, "dates": dates})
         return legs
+
+    # ---- 待付款期间行情/链接监测 ----
+
+    def _notify_payment_change(self, order, info: dict) -> None:
+        notifier = self._notifier
+        if notifier is None:
+            return
+        fn = getattr(notifier, "notify_payment_change", None)
+        if fn is None:
+            return
+        try:
+            fn(order, info)
+        except Exception:  # noqa: BLE001  # 提醒失败不影响巡检主链路
+            logger.exception("推送待付款状态变化失败（忽略）: order=%s", getattr(order, "id", None))
+
+    def _check_payment_offer(self, leg: dict, results: dict) -> bool:
+        """检查待付款订单锁定的航班现价/余票/官方链接是否变化；变化时写回执并提醒。"""
+        offer = leg.get("payment_offer") or {}
+        route = str(leg.get("route") or "")
+        date_str = str(offer.get("date") or (leg.get("dates") or [""])[0])
+        key = (route, date_str)
+        if key not in results:
+            return False
+        flights = results.get(key)
+        if flights is None:
+            return False  # 来源失败：无法核实，不误报
+        flight_no = str(offer.get("flight_no") or "").upper()
+        now_local = shanghai_now()
+        found = None
+        for flight in flights:
+            if flight_no and str(flight.get("flight_no") or "").upper() != flight_no:
+                continue
+            if int(flight.get("seats") or 0) <= 0:
+                continue
+            if self._is_departed(flight, now_local):
+                continue
+            found = flight
+            break
+
+        info: dict | None = None
+        order = None
+        with self._session_factory.begin() as session:
+            order = session.get(DelegationOrder, leg["order_id"])
+            if order is None or order.status is not OrderStatus.AWAITING_PAYMENT:
+                return False
+            prev = (
+                order.payment_monitor_state
+                if isinstance(order.payment_monitor_state, dict)
+                else None
+            )
+            locked_price = int(
+                offer.get("price") or order.last_notified_price or order.payment_total or 0
+            )
+            locked_url = str(offer.get("url") or order.payment_url or "")
+            changes: list[tuple[str, str]] = []
+            if found is None:
+                state = {
+                    "available": False,
+                    "flight_no": flight_no,
+                    "date": date_str,
+                    "price": None,
+                    "url": "",
+                }
+                was_available = prev is None or bool(prev.get("available", True))
+                if was_available:
+                    message = (
+                        f"你正在付款的 {flight_no or '航班'}（{date_str}）已售罄/暂时查不到，"
+                        "请先不要付款；可点「没付，继续盯」回蹲守，有票会再提醒。"
+                    )
+                    state.update(
+                        {
+                            "kind": "unavailable",
+                            "notice": message,
+                            "notified_at": now_utc().isoformat(),
+                        }
+                    )
+                    info = {
+                        "kind": "unavailable",
+                        "message": message,
+                        "flight_no": flight_no or None,
+                        "date": date_str,
+                        "old_price": locked_price or None,
+                        "new_price": None,
+                        "locked_price": locked_price or None,
+                    }
+                order.payment_monitor_state = state
+            else:
+                new_price = int(found.get("price") or 0)
+                new_url = str(found.get("booking_url") or "")
+                prev_available = bool(prev.get("available", True)) if prev is not None else True
+                baseline_price = (
+                    int(prev.get("price") or 0) if (prev and prev_available) else locked_price
+                )
+                baseline_url = (
+                    str(prev.get("url") or "") if (prev and prev_available) else locked_url
+                )
+                if prev is not None and not prev_available:
+                    changes.append(
+                        (
+                            "available_again",
+                            f"之前售罄的 {flight_no or '航班'} 重新有票 ¥{new_price}，请尽快到官方页面确认下单。",
+                        )
+                    )
+                if baseline_price and new_price < baseline_price:
+                    changes.append(
+                        (
+                            "price_down",
+                            f"你正在付款的 {flight_no or '航班'} 降价了："
+                            f"¥{baseline_price} → ¥{new_price}，请到官方页面确认最新价格。",
+                        )
+                    )
+                elif baseline_price and new_price > baseline_price:
+                    changes.append(
+                        (
+                            "price_up",
+                            f"你正在付款的 {flight_no or '航班'} 涨价了："
+                            f"¥{baseline_price} → ¥{new_price}，请以官方页面为准；"
+                            "不划算可点「没付，继续盯」。",
+                        )
+                    )
+                if baseline_url and new_url and new_url != baseline_url:
+                    changes.append(
+                        (
+                            "link_changed",
+                            "官方购买链接已更新，请重新点击「去飞猪官方付款」使用最新链接。",
+                        )
+                    )
+                state = {
+                    "available": True,
+                    "flight_no": flight_no,
+                    "date": date_str,
+                    "price": new_price,
+                    "url": new_url,
+                }
+                if changes:
+                    kind = "+".join(k for k, _ in changes)
+                    message = "；".join(m for _, m in changes)
+                    state.update(
+                        {
+                            "kind": kind,
+                            "notice": message,
+                            "notified_at": now_utc().isoformat(),
+                        }
+                    )
+                    info = {
+                        "kind": kind,
+                        "message": message,
+                        "flight_no": flight_no or None,
+                        "date": date_str,
+                        "old_price": baseline_price or None,
+                        "new_price": new_price,
+                        "locked_price": locked_price or None,
+                        "link_changed": any(k == "link_changed" for k, _ in changes),
+                    }
+                    if new_url:
+                        order.payment_url = new_url
+                    record_receipt(
+                        session,
+                        order.id,
+                        ReceiptAction.PAYMENT_CHANGE_NOTICE,
+                        {
+                            "kind": kind,
+                            "flight_no": flight_no or None,
+                            "date": date_str,
+                            "old_price": baseline_price or None,
+                            "new_price": new_price,
+                            "locked_price": locked_price or None,
+                            "link_changed": info["link_changed"],
+                            "message": message,
+                        },
+                    )
+                elif prev is not None and prev.get("notice"):
+                    state.update(
+                        {
+                            "kind": prev.get("kind"),
+                            "notice": prev.get("notice"),
+                            "notified_at": prev.get("notified_at"),
+                        }
+                    )
+                if new_url and order.payment_url != new_url:
+                    order.payment_url = new_url
+                order.payment_monitor_state = state
+        if info is not None and order is not None:
+            self._notify_payment_change(order, info)
+            return True
+        return False
 
     @staticmethod
     def _window_dates(cond: dict) -> list[str]:
@@ -897,6 +1216,43 @@ class RealFlightPoller:
         results, _ = self._query_all_timed(keys)
         return results
 
+    def _route_source(self, route: str) -> str:
+        return f"{self._source_name}:{route}"
+
+    def _record_outcome(
+        self,
+        key: tuple[str, str],
+        flights: list[dict] | None,
+        latency: float,
+    ) -> None:
+        """记录单次查询结果：同一失败同时计入全局源与该航线源（用于按航线隔离）。"""
+        tracker = self._health
+        if tracker is None:
+            return
+        sources = [self._source_name]
+        if self._health_per_route:
+            route_source = self._route_source(key[0])
+            if route_source not in sources:
+                sources.append(route_source)
+        if flights is None:
+            for source in sources:
+                tracker.record_failure(
+                    source,
+                    error="FlyAI 查询失败（超时/空响应/解析失败）",
+                    latency_ms=latency,
+                )
+        elif len(flights) == 0:
+            # 空结果不再视为健康：可能是上游限流/风控/改版，记失败并纳入航线熔断
+            for source in sources:
+                tracker.record_failure(
+                    source,
+                    error="FlyAI 返回空结果（可能被限流或无航班）",
+                    latency_ms=latency,
+                )
+        else:
+            for source in sources:
+                tracker.record_success(source, latency_ms=latency)
+
     def _record_outcomes(
         self,
         results: dict[tuple[str, str], list[dict] | None],
@@ -906,16 +1262,7 @@ class RealFlightPoller:
         if self._health is None:
             return
         for key in sorted(results):
-            flights = results[key]
-            latency = latencies.get(key, 0.0)
-            if flights is None:
-                self._health.record_failure(
-                    self._source_name,
-                    error="FlyAI 查询失败（超时/空响应/解析失败）",
-                    latency_ms=latency,
-                )
-            else:
-                self._health.record_success(self._source_name, latency_ms=latency)
+            self._record_outcome(key, results[key], latencies.get(key, 0.0))
 
     # ---- 价格记忆：趋势 / 快照 / 巡检日志 / 防重（单事务落库） ----
 

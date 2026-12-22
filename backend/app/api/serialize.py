@@ -25,6 +25,7 @@ def order_out(order: DelegationOrder) -> dict:
             "deadline_local": _fmt(utc_to_local(order.payment_deadline_at))
             if order.payment_deadline_at
             else None,
+            "monitor_state": order.payment_monitor_state,
         }
     return {
         "id": order.id,

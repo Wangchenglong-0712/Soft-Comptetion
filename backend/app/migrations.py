@@ -85,6 +85,16 @@ def _migrate_roundtrip_payment_and_notify_tracking(conn: Connection) -> None:
     )
 
 
+def _migrate_payment_monitor_and_warning(conn: Connection) -> None:
+    """0006：待付款期间行情监测状态与到期前催办幂等时间。"""
+    _add_column_if_missing(
+        conn, "delegation_orders", "payment_monitor_state", "payment_monitor_state JSON"
+    )
+    _add_column_if_missing(
+        conn, "delegation_orders", "payment_warned_at", "payment_warned_at DATETIME"
+    )
+
+
 def _migrate_deferred_events_table(conn: Connection) -> None:
     """0005：免打扰暂存事件持久化表（重启不丢；新库已由模型建表，此迁移幂等）。"""
     conn.execute(
@@ -119,6 +129,11 @@ MIGRATIONS: tuple[Migration, ...] = (
         version="0005_deferred_events_table",
         name="persist quiet-hours deferred candidate events",
         apply=_migrate_deferred_events_table,
+    ),
+    Migration(
+        version="0006_payment_monitor_and_warning",
+        name="awaiting-payment price/link monitoring state + payment warning idempotency",
+        apply=_migrate_payment_monitor_and_warning,
     ),
 )
 

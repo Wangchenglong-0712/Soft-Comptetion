@@ -13,6 +13,7 @@ import logging
 from fastapi import WebSocket
 
 from app.models import DecisionCard, DelegationOrder
+from app.services.clock import utc_to_local
 from app.services.share_recipients import order_recipient_ids
 
 logger = logging.getLogger(__name__)
@@ -84,6 +85,7 @@ class WSNotifier:
         self._manager = manager
         self._loop: asyncio.AbstractEventLoop | None = None
         self._session_factory = session_factory
+        self.is_in_app = True
 
     def bind_loop(self, loop: asyncio.AbstractEventLoop) -> None:
         """应用 lifespan 启动时绑定事件循环。"""
@@ -192,6 +194,33 @@ class WSNotifier:
                     "order_target": order.target,
                     **reminder,
                 },
+            },
+            user_ids=self._recipients(order),
+        )
+
+    def notify_payment_change(self, order: DelegationOrder, info: dict) -> None:
+        """待付款期间行情/余票/官方链接变化提醒（管理员 + 订单所属用户与搭子）。"""
+        self._push(
+            {
+                "type": "payment_change",
+                "order_id": order.id,
+                "target": order.target,
+                "info": info,
+            },
+            user_ids=self._recipients(order),
+        )
+
+    def push_payment_warning(self, order: DelegationOrder, minutes_left: float) -> None:
+        """待付款即将到期催办（管理员 + 订单所属用户与搭子）。"""
+        self._push(
+            {
+                "type": "payment_warning",
+                "order_id": order.id,
+                "target": order.target,
+                "minutes_left": minutes_left,
+                "deadline_local": utc_to_local(order.payment_deadline_at).strftime("%m-%d %H:%M")
+                if order.payment_deadline_at
+                else None,
             },
             user_ids=self._recipients(order),
         )

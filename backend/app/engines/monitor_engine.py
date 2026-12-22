@@ -168,7 +168,7 @@ class MonitorEngine:
 
     def flush_deferred(self) -> int:
         """免打扰结束后补发暂存事件；仍在免打扰时段则原样保留。返回本次补处理的事件数。"""
-        if self._in_quiet_hours():
+        if self._in_quiet_hours() and not self._any_watching_order_active_now():
             return 0
         with self._deferred_lock:
             pending = list(self._deferred)
@@ -205,16 +205,51 @@ class MonitorEngine:
             processed += 1
         return processed
 
-    def _in_quiet_hours(self) -> bool:
-        if not self._quiet_hours:
+    def _quiet_pair_for_order(self, order) -> tuple[int, int] | None:
+        """委托级免打扰时段优先；未配置则回退全局。（起止相等视为不启用免打扰）"""
+        cond = getattr(order, "conditions", None) or {}
+        raw_start = str(cond.get("quiet_start") or "").strip()
+        raw_end = str(cond.get("quiet_end") or "").strip()
+        if raw_start and raw_end:
+            try:
+                start, end = int(raw_start), int(raw_end)
+            except (TypeError, ValueError):
+                return self._quiet_hours
+            if 0 <= start <= 23 and 0 <= end <= 23:
+                return (start, end)
+        return self._quiet_hours
+
+    def _in_quiet_hours(self, order=None) -> bool:
+        pair = self._quiet_pair_for_order(order) if order is not None else self._quiet_hours
+        if not pair:
             return False
-        start, end = self._quiet_hours
+        start, end = pair
         if start == end:
             return False
         hour = self._local_now_fn().hour
         if start < end:
             return start <= hour < end
         return hour >= start or hour < end  # 跨夜，如 23 → 7
+
+    def _any_watching_order_active_now(self) -> bool:
+        """全局免打扰生效时，是否存在配置了自己的免打扰（当前不在静默）的在蹲守委托。"""
+        try:
+            with self._session_factory() as session:
+                orders = session.scalars(
+                    select(DelegationOrder).where(
+                        DelegationOrder.status.in_([OrderStatus.WATCHING])
+                    )
+                ).all()
+                for order in orders:
+                    cond = order.conditions or {}
+                    if str(cond.get("quiet_start") or "").strip() and str(
+                        cond.get("quiet_end") or ""
+                    ).strip():
+                        if not self._in_quiet_hours(order):
+                            return True
+        except Exception:  # noqa: BLE001
+            logger.exception("检查委托级免打扰失败（忽略）")
+        return False
 
     def handle_event(self, event: dict) -> list[DecisionCard]:
         """事件入口（由总线调用）。返回本次生成的决策卡。"""
@@ -257,8 +292,8 @@ class MonitorEngine:
                     # 已有待确认卡片时不重复触发（确认窗口结束回蹲后再评估）
                     if order.status is not OrderStatus.WATCHING:
                         continue
-                    # 免打扰时段：继续蹲着，不生成卡；事件暂存，时段结束后由 flush_deferred 补发
-                    if self._in_quiet_hours():
+                    # 免打扰时段（支持按委托覆盖全局）：继续蹲着，不生成卡；事件暂存，时段结束后由 flush_deferred 补发
+                    if self._in_quiet_hours(order):
                         should_defer = True
                         continue
                     if event_row is None:
@@ -296,7 +331,7 @@ class MonitorEngine:
         # 提交成功后再通知（W4 时 Notifier 变成 WebSocket 推送）
         for order, card in to_notify:
             self._notifier.notify(order, card)
-        if should_defer and not from_deferred:
+        if should_defer:
             self._defer_event(event)
         return cards
 

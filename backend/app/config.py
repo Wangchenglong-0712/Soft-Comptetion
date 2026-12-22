@@ -81,8 +81,12 @@ class Settings(BaseSettings):
     payment_timeout_minutes: int = Field(default=60, ge=5, le=43200)
     # 决策卡超时未确认后，同一报价再次触达的最短冷却（分钟）；0 表示立即允许
     re_alert_cooldown_minutes: int = Field(default=180, ge=0, le=1440)
+    # 待付款超时提醒：距离截止不足 N 分钟时催办一次（幂等）
+    payment_warn_minutes: int = Field(default=15, ge=1, le=1440)
     # 出发当天提醒提前量（小时）：按实际起飞时间提前 N 小时提醒，而非固定 06:00
     day_reminder_lead_hours: int = Field(default=3, ge=1, le=24)
+    # 真实数据源按航线熔断：同一航线连续失败/空结果只隔离该航线，不影响其他航线
+    source_health_per_route_enabled: bool = True
     # 真实盯票（飞猪 FlyAI CLI，dasai 环境内全局 npm 包）
     real_flight_enabled: bool = False
     real_flight_interval_seconds: float = Field(default=1800.0, gt=0, le=86400.0)

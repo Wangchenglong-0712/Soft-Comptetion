@@ -112,6 +112,18 @@ def validate_flight_conditions(conditions: dict | None, *, today: date_cls | Non
     if arrive_before:
         if not _HHMM_RE.match(arrive_before):
             raise ValueError("最晚到达时间格式应为 HH:MM（24 小时制）")
+    # 按委托的通知设置（可选）：免打扰时段（本地小时 0–23，起止需同时配置）与是否允许站外推送
+    qs = str(cond.get("quiet_start") or "").strip()
+    qe = str(cond.get("quiet_end") or "").strip()
+    if bool(qs) != bool(qe):
+        raise ValueError("免打扰开始与结束时间需同时填写或同时留空")
+    if qs and qe:
+        for label, raw in (("免打扰开始时间", qs), ("免打扰结束时间", qe)):
+            if not raw.isdigit() or not (0 <= int(raw) <= 23):
+                raise ValueError(f"{label}需为 0–23 的整数（本地小时）")
+    notify_external = str(cond.get("notify_external") or "").strip().lower()
+    if notify_external and notify_external not in ("true", "false", "1", "0"):
+        raise ValueError("notify_external 只能是 true 或 false")
 
     has_date = bool(str(cond.get("date") or "").strip())
     has_start = bool(str(cond.get("date_start") or "").strip())

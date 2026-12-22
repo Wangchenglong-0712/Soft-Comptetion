@@ -44,12 +44,14 @@ class Sweeper:
         lock_ttl_seconds: float = 120.0,
         lock_name: str = "background:sweeper",
         payment_timeout_minutes: int = 60,
+        payment_warn_minutes: int = 15,
     ) -> None:
         self._session_factory = session_factory
         self._notifier = notifier
         self._now_fn = now_fn or now_utc
         self._warn_window = warn_window
         self._payment_timeout = timedelta(minutes=max(5, int(payment_timeout_minutes)))
+        self._payment_warn_window = timedelta(minutes=max(1, int(payment_warn_minutes)))
         # 清扫后置钩子（运行时接免打扰暂存事件补发 flush_deferred）
         self._after_sweep = after_sweep
         self._scheduler_lock = scheduler_lock
@@ -74,6 +76,7 @@ class Sweeper:
                         "cards_expired": 0,
                         "orders_expired": 0,
                         "payments_expired": 0,
+                        "payment_warnings": 0,
                         "deadline_warnings": 0,
                         "departure_warnings": 0,
                         "skipped_locked": True,
@@ -87,14 +90,16 @@ class Sweeper:
             "cards_expired": 0,
             "orders_expired": 0,
             "payments_expired": 0,
+            "payment_warnings": 0,
             "deadline_warnings": 0,
             "departure_warnings": 0,
         }
         now = self._now_fn()
         released: list[tuple[DecisionCard, DelegationOrder]] = []
         payment_released: list[DelegationOrder] = []
+        payment_warned: list[tuple[DelegationOrder, float]] = []
 
-        # 0) 待付款超时 → 自动释放回蹲守（清空支付暂存与防重价），避免永久占用名额
+        # 0) 待付款超时 → 自动释放回蹲守；临近截止 → 幂等催办一次
         with self._session_factory.begin() as session:
             awaiting = session.scalars(
                 select(DelegationOrder).where(
@@ -103,27 +108,44 @@ class Sweeper:
             ).all()
             for order in awaiting:
                 deadline = order.payment_deadline_at or (order.updated_at + self._payment_timeout)
-                if deadline > now:
+                if deadline <= now:
+                    order.payment_url = None
+                    order.payment_total = None
+                    order.payment_quantity = None
+                    order.payment_leg = None
+                    order.payment_deadline_at = None
+                    order.payment_monitor_state = None
+                    order.payment_warned_at = None
+                    order.last_notified_price = None
+                    order.last_notified_leg = None
+                    order.last_notified_at = None
+                    order.last_notified_date = None
+                    order.last_notified_flight = None
+                    transition(order, OrderStatus.WATCHING)
+                    record_receipt(
+                        session,
+                        order.id,
+                        ReceiptAction.PAYMENT_ABANDONED,
+                        {"reason": "待付款超时，自动释放回蹲守"},
+                    )
+                    payment_released.append(order)
+                    stats["payments_expired"] += 1
                     continue
-                order.payment_url = None
-                order.payment_total = None
-                order.payment_quantity = None
-                order.payment_leg = None
-                order.payment_deadline_at = None
-                order.last_notified_price = None
-                order.last_notified_leg = None
-                order.last_notified_at = None
-                order.last_notified_date = None
-                order.last_notified_flight = None
-                transition(order, OrderStatus.WATCHING)
-                record_receipt(
-                    session,
-                    order.id,
-                    ReceiptAction.PAYMENT_ABANDONED,
-                    {"reason": "待付款超时，自动释放回蹲守"},
-                )
-                payment_released.append(order)
-                stats["payments_expired"] += 1
+                left = deadline - now
+                if left <= self._payment_warn_window and order.payment_warned_at is None:
+                    minutes_left = round(left.total_seconds() / 60, 1)
+                    order.payment_warned_at = now
+                    record_receipt(
+                        session,
+                        order.id,
+                        ReceiptAction.PAYMENT_EXPIRING,
+                        {
+                            "minutes_left": minutes_left,
+                            "deadline_at": deadline.isoformat(),
+                        },
+                    )
+                    payment_warned.append((order, minutes_left))
+                    stats["payment_warnings"] += 1
 
         # 1) 决策卡超时 → 自动释放回蹲
         with self._session_factory.begin() as session:
@@ -229,6 +251,13 @@ class Sweeper:
                     pusher(order)
                 except Exception:  # noqa: BLE001  # 通知失败不影响清扫结果
                     logger.exception("推送待付款超时更新失败（忽略）: order=%s", order.id)
+        warning_pusher = getattr(self._notifier, "push_payment_warning", None)
+        if warning_pusher is not None:
+            for order, minutes_left in payment_warned:
+                try:
+                    warning_pusher(order, minutes_left)
+                except Exception:  # noqa: BLE001
+                    logger.exception("推送待付款催办失败（忽略）: order=%s", order.id)
 
         if self._after_sweep is not None:
             try:

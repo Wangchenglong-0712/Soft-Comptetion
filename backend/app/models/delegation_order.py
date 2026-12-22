@@ -77,6 +77,13 @@ class DelegationOrder(Base):
     payment_deadline_at: Mapped[datetime | None] = mapped_column(
         DateTime, comment="待付款截止时间（UTC naive）；超时自动释放回蹲守"
     )
+    # 待付款期间行情监测状态（{price,url,available,flight_no,date,kind,notice}）
+    payment_monitor_state: Mapped[dict | None] = mapped_column(
+        JSON, nullable=True, comment="待付款期间最近一次观测到的报价/余票/链接状态"
+    )
+    payment_warned_at: Mapped[datetime | None] = mapped_column(
+        DateTime, comment="待付款到期前催办已发送时间（幂等）"
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now_utc)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=now_utc, onupdate=now_utc)
 

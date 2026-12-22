@@ -162,6 +162,24 @@ class WebhookNotifier:
     def notify_reminder(self, order: DelegationOrder, reminder: dict) -> bool:
         return self._post(build_reminder_message(order, reminder), kind="trip_reminder")
 
+    def notify_payment_change(self, order: DelegationOrder, info: dict) -> bool:
+        text = f"【望航 · 待付款提醒】{order.target}\n{info.get('message') or '报价状态有变化，请打开望航查看'}"
+        payload = {
+            "msgtype": "text",
+            "text": {"content": text},
+            "wingwatch": {
+                "event": "payment_change",
+                "order_id": order.id,
+                "user_id": order.user_id,
+                "kind": info.get("kind"),
+                "new_price": info.get("new_price"),
+                "old_price": info.get("old_price"),
+            },
+        }
+        return self._post(payload, kind="payment_change")
+
+    is_in_app = False
+
     def notify_blocked(self, order: DelegationOrder, event: dict, violations: list[str]) -> None:
         """拦截审计只留在站内，不外发。"""
         return None

@@ -373,10 +373,23 @@ class ReminderAssistant:
     def _local_now(self) -> datetime:
         return self._local_now_fn()
 
-    def _in_quiet_hours(self, local_now: datetime | None = None) -> bool:
-        if not self._quiet_hours:
+    def _in_quiet_hours(
+        self, local_now: datetime | None = None, order=None
+    ) -> bool:
+        pair = self._quiet_hours
+        cond = getattr(order, "conditions", None) or {}
+        raw_start = str(cond.get("quiet_start") or "").strip()
+        raw_end = str(cond.get("quiet_end") or "").strip()
+        if raw_start and raw_end:
+            try:
+                start_int, end_int = int(raw_start), int(raw_end)
+                if 0 <= start_int <= 23 and 0 <= end_int <= 23:
+                    pair = (start_int, end_int)
+            except (TypeError, ValueError):
+                pass
+        if not pair:
             return False
-        start, end = self._quiet_hours
+        start, end = pair
         if start == end:
             return False
         hour = (local_now or self._local_now()).hour
@@ -615,8 +628,6 @@ class ReminderAssistant:
     def _dispatch(self, order_id: int, stage: str, trip_date: str, leg_label: str = "") -> bool:
         """幂等发送一条出行提醒：先落库发送记录 + 回执，提交后再推送。"""
         local_now = self._local_now()
-        if self._in_quiet_hours(local_now):
-            return False
         today_s = local_now.date().isoformat()
         reminder: dict | None = None
         order_obj: DelegationOrder | None = None
@@ -624,6 +635,8 @@ class ReminderAssistant:
             with self._session_factory.begin() as session:
                 order = session.get(DelegationOrder, order_id)
                 if order is None or not order_has_booked_trip(order):
+                    return False
+                if self._in_quiet_hours(local_now, order):
                     return False
                 exists = session.scalars(
                     select(TripReminderDispatch).where(
@@ -707,8 +720,6 @@ class ReminderAssistant:
         """扫描已成交机票单：补发订票成功提醒 + 出发前一天 / 出发当天提醒（幂等）。"""
         stats = {"booked": 0, "eve": 0, "day": 0}
         local_now = self._local_now()
-        if self._in_quiet_hours(local_now):
-            return stats
         today_s = local_now.date().isoformat()
         tomorrow_s = (local_now.date() + timedelta(days=1)).isoformat()
         plan: list[tuple[int, str, str, str]] = []
@@ -728,6 +739,8 @@ class ReminderAssistant:
             ).all()
             for order in orders:
                 if not order_has_booked_trip(order):
+                    continue
+                if self._in_quiet_hours(local_now, order):
                     continue
                 trips = resolve_trip_dates(session, order)
                 upcoming = [t for t in trips if t["date"] >= today_s]
