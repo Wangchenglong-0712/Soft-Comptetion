@@ -13,6 +13,7 @@ from app.enums import OrderStatus, ReceiptAction
 from app.models import DelegationOrder
 from app.services.clock import end_of_day, local_to_utc, now_utc, shanghai_now
 from app.services.receipt_service import record_receipt
+from app.services.order_validation import validate_flight_conditions
 from app.services.text import normalized_match
 
 # 「一人一单」视为进行中的状态：草稿/蹲守/已触发/执行中/待付款
@@ -102,7 +103,10 @@ class OrderService:
 
     @staticmethod
     def _date_sig(cond: dict) -> tuple | None:
-        """日期签名：单日 ("d", date) / 窗口 ("w", start, end)；无日期为 None。"""
+        """日期签名：往返 / 窗口 / 单日；无日期为 None。"""
+        cond = cond or {}
+        if str(cond.get("round_trip") or "") == "1":
+            return ("rt", str(cond.get("date") or ""), str(cond.get("back_date") or ""))
         if cond.get("date"):
             return ("d", str(cond["date"]))
         if cond.get("date_start") and cond.get("date_end"):
@@ -110,15 +114,30 @@ class OrderService:
         return None
 
     @staticmethod
+    def _date_sig_overlaps(a: tuple | None, b: tuple | None) -> bool:
+        """两张委托日期是否重叠：单日落在窗口内也算重复（堵住「单日+覆盖它的窗口」双蹲漏洞）。"""
+        if a is None or b is None:
+            return a is None and b is None
+        if a[0] == "rt" or b[0] == "rt":
+            return a == b  # 往返只按完整去/回日期判重，不同日期属于合理需求
+        if a[0] == "d" and b[0] == "w":
+            return b[1] <= a[1] <= b[2]
+        if a[0] == "w" and b[0] == "d":
+            return a[1] <= b[1] <= a[2]
+        if a[0] == "d" and b[0] == "d":
+            return a[1] == b[1]
+        if a[0] == "w" and b[0] == "w":
+            return a[1] <= b[2] and b[1] <= a[2]
+        return False
+
+    @staticmethod
     def _is_duplicate(existing: DelegationOrder, spec: ParsedOrderSpec) -> bool:
-        """同目标（归一化双向包含）且日期不区分 → 视为重复。"""
+        """同目标（归一化双向包含）且日期形态重叠 → 视为重复。"""
         if not normalized_match(existing.target, spec.target):
             return False
         a = OrderService._date_sig(existing.conditions or {})
         b = OrderService._date_sig(spec.conditions or {})
-        if a is not None and b is not None and a != b:
-            return False  # 同目标不同日期/窗口：合理蹲守需求
-        return True
+        return OrderService._date_sig_overlaps(a, b)
 
     def activate(self, order_id: int) -> DelegationOrder:
         """用户确认生效：DRAFT → WATCHING。"""
@@ -133,10 +152,12 @@ class OrderService:
         with self._session_factory.begin() as session:
             order = self._require_order(session, order_id)
             transition(order, OrderStatus.CANCELLED)
-            # 待付款单被取消：清掉付款链接暂存
+            # 待付款单被取消：清掉付款链接与超时暂存
             order.payment_url = None
             order.payment_total = None
             order.payment_quantity = None
+            order.payment_leg = None
+            order.payment_deadline_at = None
             record_receipt(session, order.id, ReceiptAction.CANCELLED, {})
         return order
 
@@ -225,6 +246,12 @@ class OrderService:
 
             if not changes:
                 raise OrderEditError("没听出要改什么，换个说法试试（比如：预算改成 700、改到后天出发）")
+
+            if order.category.value == "flight":
+                try:
+                    validate_flight_conditions(order.conditions or {}, today=shanghai_now().date())
+                except ValueError as exc:
+                    raise OrderEditError(str(exc)) from exc
 
             # 改单后重新校验「一人一单」：不能改成与同用户另一张进行中委托单相同的目标 + 日期
             spec_like = ParsedOrderSpec(

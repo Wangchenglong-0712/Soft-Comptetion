@@ -224,11 +224,16 @@ def build_runtime(
             OrderCategory.RESTAURANT: mock_restaurant,
             OrderCategory.FLIGHT: mock_flight,
         },
+        payment_timeout_minutes=settings.payment_timeout_minutes,
     )
 
     # 出行提醒助手：为已成交机票单生成乘机必备清单，并在订票成功/出发前一天/当天推送提醒
     reminder_assistant = ReminderAssistant(
-        session_factory, notifier, weather_client=weather_client, quiet_hours=quiet_hours
+        session_factory,
+        notifier,
+        weather_client=weather_client,
+        quiet_hours=quiet_hours,
+        day_reminder_lead_hours=settings.day_reminder_lead_hours,
     )
 
     # 真实机票含税估算（票面价 + 机场建设费 + 燃油附加费）：快照/洞察与巡检共用同一口径
@@ -279,6 +284,7 @@ def build_runtime(
         after_sweep=_after_sweep,
         scheduler_lock=scheduler_lock,
         lock_ttl_seconds=max(60.0, min(600.0, float(settings.real_flight_interval_seconds) * 2)),
+        payment_timeout_minutes=settings.payment_timeout_minutes,
     )
 
     # 真实盯票（飞猪 FlyAI + 可选第二真实数据源故障切换）：开关启用时装配，事件走同一条总线
@@ -309,7 +315,10 @@ def build_runtime(
             price_basis=price_basis,
             scheduler_lock=scheduler_lock,
             lock_ttl_seconds=max(60.0, min(600.0, float(settings.real_flight_interval_seconds) * 2)),
+            re_alert_cooldown_minutes=settings.re_alert_cooldown_minutes,
         )
+        # 免打扰时段暂存事件在早上补发前先复核实时行情（售罄/涨价/已起飞则不推旧卡）
+        monitor_engine.set_event_revalidator(real_flight_poller.revalidate_event)
 
     # 看板时间线：所有原始事件（含黄牛）都广播给前端
     bus.subscribe(ws_notifier.push_event)

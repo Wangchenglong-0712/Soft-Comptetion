@@ -114,8 +114,8 @@ def test_same_target_different_date_is_allowed(session_factory, orders):
         )
 
 
-def test_date_window_differs_from_single_day(session_factory, orders):
-    """日期窗口与单日视为不同日期：同航线可各蹲一个。"""
+def test_date_window_overlapping_single_day_is_duplicate(session_factory, orders):
+    """同航线：日期窗口覆盖了已蹲的单日 → 视为重复，避免同一用户收到两份重复卡片。"""
     orders.create_from_spec(
         _spec(
             target="福州-成都",
@@ -124,19 +124,60 @@ def test_date_window_differs_from_single_day(session_factory, orders):
         ),
         user_id="u_a",
     )
+    with pytest.raises(DuplicateActiveOrderError):
+        orders.create_from_spec(
+            _spec(
+                target="福州-成都",
+                category=OrderCategory.FLIGHT,
+                conditions={
+                    "route": "福州-成都",
+                    "date_start": "2027-02-13",
+                    "date_end": "2027-02-16",
+                },
+            ),
+            user_id="u_a",
+        )
+    # 不覆盖单日的窗口仍可各蹲
     window = orders.create_from_spec(
         _spec(
             target="福州-成都",
             category=OrderCategory.FLIGHT,
             conditions={
                 "route": "福州-成都",
-                "date_start": "2026-12-21",
-                "date_end": "2026-12-27",
+                "date_start": "2027-02-20",
+                "date_end": "2027-02-25",
             },
         ),
         user_id="u_a",
     )
     assert window.status is OrderStatus.DRAFT
+
+
+def test_roundtrip_and_oneway_same_date_can_coexist(session_factory, orders):
+    """单程与同日往返是不同需求：不应被一人一单误判为重复。"""
+    orders.create_from_spec(
+        _spec(
+            target="福州-成都",
+            category=OrderCategory.FLIGHT,
+            conditions={"route": "福州-成都", "date": "2027-02-14"},
+        ),
+        user_id="u_a",
+    )
+    rt = orders.create_from_spec(
+        _spec(
+            target="福州-成都 往返",
+            category=OrderCategory.FLIGHT,
+            conditions={
+                "route": "福州-成都",
+                "date": "2027-02-14",
+                "round_trip": "1",
+                "back_route": "成都-福州",
+                "back_date": "2027-02-21",
+            },
+        ),
+        user_id="u_a",
+    )
+    assert rt.status is OrderStatus.DRAFT
 
 
 def test_activate_and_cancel_transitions_with_receipts(session_factory, orders):

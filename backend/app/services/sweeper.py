@@ -26,6 +26,7 @@ from app.enums import CardStatus, OrderCategory, OrderStatus, ReceiptAction
 from app.models import DecisionCard, DelegationOrder
 from app.services.clock import now_utc, utc_to_local
 from app.services.receipt_service import record_receipt
+from app.services.trip_legs import booked_trip_date_passed
 
 logger = logging.getLogger(__name__)
 
@@ -42,11 +43,13 @@ class Sweeper:
         scheduler_lock=None,
         lock_ttl_seconds: float = 120.0,
         lock_name: str = "background:sweeper",
+        payment_timeout_minutes: int = 60,
     ) -> None:
         self._session_factory = session_factory
         self._notifier = notifier
         self._now_fn = now_fn or now_utc
         self._warn_window = warn_window
+        self._payment_timeout = timedelta(minutes=max(5, int(payment_timeout_minutes)))
         # 清扫后置钩子（运行时接免打扰暂存事件补发 flush_deferred）
         self._after_sweep = after_sweep
         self._scheduler_lock = scheduler_lock
@@ -70,6 +73,7 @@ class Sweeper:
                     return {
                         "cards_expired": 0,
                         "orders_expired": 0,
+                        "payments_expired": 0,
                         "deadline_warnings": 0,
                         "departure_warnings": 0,
                         "skipped_locked": True,
@@ -82,11 +86,44 @@ class Sweeper:
         stats = {
             "cards_expired": 0,
             "orders_expired": 0,
+            "payments_expired": 0,
             "deadline_warnings": 0,
             "departure_warnings": 0,
         }
         now = self._now_fn()
         released: list[tuple[DecisionCard, DelegationOrder]] = []
+        payment_released: list[DelegationOrder] = []
+
+        # 0) 待付款超时 → 自动释放回蹲守（清空支付暂存与防重价），避免永久占用名额
+        with self._session_factory.begin() as session:
+            awaiting = session.scalars(
+                select(DelegationOrder).where(
+                    DelegationOrder.status == OrderStatus.AWAITING_PAYMENT
+                )
+            ).all()
+            for order in awaiting:
+                deadline = order.payment_deadline_at or (order.updated_at + self._payment_timeout)
+                if deadline > now:
+                    continue
+                order.payment_url = None
+                order.payment_total = None
+                order.payment_quantity = None
+                order.payment_leg = None
+                order.payment_deadline_at = None
+                order.last_notified_price = None
+                order.last_notified_leg = None
+                order.last_notified_at = None
+                order.last_notified_date = None
+                order.last_notified_flight = None
+                transition(order, OrderStatus.WATCHING)
+                record_receipt(
+                    session,
+                    order.id,
+                    ReceiptAction.PAYMENT_ABANDONED,
+                    {"reason": "待付款超时，自动释放回蹲守"},
+                )
+                payment_released.append(order)
+                stats["payments_expired"] += 1
 
         # 1) 决策卡超时 → 自动释放回蹲
         with self._session_factory.begin() as session:
@@ -110,7 +147,8 @@ class Sweeper:
                     released.append((card, order))
                 stats["cards_expired"] += 1
 
-        # 2) 有效期到 → 自动放弃（草稿与蹲守中）
+        # 2) 有效期到 / 出行日期已全部过去 → 自动放弃（草稿与蹲守中）
+        today_local_for_expiry = utc_to_local(now).date()
         with self._session_factory.begin() as session:
             stale_orders = session.scalars(
                 select(DelegationOrder).where(
@@ -118,13 +156,32 @@ class Sweeper:
                     DelegationOrder.valid_until <= now,
                 )
             ).all()
+            expired_ids = {order.id for order in stale_orders}
+            # 出行日期已过但 valid_until 尚未到（默认 +7 天常见）：同样到期，避免继续推已起飞航班
+            watching_orders = session.scalars(
+                select(DelegationOrder).where(
+                    DelegationOrder.status.in_([OrderStatus.DRAFT, OrderStatus.WATCHING]),
+                    DelegationOrder.category == OrderCategory.FLIGHT,
+                )
+            ).all()
+            for order in watching_orders:
+                if order.id in expired_ids:
+                    continue
+                if booked_trip_date_passed(order, today_local_for_expiry):
+                    stale_orders.append(order)
+                    expired_ids.add(order.id)
             for order in stale_orders:
                 transition(order, OrderStatus.EXPIRED)
+                reason = (
+                    "出行日期已过，自动结束"
+                    if order.valid_until > now
+                    else "有效期到，自动放弃"
+                )
                 record_receipt(
                     session,
                     order.id,
                     ReceiptAction.EXPIRED,
-                    {"reason": "有效期到，自动放弃"},
+                    {"reason": reason},
                 )
                 stats["orders_expired"] += 1
 
@@ -165,6 +222,13 @@ class Sweeper:
 
         for card, order in released:
             self._notifier.push_card_update(card, order)
+        pusher = getattr(self._notifier, "push_order_update", None)
+        if pusher is not None:
+            for order in payment_released:
+                try:
+                    pusher(order)
+                except Exception:  # noqa: BLE001  # 通知失败不影响清扫结果
+                    logger.exception("推送待付款超时更新失败（忽略）: order=%s", order.id)
 
         if self._after_sweep is not None:
             try:

@@ -20,7 +20,8 @@ from app.models import DelegationOrder, FlightPriceSnapshot
 from app.services.clock import now_utc, utc_to_local
 from app.services.flight_fees import PRICE_BASIS_FINAL
 from app.services.local_ai import LocalAIEngine
-from app.services.price_trend import _order_dates
+from app.services.price_history import load_preferred_offers
+from app.services.price_trend import _main_dates, _order_dates
 
 logger = logging.getLogger(__name__)
 
@@ -160,34 +161,60 @@ class PriceForecastService:
             if not route:
                 return self._empty_report(order, "委托单缺少航线信息，无法做价格预测")
             cutoff = self._now_fn() - timedelta(days=self._history_days)
-            stmt = (
-                select(FlightPriceSnapshot)
-                .where(
-                    FlightPriceSnapshot.route == route,
-                    FlightPriceSnapshot.checked_at >= cutoff,
-                    FlightPriceSnapshot.price_basis == self._price_basis,
-                )
-                .order_by(FlightPriceSnapshot.checked_at.asc(), FlightPriceSnapshot.id.asc())
+            # 优先使用报价明细：按委托偏好（直飞/舱等/航司/时段）过滤，避免拿经济舱/中转价预测商务舱
+            offers = load_preferred_offers(
+                session,
+                route=route,
+                dates=sorted(_main_dates(cond)),
+                since=cutoff,
+                conditions=cond,
+                price_basis=self._price_basis,
             )
-            wanted_dates = _order_dates(cond)
-            if wanted_dates:
-                stmt = stmt.where(FlightPriceSnapshot.date.in_(sorted(wanted_dates)))
-            rows = list(session.scalars(stmt).all())
+            rows = []
+            if offers is None:
+                stmt = (
+                    select(FlightPriceSnapshot)
+                    .where(
+                        FlightPriceSnapshot.route == route,
+                        FlightPriceSnapshot.checked_at >= cutoff,
+                        FlightPriceSnapshot.price_basis == self._price_basis,
+                    )
+                    .order_by(FlightPriceSnapshot.checked_at.asc(), FlightPriceSnapshot.id.asc())
+                )
+                wanted_dates = sorted(_main_dates(cond))
+                if wanted_dates:
+                    stmt = stmt.where(FlightPriceSnapshot.date.in_(wanted_dates))
+                rows = list(session.scalars(stmt).all())
 
-        if not rows:
+        sample_count = len(offers) if offers is not None else len(rows)
+        if (offers is not None and not offers) or (offers is None and not rows):
             return self._empty_report(order)
 
         # 按本地自然日聚合当日最低价，得到日级价格序列（更稳健、可解释）
         daily: dict[str, int] = {}
-        latest_row = rows[-1]
-        for row in rows:
-            day_key = utc_to_local(row.checked_at).date().isoformat()
-            price = int(row.min_price)
-            if day_key not in daily or price < daily[day_key]:
-                daily[day_key] = price
+        if offers is not None:
+            ordered_offers = sorted(offers, key=lambda r: (r.observed_at, r.id))
+            latest_at = ordered_offers[-1].observed_at
+            latest_checked_at = latest_at
+            current = min(
+                int(o.price) for o in ordered_offers if o.observed_at == latest_at
+            )
+            for offer in ordered_offers:
+                day_key = utc_to_local(offer.observed_at).date().isoformat()
+                price = int(offer.price)
+                if day_key not in daily or price < daily[day_key]:
+                    daily[day_key] = price
+        else:
+            latest_row = rows[-1]
+            latest_checked_at = latest_row.checked_at
+            current = int(latest_row.min_price)
+            for row in rows:
+                day_key = utc_to_local(row.checked_at).date().isoformat()
+                price = int(row.min_price)
+                if day_key not in daily or price < daily[day_key]:
+                    daily[day_key] = price
         days_sorted = sorted(daily.items())
         prices = [price for _, price in days_sorted]
-        current = int(latest_row.min_price)
         history_low = min(min(prices), current)
         history_high = max(max(prices), current)
         history_median = int(round(statistics.median(prices + [current])))
@@ -235,7 +262,6 @@ class PriceForecastService:
         else:
             recommendation, label = "wait", "可再等降价或放宽日期/时段"
 
-        sample_count = len(rows)
         span_days = len(days_sorted)
         if sample_count >= 10 and span_days >= 3:
             confidence = "high"
@@ -317,7 +343,7 @@ class PriceForecastService:
             "days_span": span_days,
             "history_days": self._history_days,
             "current_price": current,
-            "latest_checked_at_local": utc_to_local(latest_row.checked_at).strftime("%m-%d %H:%M"),
+            "latest_checked_at_local": utc_to_local(latest_checked_at).strftime("%m-%d %H:%M"),
             "history_low": history_low,
             "history_high": history_high,
             "history_median": history_median,

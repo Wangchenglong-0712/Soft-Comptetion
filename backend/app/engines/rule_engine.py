@@ -11,6 +11,7 @@ from enum import Enum
 
 from app.models import DelegationOrder
 from app.services.clock import now_utc
+from app.services.trip_legs import leg_for_event, leg_remaining
 
 
 class MatchLevel(str, Enum):
@@ -36,7 +37,7 @@ def event_available_quantity(event: dict) -> int:
     return int(value or 0)
 
 
-_PREF_LABEL = {"早": "早班", "午": "午间", "晚": "晚班"}
+_PREF_LABEL = {"早": "早班", "午": "午间", "晚": "晚班", "红眼": "凌晨/红眼"}
 
 
 class RuleEngine:
@@ -74,6 +75,10 @@ class RuleEngine:
         # 4. 数量（部分满足也放行，由决策卡给用户选择）
         available = event_available_quantity(event)
         needed = order.quantity
+        if event.get("source") == "flight":
+            remaining = leg_remaining(order, leg_for_event(order, payload))
+            if remaining > 0:
+                needed = remaining
         unit = "位" if event.get("source") == "restaurant" else "张"
         if available >= needed:
             match_level = MatchLevel.FULL
@@ -103,7 +108,7 @@ class RuleEngine:
         time_pref = (order.conditions or {}).get("time_pref")
         depart_time = str(payload.get("depart_time") or "")
         if time_pref and depart_time:
-            windows = {"早": (5, 12), "午": (12, 16), "晚": (16, 24)}
+            windows = {"早": (5, 12), "午": (12, 16), "晚": (16, 24), "红眼": (0, 5)}
             lo, hi = windows.get(time_pref, (0, 24))
             try:
                 hour = int(depart_time.split(":")[0])

@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import logging
+from datetime import timedelta
 
 from sqlalchemy.orm import sessionmaker
 
@@ -19,6 +20,13 @@ from app.mock.base import BookingResult, MockServiceBase, MockSoldOutError
 from app.services.clock import now_utc
 from app.services.live_mode import is_live_only
 from app.services.receipt_service import record_receipt
+from app.services.trip_legs import (
+    add_leg_payment,
+    all_legs_fulfilled,
+    is_round_trip,
+    leg_for_event,
+    leg_remaining,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -34,10 +42,12 @@ class Executor:
         services: dict[OrderCategory, MockServiceBase],
         *,
         now_fn=None,
+        payment_timeout_minutes: int = 60,
     ) -> None:
         self._session_factory = session_factory
         self._services = services
         self._now_fn = now_fn or now_utc
+        self._payment_timeout_minutes = max(5, int(payment_timeout_minutes))
 
     def confirm_card(self, card_id: int) -> tuple[DecisionCard, DelegationOrder, dict]:
         """一键确认：官方渠道下单；部分成交自动回蹲剩余。
@@ -73,11 +83,16 @@ class Executor:
             # 用户去官方页面付款，确认后订单进入「待付款」（AI 绝不代付）
             booking_url = str(payload.get("booking_url") or "")
             live_only = is_live_only(order)
+            leg = leg_for_event(order, payload)
             if booking_url:
                 total = card.price * card.quantity
                 order.payment_url = booking_url
                 order.payment_total = total
                 order.payment_quantity = card.quantity
+                order.payment_leg = leg
+                order.payment_deadline_at = self._now_fn() + timedelta(
+                    minutes=self._payment_timeout_minutes
+                )
                 transition(order, OrderStatus.AWAITING_PAYMENT)
                 record_receipt(
                     session,
@@ -91,6 +106,8 @@ class Executor:
                         "price": card.price,
                         "quantity": card.quantity,
                         "total_price": total,
+                        "leg": leg,
+                        "payment_deadline_at": order.payment_deadline_at.isoformat(),
                         "note": "AI 已锁定意向价，请到飞猪官方页面付款（AI 不代付）",
                     },
                 )
@@ -101,6 +118,8 @@ class Executor:
                     "unit_price": card.price,
                     "quantity": card.quantity,
                     "total_price": total,
+                    "leg": leg,
+                    "payment_deadline_at": order.payment_deadline_at.isoformat(),
                 }
             elif live_only:
                 # 真实模式绝不降级到 Mock 模拟下单：缺少官方链接时回蹲守并留失败回执
@@ -154,24 +173,46 @@ class Executor:
                             "total_price": booking.total_price,
                         },
                     )
-                    remaining = order.quantity - card.quantity
-                    if remaining > 0:
-                        record_receipt(
-                            session,
-                            order.id,
-                            ReceiptAction.UPDATED,
-                            {
-                                "quantity_before": order.quantity,
-                                "quantity_after": remaining,
-                                "reason": "部分接受，继续蹲守剩余",
-                            },
-                        )
-                        order.quantity = remaining
-                        transition(order, OrderStatus.WATCHING)
-                    else:
-                        order.quantity = remaining  # 剩余需求清零
-                        transition(order, OrderStatus.EXECUTED)
                     booking_dict = _booking_out(booking)
+                    if is_round_trip(order):
+                        add_leg_payment(order, leg, card.quantity)
+                        remaining = leg_remaining(order, leg)
+                        if remaining > 0:
+                            record_receipt(
+                                session,
+                                order.id,
+                                ReceiptAction.UPDATED,
+                                {
+                                    "leg": leg,
+                                    "quantity_before": order.quantity,
+                                    "quantity_after": remaining,
+                                    "reason": "部分接受，继续蹲守本程剩余",
+                                },
+                            )
+                            transition(order, OrderStatus.WATCHING)
+                        elif all_legs_fulfilled(order):
+                            order.quantity = 0
+                            transition(order, OrderStatus.EXECUTED)
+                        else:
+                            transition(order, OrderStatus.WATCHING)
+                    else:
+                        remaining = order.quantity - card.quantity
+                        if remaining > 0:
+                            record_receipt(
+                                session,
+                                order.id,
+                                ReceiptAction.UPDATED,
+                                {
+                                    "quantity_before": order.quantity,
+                                    "quantity_after": remaining,
+                                    "reason": "部分接受，继续蹲守剩余",
+                                },
+                            )
+                            order.quantity = remaining
+                            transition(order, OrderStatus.WATCHING)
+                        else:
+                            order.quantity = remaining  # 剩余需求清零
+                            transition(order, OrderStatus.EXECUTED)
         if failure is not None:
             raise failure
         return card, order, booking_dict
@@ -208,12 +249,17 @@ class Executor:
             order = self._require_order(session, order_id)
             if order.status is not OrderStatus.AWAITING_PAYMENT:
                 raise ExecutionError(f"委托单当前不是待付款状态: {order.status.value}")
+            if order.payment_deadline_at is not None and self._now_fn() > order.payment_deadline_at:
+                raise ExecutionError("待付款已超时，系统将自动释放回蹲守，请重新等待新报价")
             locked_qty = int(order.payment_quantity or 0)
             total = order.payment_total
+            leg = order.payment_leg
             carrier_order_no = (external_order_no or "").strip() or None
             order.payment_url = None
             order.payment_total = None
             order.payment_quantity = None
+            order.payment_leg = None
+            order.payment_deadline_at = None
             record_receipt(
                 session,
                 order.id,
@@ -223,34 +269,58 @@ class Executor:
                     "total_price": total,
                     "order_no": carrier_order_no,
                     "channel": "fliggy_official",
+                    **({"leg": leg} if leg else {}),
                 },
             )
-            remaining = order.quantity - locked_qty
-            if remaining > 0:
-                record_receipt(
-                    session,
-                    order.id,
-                    ReceiptAction.UPDATED,
-                    {
-                        "quantity_before": order.quantity,
-                        "quantity_after": remaining,
-                        "reason": "已付款这一单，继续蹲守剩余",
-                    },
-                )
-                order.quantity = remaining
-                # 继续蹲剩余：清掉“上次通知价”，同价出现也会再提醒
-                order.last_notified_price = None
-                order.last_notified_leg = None
-                transition(order, OrderStatus.WATCHING)
-                done = False
+            if is_round_trip(order):
+                add_leg_payment(order, leg, locked_qty)
+                remaining_current = leg_remaining(order, leg)
+                if remaining_current > 0:
+                    record_receipt(
+                        session,
+                        order.id,
+                        ReceiptAction.UPDATED,
+                        {
+                            "leg": leg,
+                            "quantity_before": order.quantity,
+                            "quantity_after": remaining_current,
+                            "reason": "已付款部分，继续蹲守本程剩余",
+                        },
+                    )
+                    self._clear_notify_dedupe(order)
+                if all_legs_fulfilled(order):
+                    order.quantity = 0
+                    transition(order, OrderStatus.EXECUTED)
+                    done = True
+                else:
+                    transition(order, OrderStatus.WATCHING)
+                    done = False
             else:
-                order.quantity = 0
-                transition(order, OrderStatus.EXECUTED)
-                done = True
+                remaining = order.quantity - locked_qty
+                if remaining > 0:
+                    record_receipt(
+                        session,
+                        order.id,
+                        ReceiptAction.UPDATED,
+                        {
+                            "quantity_before": order.quantity,
+                            "quantity_after": remaining,
+                            "reason": "已付款这一单，继续蹲守剩余",
+                        },
+                    )
+                    order.quantity = remaining
+                    # 继续蹲剩余：清掉“上次通知价”，同价出现也会再提醒
+                    self._clear_notify_dedupe(order)
+                    transition(order, OrderStatus.WATCHING)
+                    done = False
+                else:
+                    order.quantity = 0
+                    transition(order, OrderStatus.EXECUTED)
+                    done = True
         return order, done
 
     def abandon_payment(self, order_id: int) -> DelegationOrder:
-        """用户点“没付，继续盯”：待付款 → 回蹲守（同价不打扰，等更低价）。"""
+        """用户点“没付，继续盯”：待付款 → 回蹲守，并清掉防重价以便同价再次提醒。"""
         with self._session_factory.begin() as session:
             order = self._require_order(session, order_id)
             if order.status is not OrderStatus.AWAITING_PAYMENT:
@@ -258,6 +328,9 @@ class Executor:
             order.payment_url = None
             order.payment_total = None
             order.payment_quantity = None
+            order.payment_leg = None
+            order.payment_deadline_at = None
+            self._clear_notify_dedupe(order)
             record_receipt(
                 session,
                 order.id,
@@ -266,6 +339,14 @@ class Executor:
             )
             transition(order, OrderStatus.WATCHING)
         return order
+
+    @staticmethod
+    def _clear_notify_dedupe(order: DelegationOrder) -> None:
+        order.last_notified_price = None
+        order.last_notified_leg = None
+        order.last_notified_at = None
+        order.last_notified_date = None
+        order.last_notified_flight = None
 
     @staticmethod
     def _require_order(session, order_id: int) -> DelegationOrder:

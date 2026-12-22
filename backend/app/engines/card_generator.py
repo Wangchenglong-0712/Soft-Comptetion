@@ -13,6 +13,7 @@ from app.engines.rule_engine import MatchLevel, RuleResult, event_available_quan
 from app.enums import CardStatus, EventType
 from app.models import DelegationOrder, DecisionCard, MonitorEvent
 from app.services.clock import now_utc
+from app.services.trip_legs import leg_for_event, leg_remaining
 
 _EVENT_TITLE = {
     EventType.REFUND: "退票出现",
@@ -107,8 +108,12 @@ class CardGenerator:
         if rule_result.match_level is MatchLevel.PARTIAL:
             title = f"{title}（仅剩 {available} {unit}）"
 
-        # 成交量 = min(余量, 需求)：绝不替用户多买
-        deal_quantity = min(available, order.quantity)
+        # 成交量 = min(余量, 需求)：绝不替用户多买；往返单按当前程的剩余需求计算
+        if event.get("source") == "flight":
+            needed = max(1, leg_remaining(order, leg_for_event(order, payload)))
+            deal_quantity = min(available, needed)
+        else:
+            deal_quantity = min(available, order.quantity)
 
         alternatives = list(order.alternatives or [])
         if rule_result.match_level is MatchLevel.PARTIAL:

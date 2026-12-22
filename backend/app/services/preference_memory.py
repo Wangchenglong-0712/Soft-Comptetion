@@ -29,7 +29,7 @@ _LABELS = {
     "budget_max": "常见预算",
     "route": "常蹲航线",
 }
-_TIME_VALUES = {"早", "午", "晚"}
+_TIME_VALUES = {"早", "午", "晚", "红眼"}
 _CABIN_VALUES = {"economy", "business", "first"}
 
 
@@ -39,7 +39,7 @@ class PreferenceError(ValueError):
 
 def _entry_label(key: str, value) -> str:
     if key == "time_pref":
-        return {"早": "早班", "午": "午间", "晚": "晚班"}.get(str(value), str(value))
+        return {"早": "早班", "午": "午间", "晚": "晚班", "红眼": "凌晨/红眼"}.get(str(value), str(value))
     if key == "direct_only":
         return "只看直飞" if value else "不限直飞"
     if key == "cabin":
@@ -206,7 +206,7 @@ class PreferenceMemoryService:
             return None
         if key == "time_pref":
             if str(value) not in _TIME_VALUES:
-                raise PreferenceError("time_pref 只能是 早/午/晚")
+                raise PreferenceError("time_pref 只能是 早/午/晚/红眼")
             return str(value)
         if key == "direct_only":
             if not isinstance(value, bool):

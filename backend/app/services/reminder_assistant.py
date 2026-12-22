@@ -32,7 +32,13 @@ from app.models import (
 )
 from app.services.city_adcode import route_destination_adcode
 from app.services.clock import now_utc, shanghai_now, utc_to_local
+from app.services.itinerary import (
+    collect_bookings,
+    fallback_trip_dates,
+    order_has_booked_trip,
+)
 from app.services.receipt_service import record_receipt
+from app.services.trip_legs import is_round_trip
 
 logger = logging.getLogger(__name__)
 
@@ -226,36 +232,48 @@ def build_reminder_specs(order: DelegationOrder, weather_brief: str | None = Non
 
 
 def resolve_trip_dates(session: Session, order: DelegationOrder) -> list[dict]:
-    """委托单的出行日期列表：[{date, label}]；灵活日期单以已确认决策卡对应事件日期为准。"""
-    cond = order.conditions or {}
+    """委托单的出行日期列表：[{date, label}]；优先取已确认决策卡的真实日期。
+
+    - 灵活日期单以已确认决策卡对应事件日期为准；
+    - 往返单只返回已付款的程（去程已付、回程未付时不生成回程行程）；
+    - 旧数据无已确认卡片时回退委托条件（往返未记录进度则两程都返回）。
+    """
+    bookings = collect_bookings(session, order)
     trips: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+    for booking in bookings:
+        key = (booking["date"], booking.get("label") or "")
+        if key in seen:
+            continue
+        seen.add(key)
+        trips.append({"date": booking["date"], "label": booking.get("label") or ""})
+    if trips:
+        return trips
+    return fallback_trip_dates(order)
 
-    def add(date_value, label: str = "") -> None:
-        day = _iso_date(date_value)
-        if day and all(t["date"] != day for t in trips):
-            trips.append({"date": day, "label": label})
 
-    if cond.get("round_trip") == "1":
-        add(cond.get("date"), "去程")
-        add(cond.get("back_date"), "回程")
-    elif cond.get("date"):
-        add(cond.get("date"))
-    elif cond.get("date_start") and cond.get("date_end"):
-        actual = None
-        card = session.scalars(
-            select(DecisionCard)
-            .where(
-                DecisionCard.order_id == order.id,
-                DecisionCard.status == CardStatus.CONFIRMED,
-            )
-            .order_by(DecisionCard.id.desc())
-        ).first()
-        if card is not None:
-            event = session.get(MonitorEvent, card.event_id)
-            if event is not None:
-                actual = _iso_date((event.payload or {}).get("date"))
-        add(actual or cond.get("date_start"))
-    return trips
+def _trip_depart_time(session: Session, order: DelegationOrder, trip_date: str) -> str | None:
+    for booking in collect_bookings(session, order):
+        if booking.get("date") == trip_date and booking.get("depart_time"):
+            return str(booking["depart_time"])
+    return None
+
+
+def _trip_departure_dt(trip_date: str, depart_time: str | None) -> datetime | None:
+    """本地出发时刻；无实际起飞时间时按 09:00 默认（与日历默认一致，保持兼容）。"""
+    try:
+        day = date_cls.fromisoformat(str(trip_date)[:10])
+    except ValueError:
+        return None
+    hour, minute = 9, 0
+    if depart_time:
+        try:
+            hour, minute = (int(x) for x in str(depart_time)[:5].split(":"))
+        except (ValueError, TypeError):
+            hour, minute = 9, 0
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        hour, minute = 9, 0
+    return datetime(day.year, day.month, day.day, hour, minute)
 
 
 def reminder_item_out(row: FlightReminder) -> dict:
@@ -280,6 +298,8 @@ def _build_reminder_message(
     weather_brief: str | None,
     total: int,
     done_count: int,
+    *,
+    same_day: bool = True,
 ) -> dict:
     top = [_short_title(r.title) for r in rows if not r.done][:4]
     top_text = "、".join(top)
@@ -304,9 +324,10 @@ def _build_reminder_message(
             body += f" 目的地天气：{weather_brief}。"
         body += " 建议提前在线值机选座；充电宝记得随身、别托运。"
     else:
-        title = f"今天出发 · {prefix}{md}"
+        day_word = "今天" if same_day else "即将"
+        title = f"{day_word}出发 · {prefix}{md}"
         body = (
-            f"今天 {md} {prefix}{route} 出发！出门前再确认：{top_text or '清单都已勾选'}。"
+            f"{day_word} {md} {prefix}{route} 出发！出门前再确认：{top_text or '清单都已勾选'}。"
         )
         if weather_brief:
             body += f" 目的地天气：{weather_brief}。"
@@ -337,6 +358,7 @@ class ReminderAssistant:
         now_fn=None,
         local_now_fn=None,
         quiet_hours: tuple[int, int] | None = None,
+        day_reminder_lead_hours: int = 3,
     ) -> None:
         self._session_factory = session_factory
         self._notifier = notifier
@@ -344,6 +366,7 @@ class ReminderAssistant:
         self._now_fn = now_fn or now_utc
         self._local_now_fn = local_now_fn or shanghai_now
         self._quiet_hours = quiet_hours
+        self._day_lead_hours = max(1, int(day_reminder_lead_hours))
 
     # ---------- 免打扰 ----------
 
@@ -390,8 +413,8 @@ class ReminderAssistant:
     def _require_eligible(order: DelegationOrder | None) -> DelegationOrder:
         if order is None:
             raise LookupError("委托单不存在")
-        if order.category is not OrderCategory.FLIGHT or order.status is not OrderStatus.EXECUTED:
-            raise ReminderAssistantError("仅已成交的机票委托单提供出行提醒清单")
+        if order.category is not OrderCategory.FLIGHT or not order_has_booked_trip(order):
+            raise ReminderAssistantError("仅已成交（或往返已付款程）的机票委托单提供出行提醒清单")
         return order
 
     def ensure_checklist(
@@ -595,11 +618,7 @@ class ReminderAssistant:
         try:
             with self._session_factory.begin() as session:
                 order = session.get(DelegationOrder, order_id)
-                if (
-                    order is None
-                    or order.category is not OrderCategory.FLIGHT
-                    or order.status is not OrderStatus.EXECUTED
-                ):
+                if order is None or not order_has_booked_trip(order):
                     return False
                 exists = session.scalars(
                     select(TripReminderDispatch).where(
@@ -617,12 +636,25 @@ class ReminderAssistant:
                     t["date"] == trip_date for t in trips_preview
                 ):
                     return False
+                depart_time = _trip_depart_time(session, order, trip_date)
+                if stage == "day" and depart_time:
+                    depart_dt = _trip_departure_dt(trip_date, depart_time)
+                    if depart_dt is not None and local_now >= depart_dt:
+                        return False  # 已起飞不再补发“出发当天”提醒
 
                 rows, weather_brief, _trips = self.ensure_checklist(session, order)
                 total = len(rows)
                 done_count = sum(1 for r in rows if r.done)
                 reminder = _build_reminder_message(
-                    order, stage, trip_date, leg_label, rows, weather_brief, total, done_count
+                    order,
+                    stage,
+                    trip_date,
+                    leg_label,
+                    rows,
+                    weather_brief,
+                    total,
+                    done_count,
+                    same_day=trip_date == local_now.date().isoformat(),
                 )
                 session.add(
                     TripReminderDispatch(
@@ -677,10 +709,19 @@ class ReminderAssistant:
             orders = session.scalars(
                 select(DelegationOrder).where(
                     DelegationOrder.category == OrderCategory.FLIGHT,
-                    DelegationOrder.status == OrderStatus.EXECUTED,
+                    DelegationOrder.status.in_(
+                        [
+                            OrderStatus.EXECUTED,
+                            OrderStatus.WATCHING,
+                            OrderStatus.AWAITING_PAYMENT,
+                            OrderStatus.TRIGGERED,
+                        ]
+                    ),
                 )
             ).all()
             for order in orders:
+                if not order_has_booked_trip(order):
+                    continue
                 trips = resolve_trip_dates(session, order)
                 upcoming = [t for t in trips if t["date"] >= today_s]
                 if not upcoming:
@@ -700,11 +741,19 @@ class ReminderAssistant:
                     label = trip.get("label") or ""
                     if trip_date == tomorrow_s and ("eve", trip_date) not in sent:
                         plan.append((order.id, "eve", trip_date, label))
-                    if (
-                        trip_date == today_s
-                        and local_now.hour >= 6
-                        and ("day", trip_date) not in sent
-                    ):
+                    if ("day", trip_date) in sent:
+                        continue
+                    depart_time = _trip_depart_time(session, order, trip_date)
+                    if depart_time:
+                        # 有实际起飞时刻：按提前量触发，红眼/早班机不会在起飞后才提醒
+                        depart_dt = _trip_departure_dt(trip_date, depart_time)
+                        if depart_dt is None:
+                            continue
+                        window_start = depart_dt - timedelta(hours=self._day_lead_hours)
+                        if window_start <= local_now < depart_dt:
+                            plan.append((order.id, "day", trip_date, label))
+                    elif trip_date == today_s and local_now.hour >= 6:
+                        # 无实际起飞时刻的旧数据保持原 06:00 规则
                         plan.append((order.id, "day", trip_date, label))
         for order_id, stage, trip_date, label in plan:
             if self._dispatch(order_id, stage, trip_date, label):

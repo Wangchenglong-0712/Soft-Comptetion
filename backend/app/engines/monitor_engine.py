@@ -66,6 +66,7 @@ class MonitorEngine:
         notifier: Notifier | None = None,
         quiet_hours: tuple[int, int] | None = None,
         local_now_fn=None,
+        event_revalidator=None,
     ) -> None:
         self._session_factory = session_factory
         self._rule_engine = rule_engine or RuleEngine()
@@ -73,6 +74,8 @@ class MonitorEngine:
         self._notifier = notifier or LoggingNotifier()
         self._quiet_hours = quiet_hours  # (start_hour, end_hour)，本地时间；支持跨夜
         self._local_now_fn = local_now_fn or shanghai_now
+        # 免打扰补发前的行情复核回调：输入事件，返回最新事件或 None（已售罄/已起飞/无法核实则丢弃）
+        self._event_revalidator = event_revalidator
         self._deferred: list[dict] = []  # 免打扰时段暂存的候选事件（待时段结束后补发）
         self._deferred_lock = threading.Lock()
         self._unsubscribe = bus.subscribe(self.handle_event)
@@ -80,6 +83,10 @@ class MonitorEngine:
     def close(self) -> None:
         """退订事件总线。"""
         self._unsubscribe()
+
+    def set_event_revalidator(self, revalidator) -> None:
+        """运行时注入免打扰补发前的行情复核器（真实模式巡检提供实时查价）。"""
+        self._event_revalidator = revalidator
 
     @property
     def deferred_count(self) -> int:
@@ -115,7 +122,18 @@ class MonitorEngine:
                     self._deferred = pending[index:] + self._deferred
                 break
             try:
-                self._handle_event(event, from_deferred=True)
+                latest = event
+                if self._event_revalidator is not None:
+                    # 隔夜事件不直接使用旧价格/旧余票：补发前复核实时行情；查不到就丢弃
+                    latest = self._event_revalidator(event)
+                    if latest is None:
+                        logger.info(
+                            "免打扰暂存事件复核失败/已失效，跳过补发: %s",
+                            event.get("event_id"),
+                        )
+                        processed += 1
+                        continue
+                self._handle_event(latest, from_deferred=True)
             except Exception:  # noqa: BLE001  # 单个暂存事件异常不影响其余
                 logger.exception("补发暂存事件失败: %s", event.get("event_id"))
             processed += 1

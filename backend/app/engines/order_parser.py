@@ -122,13 +122,16 @@ def _relative_days(text: str) -> int | None:
     return None
 
 
+_RE_TIME_PREF_REDEYE = ("红眼", "凌晨", "半夜", "午夜")
 _RE_TIME_PREF_EVENING = ("晚班", "晚上", "傍晚", "夜间", "深夜")
-_RE_TIME_PREF_MORNING = ("早班", "早上", "清晨", "凌晨", "上午")
+_RE_TIME_PREF_MORNING = ("早班", "早上", "清晨", "上午")
 _RE_TIME_PREF_NOON = ("午班", "中午", "下午")
 
 
 def _time_pref(text: str) -> str | None:
-    """"晚班/早班/中午" → 时段偏好。"""
+    """"晚班/早班/中午/凌晨" → 时段偏好（凌晨/红眼单独成档，避免被误归早班）。"""
+    if any(k in text for k in _RE_TIME_PREF_REDEYE):
+        return "红眼"
     if any(k in text for k in _RE_TIME_PREF_EVENING):
         return "晚"
     if any(k in text for k in _RE_TIME_PREF_MORNING):
@@ -221,7 +224,7 @@ def _system_prompt(today: date) -> str:
 - valid_until: 有效期，"YYYY-MM-DD HH:MM:SS"（本地时间，只有日期时取 23:59:59），未提及填 null
 - follow_up_questions: 当 quantity/budget_max/target 无法确定时的简短中文追问数组，否则 []
 
-规则：只提取文本明确给出的信息，绝不编造；金额按"单件"理解；相对日期（明天/后天/X天后/周X/下周）换算成绝对日期；**未标年份的日期若早于今天，按明年同期理解（蹲守只针对未来）**；用户说"晚班/晚上"→ time_pref="晚"（早班/中午同理）；"直飞/只要直飞"→ direct_only="true"；必须输出合法 JSON。
+规则：只提取文本明确给出的信息，绝不编造；金额按"单件"理解；相对日期（明天/后天/X天后/周X/下周）换算成绝对日期；**未标年份的日期若早于今天，按明年同期理解（蹲守只针对未来）**；用户说"晚班/凌晨/红眼"→ time_pref="晚"/"红眼"（早班/中午同理）；"直飞/只要直飞"→ direct_only="true"；必须输出合法 JSON。
 
 示例：
 用户：帮我蹲2月14日福州到成都的晚班机票，预算800，两张，出现先问我
@@ -616,7 +619,7 @@ def _update_system_prompt(today: date, order_ctx: dict[str, Any]) -> str:
 只输出 JSON 对象：
 - patch: 只写要修改的字段（没提到的不要出现；删除某条件填 null）：
   quantity(整数张数) / budget_max(整数，每张预算上限元) / date("YYYY-MM-DD" 单日) /
-  date_start 与 date_end("YYYY-MM-DD" 日期窗口) / time_pref("早"|"午"|"晚") /
+  date_start 与 date_end("YYYY-MM-DD" 日期窗口) / time_pref("早"|"午"|"晚"|"红眼") /
   direct_only("true" 只要直飞) / cabin("economy"|"business"|"first") / airline(航司简称如 "国航") /
   flight_no(航班号，多个用英文逗号) / valid_until("YYYY-MM-DD HH:MM:SS" 本地时间)
 - reply: 一句简短中文说明你改了什么；没听懂就 patch={{}} 并在 reply 里提示用户怎么说

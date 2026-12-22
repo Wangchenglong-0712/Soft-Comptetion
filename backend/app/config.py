@@ -77,6 +77,12 @@ class Settings(BaseSettings):
 
     # 决策卡确认窗口（分钟）：超时自动释放回蹲守，不确认绝不乱买
     card_confirm_window_minutes: int = Field(default=15, ge=1, le=1440)
+    # 真实链接单待付款时限（分钟）：超时自动释放回蹲守（避免永久占用一人一单名额）
+    payment_timeout_minutes: int = Field(default=60, ge=5, le=43200)
+    # 决策卡超时未确认后，同一报价再次触达的最短冷却（分钟）；0 表示立即允许
+    re_alert_cooldown_minutes: int = Field(default=180, ge=0, le=1440)
+    # 出发当天提醒提前量（小时）：按实际起飞时间提前 N 小时提醒，而非固定 06:00
+    day_reminder_lead_hours: int = Field(default=3, ge=1, le=24)
     # 真实盯票（飞猪 FlyAI CLI，dasai 环境内全局 npm 包）
     real_flight_enabled: bool = False
     real_flight_interval_seconds: float = Field(default=1800.0, gt=0, le=86400.0)

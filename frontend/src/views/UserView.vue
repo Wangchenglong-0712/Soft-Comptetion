@@ -40,6 +40,7 @@ const TIME_OPTIONS = [
   { value: '早', label: '早班（05–12 点）' },
   { value: '午', label: '午间（12–16 点）' },
   { value: '晚', label: '晚班（16–24 点）' },
+  { value: '红眼', label: '凌晨/红眼（00–05 点）' },
 ]
 const CABIN_OPTIONS = [
   { value: '', label: '不限舱等' },
@@ -2600,7 +2601,7 @@ onUnmounted(() => {
               <div class="field">
                 <label>起飞时段</label>
                 <select v-model="prefForm.time_pref">
-                  <option value="">不设置</option><option value="早">早班</option><option value="午">午间</option><option value="晚">晚班</option>
+                  <option value="">不设置</option><option value="早">早班</option><option value="午">午间</option><option value="晚">晚班</option><option value="红眼">凌晨/红眼</option>
                 </select>
               </div>
               <div class="field">
@@ -2702,7 +2703,7 @@ onUnmounted(() => {
               <div class="field">
                 <label>你的时段偏好</label>
                 <select v-model="shareJoinPrefs.time_pref">
-                  <option value="">不限</option><option value="早">早班</option><option value="午">午间</option><option value="晚">晚班</option>
+                  <option value="">不限</option><option value="早">早班</option><option value="午">午间</option><option value="晚">晚班</option><option value="红眼">凌晨/红眼</option>
                 </select>
               </div>
               <div class="field">
@@ -2752,7 +2753,7 @@ onUnmounted(() => {
               <span>{{ m.role === 'owner' ? '发起人' : '成员' }}</span>
               <em>
                 {{ m.budget_max != null ? `预算¥${m.budget_max}` : '预算不限' }}
-                {{ m.time_pref ? ' · ' + ({ 早: '早班', 午: '午间', 晚: '晚班' }[m.time_pref] || m.time_pref) : '' }}
+                {{ m.time_pref ? ' · ' + ({ 早: '早班', 午: '午间', 晚: '晚班', 红眼: '凌晨/红眼' }[m.time_pref] || m.time_pref) : '' }}
                 {{ m.direct_only ? ' · 必须直飞' : '' }}
                 {{ m.airline ? ' · ' + m.airline : '' }}
               </em>
@@ -2782,7 +2783,7 @@ onUnmounted(() => {
               <div class="field">
                 <label>时段</label>
                 <select v-model="shareJoinPrefs.time_pref">
-                  <option value="">不限</option><option value="早">早班</option><option value="午">午间</option><option value="晚">晚班</option>
+                  <option value="">不限</option><option value="早">早班</option><option value="午">午间</option><option value="晚">晚班</option><option value="红眼">凌晨/红眼</option>
                 </select>
               </div>
               <div class="field">

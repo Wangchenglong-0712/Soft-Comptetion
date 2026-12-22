@@ -53,10 +53,30 @@ class DelegationOrder(Base):
     last_notified_leg: Mapped[str | None] = mapped_column(
         String(8), comment="上次通知的是哪一程（往返单 out/back，单程为空）"
     )
-    # 付款闭环：真实链接单确认后进入「待付款」，暂存支付链接与金额
+    # 防重价上下文：用于「同价新航班/新日期可再提醒」「错过的卡冷却后再提醒」
+    last_notified_at: Mapped[datetime | None] = mapped_column(
+        DateTime, comment="上次真实巡检通知时间（UTC naive）"
+    )
+    last_notified_date: Mapped[str | None] = mapped_column(
+        String(16), comment="上次通知对应的出发日期"
+    )
+    last_notified_flight: Mapped[str | None] = mapped_column(
+        String(16), comment="上次通知对应的航班号"
+    )
+    # 往返分程进度：{leg: 已付款张数}；单程为空（沿用 quantity 递减的旧语义）
+    leg_progress: Mapped[dict | None] = mapped_column(
+        JSON, nullable=True, comment="往返各程已付款张数 {out: n, back: n}"
+    )
+    # 付款闭环：真实链接单确认后进入「待付款」，暂存支付链接、金额、程与付款截止时间
     payment_url: Mapped[str | None] = mapped_column(String(512), comment="官方支付链接（待付款时）")
     payment_total: Mapped[int | None] = mapped_column(Integer, comment="待付款总金额（元）")
     payment_quantity: Mapped[int | None] = mapped_column(Integer, comment="本次锁定的数量")
+    payment_leg: Mapped[str | None] = mapped_column(
+        String(8), comment="本次待付款对应的程（往返单 out/back，单程为空）"
+    )
+    payment_deadline_at: Mapped[datetime | None] = mapped_column(
+        DateTime, comment="待付款截止时间（UTC naive）；超时自动释放回蹲守"
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now_utc)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=now_utc, onupdate=now_utc)
 

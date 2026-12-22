@@ -18,7 +18,7 @@ export const ORDER_STATUS_LABEL = {
   cancelled: '已取消',
 }
 
-export const TIME_LABEL = { 早: '早班', 午: '中午', 晚: '晚班' }
+export const TIME_LABEL = { 早: '早班', 午: '中午', 晚: '晚班', 红眼: '凌晨/红眼' }
 export const CABIN_LABEL = { economy: '经济舱', business: '商务舱', first: '头等舱' }
 
 export const CONDITION_ORDER = [

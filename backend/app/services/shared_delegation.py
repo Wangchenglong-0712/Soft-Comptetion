@@ -27,7 +27,7 @@ from app.services.local_ai import LocalAIEngine
 from app.services.order_service import ACTIVE_STATUSES, OrderEditError, OrderService
 
 _CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-_TIME_LABELS = {"早": "早班", "午": "午间", "晚": "晚班"}
+_TIME_LABELS = {"早": "早班", "午": "午间", "晚": "晚班", "红眼": "凌晨/红眼"}
 _CABIN_LABELS = {"economy": "经济舱", "business": "商务舱", "first": "头等舱"}
 
 
@@ -58,7 +58,7 @@ def _clean_prefs(prefs: dict | None) -> dict:
         cleaned["budget_max"] = budget
     if prefs.get("time_pref") not in (None, ""):
         if str(prefs["time_pref"]) not in _TIME_LABELS:
-            raise ShareError("time_pref 只能是 早/午/晚")
+            raise ShareError("time_pref 只能是 早/午/晚/红眼")
         cleaned["time_pref"] = str(prefs["time_pref"])
     if prefs.get("direct_only") is not None:
         if not isinstance(prefs["direct_only"], bool):

@@ -18,6 +18,13 @@ def order_out(order: DelegationOrder) -> dict:
             "url": order.payment_url,
             "total": order.payment_total,
             "quantity": order.payment_quantity,
+            "leg": order.payment_leg,
+            "deadline_at": order.payment_deadline_at.isoformat()
+            if order.payment_deadline_at
+            else None,
+            "deadline_local": _fmt(utc_to_local(order.payment_deadline_at))
+            if order.payment_deadline_at
+            else None,
         }
     return {
         "id": order.id,
@@ -30,6 +37,7 @@ def order_out(order: DelegationOrder) -> dict:
         "alternatives": order.alternatives or [],
         "status": order.status.value,
         "payment": payment,
+        "leg_progress": order.leg_progress or {},
         "valid_until_utc": order.valid_until.isoformat(),
         "valid_until_local": _fmt(utc_to_local(order.valid_until)),
         "created_at_local": _fmt(utc_to_local(order.created_at)),

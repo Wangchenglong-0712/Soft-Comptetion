@@ -29,8 +29,10 @@ from app.enums import OrderCategory, OrderStatus, ReceiptAction
 from app.models import DelegationOrder, Receipt
 from app.runtime import Runtime
 from app.services.calendar import build_order_ics
-from app.services.clock import now_utc
+from app.services.itinerary import collect_bookings, order_has_booked_trip
+from app.services.clock import now_utc, shanghai_now
 from app.services.order_service import DuplicateActiveOrderError, OrderEditError
+from app.services.order_validation import validate_flight_conditions
 from app.services.price_forecast import PriceForecastError
 from app.services.price_trend import build_price_trend
 from app.services.trip_planning import TripPlanningError
@@ -118,6 +120,12 @@ class CreateOrderRequest(ParsedOrderSpec):
                 raise ValueError("conditions 的键或值过长")
         return value
 
+    @model_validator(mode="after")
+    def _flight_conditions(self) -> "CreateOrderRequest":
+        if self.category is OrderCategory.FLIGHT:
+            validate_flight_conditions(self.conditions or {}, today=shanghai_now().date())
+        return self
+
     @field_validator("valid_until")
     @classmethod
     def _normalize_valid_until(cls, value: datetime | None) -> datetime | None:
@@ -155,6 +163,10 @@ def create_order(
             )
         if auth.user_id != body.user_id:
             raise HTTPException(status_code=403, detail="只能为自己创建委托")
+    # 服务端强制真实模式隔离（T-01）：普通用户创建的机票委托只接受真实数据源事件，
+    # 不依赖前端自觉写入 live_only；管理员/演示路径保持原语义。
+    if not auth.is_admin and body.category is OrderCategory.FLIGHT:
+        body.conditions = {**(body.conditions or {}), "live_only": "true"}
     try:
         order = rt.order_service.create_from_spec(body, user_id=body.user_id)
     except DuplicateActiveOrderError as exc:
@@ -452,14 +464,15 @@ def order_calendar(
         order = session.get(DelegationOrder, order_id)
         if order is None:
             raise HTTPException(status_code=404, detail=f"委托单不存在: #{order_id}")
-        if order.status is not OrderStatus.EXECUTED:
-            raise HTTPException(status_code=409, detail="仅已成交委托单提供日历导出")
+        bookings = collect_bookings(session, order)
+        if not (order.status is OrderStatus.EXECUTED or bookings):
+            raise HTTPException(status_code=409, detail="仅已成交（或往返已付款程）委托单提供日历导出")
         # 真实链接单在官方付款后可能只留 PAYMENT_CONFIRMED（含用户回填的飞猪订单号）；
         # 一并传给日历生成器，让真实订单号也能进入 .ics。
         receipts = session.scalars(
             select(Receipt).where(Receipt.order_id == order_id).order_by(Receipt.id.asc())
         ).all()
-        ics_text = build_order_ics(order, receipts)
+        ics_text = build_order_ics(order, receipts, bookings=bookings)
 
     return Response(
         content=ics_text,

@@ -31,8 +31,16 @@ import httpx
 from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
-from app.enums import EventChannel, EventSource, EventType, OrderCategory, OrderStatus
+from app.enums import (
+    CardStatus,
+    EventChannel,
+    EventSource,
+    EventType,
+    OrderCategory,
+    OrderStatus,
+)
 from app.models import (
+    DecisionCard,
     DelegationOrder,
     FlightOfferSnapshot,
     FlightPollLog,
@@ -41,6 +49,8 @@ from app.models import (
 )
 from app.services.city_adcode import route_destination_adcode
 from app.services.clock import now_utc, shanghai_now, utc_to_local
+from app.services.price_history import airline_matches, offer_matches_leg
+from app.services.trip_legs import is_round_trip, leg_remaining
 from app.services.flight_fees import (
     PRICE_BASIS_FINAL,
     PRICE_BASIS_TICKET,
@@ -51,7 +61,7 @@ from app.services.source_health import CircuitDecision, SourceHealthTracker
 
 logger = logging.getLogger(__name__)
 
-_TIME_WINDOWS = {"早": (5, 12), "午": (12, 16), "晚": (16, 24)}
+_TIME_WINDOWS = {"早": (5, 12), "午": (12, 16), "晚": (16, 24), "红眼": (0, 5)}
 _CABIN_CN = {"economy": "经济舱", "business": "商务舱", "first": "头等舱"}
 _MAX_WINDOW_DAYS = 14
 
@@ -365,6 +375,7 @@ class RealFlightPoller:
         scheduler_lock=None,
         lock_ttl_seconds: float = 300.0,
         lock_name: str = "background:real_flight",
+        re_alert_cooldown_minutes: int = 180,
     ) -> None:
         self._session_factory = session_factory
         self._bus = bus
@@ -373,6 +384,7 @@ class RealFlightPoller:
         self._scheduler_lock = scheduler_lock
         self._lock_ttl_seconds = max(10.0, float(lock_ttl_seconds))
         self._lock_name = lock_name
+        self._re_alert_cooldown_seconds = max(0, int(re_alert_cooldown_minutes)) * 60
         # 快照价格口径：final=含税估算价（默认）；ticket=仅票面价（关闭含税开关时与旧数据一致）
         self._price_basis = (
             price_basis if price_basis in (PRICE_BASIS_FINAL, PRICE_BASIS_TICKET) else PRICE_BASIS_FINAL
@@ -479,9 +491,11 @@ class RealFlightPoller:
 
         now = now_utc()
         hist_lows = self._history_lows(keys, now)  # 单条聚合查询（在本轮写入前读历史）
+        hist_offers = self._history_offer_rows(keys, now)  # 报价明细（按偏好过滤“近 7 天最低”）
 
         hits_by_query: dict[tuple[str, str], int] = {}
-        marks: list[tuple[int, int, str | None]] = []
+        # (order_id, price, leg, date, flight_no, notified_at)
+        marks: list[tuple[int, int, str | None, str, str, datetime]] = []
         for leg in legs:
             # 同一委托单的多程（往返回程）：前序程已触发时，后续程本轮跳过
             if self._status_of(leg["order_id"]) is not OrderStatus.WATCHING:
@@ -494,11 +508,20 @@ class RealFlightPoller:
             if not eligible:
                 continue
             eligible.sort(key=lambda f: f["price"])
-            candidate = self._pick_candidate(eligible, leg)
+            candidate = self._pick_candidate(eligible, leg, now)
             if candidate is None:
                 continue
             d = candidate["date"]
-            trend: dict = {"hist_low": hist_lows.get((leg["route"], d))}
+            key = (leg["route"], d)
+            offer_rows = hist_offers.get(key) or []
+            if offer_rows:
+                matched_prices = [
+                    int(o.price) for o in offer_rows if offer_matches_leg(o, leg)
+                ]
+                hist_low = min(matched_prices) if matched_prices else None
+            else:
+                hist_low = hist_lows.get(key)  # 旧库无明细时回退快照口径
+            trend: dict = {"hist_low": hist_low}
             if leg["last_leg"] == leg["leg"] and leg["last_price"] is not None:
                 trend["prev_price"] = leg["last_price"]
             seen_nos = {candidate["flight_no"]}
@@ -524,7 +547,16 @@ class RealFlightPoller:
             # 只在事件真的让该单进入 TRIGGERED（生成了决策卡）时记防重，
             # 避免被别的单抢先触发而白白吃掉本单的通知机会
             if self._status_of(leg["order_id"]) is OrderStatus.TRIGGERED:
-                marks.append((leg["order_id"], candidate["price"], leg["leg"]))
+                marks.append(
+                    (
+                        leg["order_id"],
+                        candidate["price"],
+                        leg["leg"],
+                        d,
+                        str(candidate["flight_no"]),
+                        now,
+                    )
+                )
 
         # 快照 + 巡检日志 + 防重标记 合并为一个写事务（一次提交）
         self._persist_poll(results, hits_by_query, marks, now)
@@ -534,6 +566,7 @@ class RealFlightPoller:
 
     def _watching_legs(self) -> list[dict]:
         legs: list[dict] = []
+        today_iso = shanghai_now().date().isoformat()
         with self._session_factory() as session:
             orders = session.scalars(
                 select(DelegationOrder).where(
@@ -546,6 +579,12 @@ class RealFlightPoller:
                 route = cond.get("route")
                 if not route or "-" not in route:
                     continue
+                latest_card = session.scalars(
+                    select(DecisionCard)
+                    .where(DecisionCard.order_id == order.id)
+                    .order_by(DecisionCard.id.desc())
+                    .limit(1)
+                ).first()
                 base = {
                     "order_id": order.id,
                     "budget": order.budget_max,
@@ -560,26 +599,33 @@ class RealFlightPoller:
                     },
                     "last_price": order.last_notified_price,
                     "last_leg": order.last_notified_leg,
+                    "last_at": order.last_notified_at,
+                    "last_date": order.last_notified_date,
+                    "last_flight": order.last_notified_flight,
+                    "last_card_status": latest_card.status.value if latest_card else None,
+                    "cooldown_seconds": self._re_alert_cooldown_seconds,
                 }
-                if (
-                    cond.get("round_trip") == "1"
-                    and cond.get("back_route")
-                    and cond.get("back_date")
-                ):
-                    if cond.get("date"):
+                if is_round_trip(order):
+                    out_date = str(cond.get("date") or "")
+                    back_date = str(cond.get("back_date") or "")
+                    if out_date and out_date >= today_iso and leg_remaining(order, "out") > 0:
                         legs.append(
-                            {**base, "leg": "out", "route": route, "dates": [str(cond["date"])]}
+                            {**base, "leg": "out", "route": route, "dates": [out_date]}
                         )
-                    legs.append(
-                        {
-                            **base,
-                            "leg": "back",
-                            "route": str(cond["back_route"]),
-                            "dates": [str(cond["back_date"])],
-                        }
-                    )
+                    if back_date and back_date >= today_iso and leg_remaining(order, "back") > 0:
+                        legs.append(
+                            {
+                                **base,
+                                "leg": "back",
+                                "route": str(cond.get("back_route") or ""),
+                                "dates": [back_date],
+                            }
+                        )
                     continue
-                dates = self._window_dates(cond)
+                if int(order.quantity or 0) <= 0:
+                    continue
+                # 已过去的日期不再查询（避免把已起飞日期拿去查上游并污染来源健康度）
+                dates = [d for d in self._window_dates(cond) if d >= today_iso]
                 if dates:
                     legs.append({**base, "leg": None, "route": route, "dates": dates})
         return legs
@@ -605,8 +651,29 @@ class RealFlightPoller:
     # ---- 偏好过滤与候选挑选 ----
 
     @staticmethod
-    def _eligible(flight: dict, leg: dict) -> bool:
+    def _is_departed(flight: dict, now_local: datetime | None = None) -> bool:
+        """航班是否已起飞（或日期已过去）：已起飞的航班不能再推荐给用户。"""
+        raw_date = str(flight.get("date") or "")[:10]
+        if not raw_date:
+            return False
+        local_now = now_local or shanghai_now()
+        today_iso = local_now.date().isoformat()
+        if raw_date < today_iso:
+            return True
+        if raw_date > today_iso:
+            return False
+        raw_time = str(flight.get("depart_time") or "")[:5]
+        try:
+            dep_hour, dep_min = (int(x) for x in raw_time.split(":"))
+        except (ValueError, TypeError):
+            return False
+        return (dep_hour, dep_min) <= (local_now.hour, local_now.minute)
+
+    @staticmethod
+    def _eligible(flight: dict, leg: dict, now_local: datetime | None = None) -> bool:
         if not flight.get("flight_no") or flight.get("seats", 0) <= 0:
+            return False
+        if RealFlightPoller._is_departed(flight, now_local):
             return False
         if leg["direct_only"] and flight.get("journey_type") != "直达":
             return False
@@ -618,7 +685,7 @@ class RealFlightPoller:
         airline = str(leg["airline"] or "")
         if airline:
             fa = str(flight.get("airline") or "")
-            if airline not in fa and fa not in airline:
+            if not airline_matches(airline, fa):
                 return False
         pref = leg["time_pref"]
         if pref:
@@ -632,17 +699,41 @@ class RealFlightPoller:
         return True
 
     @staticmethod
-    def _pick_candidate(eligible: list[dict], leg: dict) -> dict | None:
-        """挑预算内最便宜、且比上次通知价更低的航班（同价/更贵不打扰）。"""
+    def _pick_candidate(eligible: list[dict], leg: dict, now: datetime | None = None) -> dict | None:
+        """挑预算内最便宜、且值得再次打扰用户的航班。
+
+        允许再次通知的情形：
+        1. 比上次通知价更低（核心降价场景）；
+        2. 同价但换了航班号/日期（上次那张错过或已售罄后，同预算内的新机会）；
+        3. 上次卡片超时未确认（不是用户主动拒绝）且冷却时间已过，同一报价可再次提醒。
+        用户主动拒绝后同价不重复打扰，只等更低价。
+        """
         budget = leg["budget"]
         in_budget = [f for f in eligible if budget is None or f["price"] <= budget]
         if not in_budget:
             return None
         best = in_budget[0]  # directed: 已按价格升序
         last = leg["last_price"] if leg["last_leg"] == leg["leg"] else None
-        if last is not None and best["price"] >= last:
-            return None
-        return best
+        if last is None:
+            return best
+        if best["price"] < last:
+            return best
+        last_date = leg.get("last_date")
+        last_flight = leg.get("last_flight")
+        changed = False
+        if last_date and str(best.get("date") or "") != str(last_date):
+            changed = True
+        if last_flight and str(best.get("flight_no") or "").upper() != str(last_flight).upper():
+            changed = True
+        if best["price"] <= last and changed:
+            return best
+        if best["price"] == last and str(leg.get("last_card_status") or "") == CardStatus.EXPIRED.value:
+            last_at = leg.get("last_at")
+            current = now or now_utc()
+            cooldown_seconds = float(leg.get("cooldown_seconds") or 0)
+            if last_at is None or (current - last_at).total_seconds() >= cooldown_seconds:
+                return best
+        return None
 
     # ---- 并发查询（窗口 / 多航线） ----
 
@@ -750,11 +841,35 @@ class RealFlightPoller:
             result[key] = lows.get(key)
         return result
 
+    def _history_offer_rows(self, keys, now: datetime) -> dict[tuple[str, str], list]:
+        """近 7 天报价明细按 (route, date) 分组，用于按委托偏好计算“近 7 天最低”。"""
+        grouped: dict[tuple[str, str], list] = {}
+        if not keys:
+            return grouped
+        routes = sorted({route for route, _ in keys})
+        dates = sorted({d for _, d in keys})
+        cutoff = now - timedelta(days=7)
+        with self._session_factory() as session:
+            rows = session.scalars(
+                select(FlightOfferSnapshot).where(
+                    FlightOfferSnapshot.route.in_(routes),
+                    FlightOfferSnapshot.date.in_(dates),
+                    FlightOfferSnapshot.observed_at >= cutoff,
+                    FlightOfferSnapshot.price_basis == self._price_basis,
+                )
+            ).all()
+        wanted = set(keys)
+        for row in rows:
+            key = (row.route, row.date)
+            if key in wanted:
+                grouped.setdefault(key, []).append(row)
+        return grouped
+
     def _persist_poll(
         self,
         results: dict[tuple[str, str], list[dict] | None],
         hits_by_query: dict[tuple[str, str], int],
-        marks: list[tuple[int, int, str | None]],
+        marks: list[tuple[int, int, str | None, str, str, datetime]],
         now: datetime,
     ) -> None:
         """一次事务落库：行情快照 + 报价明细快照 + 巡检日志 + 委托单防重标记。"""
@@ -825,11 +940,14 @@ class RealFlightPoller:
                 session.add_all(offers)
             if logs:
                 session.add_all(logs)
-            for order_id, price, leg in marks:
+            for order_id, price, leg, notify_date, flight_no, notified_at in marks:
                 order = session.get(DelegationOrder, order_id)
                 if order is not None:
                     order.last_notified_price = price
                     order.last_notified_leg = leg
+                    order.last_notified_at = notified_at
+                    order.last_notified_date = notify_date
+                    order.last_notified_flight = flight_no
 
     def _status_of(self, order_id: int) -> OrderStatus | None:
         with self._session_factory() as session:
@@ -926,3 +1044,74 @@ class RealFlightPoller:
             except Exception:  # noqa: BLE001
                 logger.exception("真实盯票巡检异常，本轮跳过")
             await asyncio.sleep(interval_seconds)
+
+    # ---- 免打扰补发前的实时复核 ----
+
+    def revalidate_event(self, event: dict) -> dict | None:
+        """复核一条真实航班暂存事件：重新查价/查余票。
+
+        返回更新后的事件（保留原 event_id，更新价格/余票/链接/查询时间并同步写回事件行）；
+        航班已售罄、已起飞或来源不可用（None）时返回 None，避免早上补发隔夜失效报价。
+        Mock 事件原样返回。
+        """
+        payload = (event or {}).get("payload") or {}
+        if str(payload.get("source_type") or "") != "real":
+            return event
+        route = str(payload.get("route") or "")
+        date = str(payload.get("date") or "")
+        flight_no = str(payload.get("flight_no") or "").upper()
+        if "-" not in route or not date:
+            return event
+        if date < shanghai_now().date().isoformat():
+            return None
+        try:
+            flights = self._query_one(route, date)
+        except Exception:  # noqa: BLE001
+            logger.warning("免打扰补发复核查询失败: %s %s", route, date, exc_info=True)
+            return None
+        if not flights:
+            return None
+        local_now = shanghai_now()
+        matched = None
+        for flight in flights:
+            if str(flight.get("flight_no") or "").upper() != flight_no:
+                continue
+            if int(flight.get("seats") or 0) <= 0:
+                continue
+            if self._is_departed(flight, local_now):
+                continue
+            matched = flight
+            break
+        if matched is None:
+            return None
+        updated_payload = dict(payload)
+        for key in (
+            "price",
+            "seats",
+            "depart_time",
+            "duration_min",
+            "airline",
+            "journey_type",
+            "cabin_class",
+            "dep_airport",
+            "arr_airport",
+            "booking_url",
+            "ticket_price",
+            "airport_fee",
+            "fuel_surcharge",
+        ):
+            if key in matched:
+                updated_payload[key] = matched[key]
+            elif key in ("ticket_price", "airport_fee", "fuel_surcharge"):
+                updated_payload.pop(key, None)
+        updated_payload["checked_at"] = local_now.strftime("%H:%M")
+        # 复核后价格可能变化：去掉基于旧价的趋势理由，避免卡片写错“比上次便宜”
+        updated_payload.pop("trend", None)
+        updated_event = {**event, "payload": updated_payload}
+        with self._session_factory.begin() as session:
+            row = session.scalars(
+                select(MonitorEvent).where(MonitorEvent.event_id == event.get("event_id"))
+            ).one_or_none()
+            if row is not None:
+                row.payload = updated_payload
+        return updated_event

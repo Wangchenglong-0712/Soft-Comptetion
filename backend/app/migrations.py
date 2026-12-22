@@ -67,6 +67,24 @@ def _migrate_audit_chain_hmac_signature(conn: Connection) -> None:
     _add_column_if_missing(conn, "receipt_audit_chain", "signature", "signature VARCHAR(64)")
 
 
+def _migrate_roundtrip_payment_and_notify_tracking(conn: Connection) -> None:
+    """0004：往返分程进度、待付款超时、防重价上下文列（旧库补列，新库跳过）。"""
+    _add_column_if_missing(conn, "delegation_orders", "leg_progress", "leg_progress JSON")
+    _add_column_if_missing(conn, "delegation_orders", "payment_leg", "payment_leg VARCHAR(8)")
+    _add_column_if_missing(
+        conn, "delegation_orders", "payment_deadline_at", "payment_deadline_at DATETIME"
+    )
+    _add_column_if_missing(
+        conn, "delegation_orders", "last_notified_at", "last_notified_at DATETIME"
+    )
+    _add_column_if_missing(
+        conn, "delegation_orders", "last_notified_date", "last_notified_date VARCHAR(16)"
+    )
+    _add_column_if_missing(
+        conn, "delegation_orders", "last_notified_flight", "last_notified_flight VARCHAR(16)"
+    )
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(version=BASELINE_VERSION, name="baseline schema managed by SQLAlchemy models"),
     Migration(
@@ -78,6 +96,11 @@ MIGRATIONS: tuple[Migration, ...] = (
         version="0003_audit_chain_hmac_signature",
         name="receipt audit chain optional HMAC signature",
         apply=_migrate_audit_chain_hmac_signature,
+    ),
+    Migration(
+        version="0004_roundtrip_payment_and_notify_tracking",
+        name="round-trip leg progress + payment deadline + notification dedupe context",
+        apply=_migrate_roundtrip_payment_and_notify_tracking,
     ),
 )
 

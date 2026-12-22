@@ -57,7 +57,7 @@ _RULE_LABELS = {
     "cabin": "舱等",
     "flight_no": "航班号",
 }
-_TIME_LABELS = {"早": "早班", "午": "午间", "晚": "晚班"}
+_TIME_LABELS = {"早": "早班", "午": "午间", "晚": "晚班", "红眼": "凌晨/红眼"}
 _CABIN_CN = {"economy": "经济舱", "business": "商务舱", "first": "头等舱"}
 
 
