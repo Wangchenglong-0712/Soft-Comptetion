@@ -3,7 +3,7 @@
 > 赛题：**AI 融入日常——面向移动终端的系统级智能体验创新**
 > 定位：**等待即服务** 的长事务托管——你只说一次“帮我蹲 X，预算 N，出现先问我”，系统持续监视真实机票价格；条件满足时生成**可执行决策卡**推送到手机，你一键确认后跳转官方渠道自助付款；条件变化自动更新或放弃，所有动作都有可验证回执与审计链。
 
-[![CI](https://github.com/wingwatch/wingwatch/actions/workflows/ci.yml/badge.svg)](.github/workflows/ci.yml)
+[![CI](https://github.com/Wangchenglong-0712/Soft-Comptetion/actions/workflows/ci.yml/badge.svg)](https://github.com/Wangchenglong-0712/Soft-Comptetion/actions/workflows/ci.yml)
 
 | 管理员看板（PC） | 手机决策卡（`/demo` 演示沙箱） |
 |---|---|
@@ -120,7 +120,7 @@ C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\load_probe.py --base-url htt
 - **安全**：生产禁用默认管理员口令；CSP 等安全响应头；`/metrics` 需 `X-Admin-Token`；认证失败独立限流（HTTP/WS）；仅 `TRUSTED_PROXIES` 内代理的 `X-Forwarded-For` 被采信；飞书回调生产环境 fail-closed；页面提示注入防护与回归测试。
 - **隐私/数据生命周期**：每个用户可切换「仅本地 AI」；删除用户覆盖设备令牌/迁移码/outbox/AI 策略；演示重置前自动备份；自动保留期清理（含未被引用的过期事件）；数据库容量指标 `wingwatch_db_size_bytes`。
 - **真实源回归**：`backend/tests/fixtures/` 脱敏 FlyAI/官方下单页固定样例；`scripts/live_probe.py` 与手动工作流 `.github/workflows/live-probe.yml`（默认定时关闭）；`/metrics` 暴露 `wingwatch_source_parse_failures_total`。
-- **性能**：定向单订单刷新 + 去抖合并 + 等待上限；本地轻量压测记录见 [`docs/工程化说明.md`](docs/工程化说明.md)（200 请求/并发 10：0 错误，p50 ≈ 139ms，p95 ≈ 351ms，吞吐 ≈ 53 rps，单机 SQLite 演示规模）。
+- **性能**：定向单订单刷新 + 去抖合并 + 等待上限；本地轻量压测记录见 [`docs/工程化说明.md`](docs/工程化说明.md)（200 请求/并发 10：0 错误，p50 ≈ 139ms，p95 ≈ 351ms，吞吐 ≈ 53 rps；20s 持续压测 1385 请求 0 错误，p50 ≈ 83ms，p95 ≈ 481ms，吞吐 ≈ 68 rps；单机 SQLite 演示规模）。
 
 ## 诚实边界（不夸大）
 

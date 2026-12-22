@@ -54,8 +54,17 @@ async def _run(args) -> dict:
     started = time.perf_counter()
 
     async with httpx.AsyncClient(base_url=args.base_url.rstrip("/"), headers=headers, timeout=30) as client:
+        counter = {"n": 0}
+        deadline = (
+            time.perf_counter() + float(args.duration_seconds)
+            if float(getattr(args, "duration_seconds", 0.0)) > 0
+            else None
+        )
 
-        async def one(index: int) -> None:
+        async def one(index: int | None = None) -> None:
+            if index is None:
+                index = counter["n"]
+                counter["n"] += 1
             method, path = endpoints[index % len(endpoints)]
             async with limiter:
                 t0 = time.perf_counter()
@@ -69,12 +78,22 @@ async def _run(args) -> dict:
                 except Exception as exc:  # noqa: BLE001
                     errors.append(f"{path} -> {exc}")
 
-        await asyncio.gather(*(one(i) for i in range(args.requests)))
+        if deadline is not None:
+
+            async def worker() -> None:
+                while time.perf_counter() < deadline:
+                    await one()
+
+            await asyncio.gather(*(worker() for _ in range(max(1, args.concurrency))))
+        else:
+            await asyncio.gather(*(one(i) for i in range(args.requests)))
     duration = time.perf_counter() - started
     summary = summarize_latencies(latencies)
     return {
         "base_url": args.base_url,
-        "requests": args.requests,
+        "requests": len(latencies),
+        "requested": args.requests,
+        "duration_seconds_target": float(getattr(args, "duration_seconds", 0.0) or 0.0),
         "concurrency": args.concurrency,
         "duration_seconds": round(duration, 2),
         "throughput_rps": round(len(latencies) / duration, 1) if duration > 0 else 0.0,
@@ -89,6 +108,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--base-url", default="http://127.0.0.1:8000")
     parser.add_argument("--requests", type=int, default=300)
     parser.add_argument("--concurrency", type=int, default=12)
+    parser.add_argument(
+        "--duration-seconds",
+        type=float,
+        default=0.0,
+        help="可选：按持续时间持续压测（>0 时忽略 --requests，用于短时长稳定性观察）",
+    )
     parser.add_argument(
         "--admin-token",
         default=os.environ.get("WINGWATCH_ADMIN_TOKEN", "wingwatch-admin"),
