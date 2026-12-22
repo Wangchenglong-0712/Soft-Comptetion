@@ -26,6 +26,7 @@ from app.services.live_mode import is_live_only, is_real_flight_event
 from app.services.notifier import LoggingNotifier, Notifier
 from app.services.receipt_service import record_receipt
 from app.services.text import normalized_match
+from app.services.trip_legs import leg_definitions
 
 logger = logging.getLogger(__name__)
 
@@ -366,15 +367,42 @@ class MonitorEngine:
     def _flight_matches(
         self, order: DelegationOrder, cond: dict, payload: dict
     ) -> bool:
-        """航班事件匹配：日期（单日/窗口/往返两程）+ 航班号限制 + 航线（含回程）。"""
-        if not self._flight_date_ok(cond, str(payload.get("date") or "")):
-            return False
+        """航班事件匹配：日期（单日/窗口/往返/多程各程）+ 航班号限制 + 航线。"""
         wanted = _split_flight_nos(cond.get("flight_no"))
         flight_no = str(payload.get("flight_no") or "")
         if wanted and flight_no.upper() not in wanted:
             return False
-        routes = [r for r in (cond.get("route"), cond.get("back_route")) if r]
+        event_date = str(payload.get("date") or "")
         event_route = str(payload.get("route") or "")
+        payload_leg = str(payload.get("leg") or "")
+        defs = leg_definitions(order)
+        if defs:
+            matched = None
+            if payload_leg:
+                matched = next((d for d in defs if d["id"] == payload_leg), None)
+            if matched is None:
+                for item in defs:
+                    date_ok = (
+                        not event_date
+                        or not item.get("dates")
+                        or event_date in item["dates"]
+                    )
+                    route_ok = (
+                        not event_route or normalized_match(item["route"], event_route)
+                    )
+                    if date_ok and route_ok:
+                        matched = item
+                        break
+            if matched is None:
+                return False
+            if event_date and matched.get("dates") and event_date not in matched["dates"]:
+                return False
+            if event_route and not normalized_match(matched["route"], event_route):
+                return False
+            return True
+        if not self._flight_date_ok(cond, event_date):
+            return False
+        routes = [r for r in (cond.get("route"), cond.get("back_route")) if r]
         if routes and event_route:
             return any(normalized_match(route, event_route) for route in routes)
         # 无航线条件（只按航班号蹲）或事件不带航线：用航班号/目标兜底
@@ -390,7 +418,9 @@ class MonitorEngine:
         start = cond.get("date_start")
         end = cond.get("date_end")
         back = cond.get("back_date")
-        has_any = bool(date or (start and end) or back)
+        back_start = cond.get("back_date_start")
+        back_end = cond.get("back_date_end")
+        has_any = bool(date or (start and end) or back or (back_start and back_end))
         if not has_any:
             return True
         if date and event_date == date:
@@ -398,5 +428,7 @@ class MonitorEngine:
         if start and end and start <= event_date <= end:
             return True
         if back and event_date == back:
+            return True
+        if back_start and back_end and back_start <= event_date <= back_end:
             return True
         return False

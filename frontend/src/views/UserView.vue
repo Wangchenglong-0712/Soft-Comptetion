@@ -100,6 +100,13 @@ function emptyCreateForm() {
     dateStart: addDaysIso(today, 1),
     dateEnd: addDaysIso(today, 7),
     backDate: addDaysIso(date, 3),
+    roundtripWindow: false,
+    backDateStart: addDaysIso(date, 3),
+    backDateEnd: addDaysIso(date, 5),
+    legs: [
+      { origin: '', destination: '', date: addDaysIso(today, 2), budget: '', quantity: '' },
+      { origin: '', destination: '', date: addDaysIso(today, 5), budget: '', quantity: '' },
+    ],
     budget: '',
     quantity: 1,
     timePref: '',
@@ -109,6 +116,9 @@ function emptyCreateForm() {
     flightNo: '',
     arriveBefore: '',
     maxDurationHours: '',
+    minBaggageKg: '',
+    refundable: false,
+    changeable: false,
     quietStart: '',
     quietEnd: '',
     notifyExternal: true,
@@ -123,6 +133,9 @@ function emptyEditForm() {
     dateStart: '',
     dateEnd: '',
     backDate: '',
+    roundtripWindow: false,
+    backDateStart: '',
+    backDateEnd: '',
     budget: '',
     quantity: 1,
     timePref: '',
@@ -132,11 +145,31 @@ function emptyEditForm() {
     flightNo: '',
     arriveBefore: '',
     maxDurationHours: '',
+    minBaggageKg: '',
+    refundable: false,
+    changeable: false,
     quietStart: '',
     quietEnd: '',
     notifyExternal: true,
     validUntil: '',
   }
+}
+
+function addCreateLeg() {
+  if (createForm.legs.length >= 4) return
+  const lastDate = createForm.legs[createForm.legs.length - 1]?.date || localToday()
+  createForm.legs.push({
+    origin: '',
+    destination: '',
+    date: addDaysIso(lastDate, 2),
+    budget: '',
+    quantity: '',
+  })
+}
+
+function removeCreateLeg(index) {
+  if (createForm.legs.length <= 2) return
+  createForm.legs.splice(index, 1)
 }
 
 // 新建委托弹层（表单）
@@ -174,6 +207,16 @@ const pendingCards = computed(() => cards.value.filter((c) => c.status === 'pend
 const pastCards = computed(() => cards.value.filter((c) => c.status !== 'pending'))
 const activeOrders = computed(() => orders.value.filter((o) => ACTIVE.includes(o.status)))
 const finishedOrders = computed(() => orders.value.filter((o) => !ACTIVE.includes(o.status)))
+function paymentLegLabel(po) {
+  const leg = po && po.payment && po.payment.leg
+  if (!leg) return ''
+  const cond = (po && po.conditions) || {}
+  if (leg === 'out') return '去程'
+  if (leg === 'back') return '回程'
+  const idx = Array.isArray(cond.legs) ? cond.legs.findIndex((l) => l.id === leg) : -1
+  return idx >= 0 ? `第${idx + 1}程` : String(leg)
+}
+
 const payOrders = computed(() =>
   orders.value.filter((o) => o.status === 'awaiting_payment' && o.payment)
 )
@@ -768,19 +811,34 @@ function notify(title, body) {
 const createSummary = computed(() => {
   const f = createForm
   const parts = []
-  const origin = f.origin.trim() || '出发地'
-  const dest = f.destination.trim() || '目的地'
-  parts.push(`${origin} → ${dest}`)
-  if (f.tripType === 'roundtrip') {
-    parts.push('往返')
-    parts.push(`去 ${f.date ? formatDate(f.date) : '未选'}`)
-    parts.push(`回 ${f.backDate ? formatDate(f.backDate) : '未选'}`)
-  } else if (f.dateMode === 'window') {
-    parts.push(
-      `${f.dateStart ? formatDate(f.dateStart) : '未选'} 至 ${f.dateEnd ? formatDate(f.dateEnd) : '未选'} 任一天`
-    )
+  if (f.tripType === 'multicity') {
+    for (const [idx, leg] of (f.legs || []).entries()) {
+      parts.push(`第${idx + 1}程 ${leg.origin || '出发'}→${leg.destination || '到达'} ${leg.date ? formatDate(leg.date) : '未选'}`)
+      const bits = []
+      if (leg.budget) bits.push(`¥${leg.budget}`)
+      if (leg.quantity) bits.push(`${leg.quantity}张`)
+      if (bits.length) parts.push(bits.join('/'))
+    }
   } else {
-    parts.push(f.date ? formatDate(f.date) : '未选日期')
+    const origin = f.origin.trim() || '出发地'
+    const dest = f.destination.trim() || '目的地'
+    parts.push(`${origin} → ${dest}`)
+    if (f.tripType === 'roundtrip') {
+      parts.push('往返')
+      if (f.roundtripWindow) {
+        parts.push(`去 ${f.dateStart ? formatDate(f.dateStart) : '未选'}–${f.dateEnd ? formatDate(f.dateEnd) : '未选'} 任一天`)
+        parts.push(`回 ${f.backDateStart ? formatDate(f.backDateStart) : '未选'}–${f.backDateEnd ? formatDate(f.backDateEnd) : '未选'} 任一天`)
+      } else {
+        parts.push(`去 ${f.date ? formatDate(f.date) : '未选'}`)
+        parts.push(`回 ${f.backDate ? formatDate(f.backDate) : '未选'}`)
+      }
+    } else if (f.dateMode === 'window') {
+      parts.push(
+        `${f.dateStart ? formatDate(f.dateStart) : '未选'} 至 ${f.dateEnd ? formatDate(f.dateEnd) : '未选'} 任一天`
+      )
+    } else {
+      parts.push(f.date ? formatDate(f.date) : '未选日期')
+    }
   }
   if (f.timePref) parts.push(TIME_LABEL[f.timePref] || f.timePref)
   if (f.directOnly) parts.push('只看直飞')
@@ -789,12 +847,19 @@ const createSummary = computed(() => {
   if (String(f.flightNo || '').trim()) parts.push(String(f.flightNo).trim().toUpperCase())
   if (f.arriveBefore) parts.push(`${f.arriveBefore} 前到达`)
   if (f.maxDurationHours) parts.push(`全程≤${f.maxDurationHours}小时`)
+  if (f.minBaggageKg !== '' && f.minBaggageKg != null) parts.push(`需托运${f.minBaggageKg}kg`)
+  if (f.refundable) parts.push('可退票')
+  if (f.changeable) parts.push('可改签')
   if (f.quietStart !== '' && f.quietEnd !== '' && f.quietStart != null && f.quietEnd != null) {
     parts.push(`免打扰 ${f.quietStart}–${f.quietEnd} 点`)
   }
   if (f.notifyExternal === false) parts.push('仅站内提醒')
-  parts.push(`${f.quantity || '—'} 张`)
-  parts.push(f.budget !== '' && f.budget != null ? `预算 ¥${f.budget}/张` : '不限预算')
+  if (f.tripType !== 'multicity') {
+    parts.push(`${f.quantity || '—'} 张`)
+    parts.push(f.budget !== '' && f.budget != null ? `预算 ¥${f.budget}/张` : '不限预算')
+  } else {
+    parts.push(f.budget !== '' && f.budget != null ? `默认预算 ¥${f.budget}/张` : '每程默认不限预算')
+  }
   return parts.join(' · ')
 })
 
@@ -834,40 +899,86 @@ function buildCreateSpec() {
   const quantity = parseQuantity(f.quantity)
   const budget = parseBudget(f.budget)
   const validUntil = validUntilToIso(f.validUntil)
-  const origin = f.origin.trim()
-  const destination = f.destination.trim()
-  if (!origin || !destination) throw new Error('请选择或填写出发地和目的地')
-  if (origin === destination) throw new Error('出发地和目的地不能相同')
-  const route = `${origin}-${destination}`
   // live_only：真实模式标记——只接受真实飞猪数据源事件，绝不落到 Mock 演示订单
-  const conditions = { route, live_only: 'true' }
-  let target = route
-  if (f.tripType === 'roundtrip') {
-    if (!f.date) throw new Error('请选择去程日期')
-    if (!f.backDate) throw new Error('请选择回程日期')
-    if (f.date < today) throw new Error('去程日期不能早于今天')
-    if (f.backDate < f.date) throw new Error('回程日期不能早于去程日期')
-    conditions.round_trip = '1'
-    conditions.date = f.date
-    conditions.back_route = `${destination}-${origin}`
-    conditions.back_date = f.backDate
-    target = `${route} 往返`
-  } else if (f.dateMode === 'window') {
-    if (!f.dateStart || !f.dateEnd) throw new Error('请选择日期窗口的最早和最晚出发日')
-    if (f.dateStart < today) throw new Error('最早出发日期不能早于今天')
-    if (f.dateEnd < f.dateStart) throw new Error('最晚出发日期不能早于最早出发日')
-    if (diffDaysIso(f.dateStart, f.dateEnd) + 1 > 14) throw new Error('灵活日期窗口最长 14 天')
-    conditions.date_start = f.dateStart
-    conditions.date_end = f.dateEnd
+  const conditions = { live_only: 'true' }
+  let target = ''
+  let route = ''
+  if (f.tripType === 'multicity') {
+    const rows = Array.isArray(f.legs) ? f.legs : []
+    if (rows.length < 2 || rows.length > 4) throw new Error('多程/缺口程需包含 2–4 程')
+    const legsPayload = []
+    rows.forEach((leg, idx) => {
+      const legLabel = `第${idx + 1}程`
+      const legOrigin = String(leg.origin || '').trim()
+      const legDest = String(leg.destination || '').trim()
+      if (!legOrigin || !legDest) throw new Error(`${legLabel}请填写出发地和目的地`)
+      if (legOrigin === legDest) throw new Error(`${legLabel}出发地和目的地不能相同`)
+      if (!leg.date) throw new Error(`${legLabel}请选择日期`)
+      if (leg.date < today) throw new Error(`${legLabel}日期不能早于今天`)
+      const item = { id: `leg${idx + 1}`, route: `${legOrigin}-${legDest}`, date: leg.date }
+      const legBudget = parseBudget(leg.budget)
+      if (legBudget != null) item.budget_max = String(legBudget)
+      if (leg.quantity !== '' && leg.quantity != null) {
+        const legQty = parseQuantity(leg.quantity)
+        item.quantity = String(legQty)
+      }
+      legsPayload.push(item)
+    })
+    conditions.legs = legsPayload
+    route = legsPayload[0].route
+    conditions.route = route
+    conditions.date = legsPayload[0].date
+    target = `多程 ${legsPayload.map((l) => l.route).join(' / ')}`
   } else {
-    if (!f.date) throw new Error('请选择出发日期')
-    if (f.date < today) throw new Error('出发日期不能早于今天')
-    conditions.date = f.date
+    const origin = f.origin.trim()
+    const destination = f.destination.trim()
+    if (!origin || !destination) throw new Error('请选择或填写出发地和目的地')
+    if (origin === destination) throw new Error('出发地和目的地不能相同')
+    route = `${origin}-${destination}`
+    conditions.route = route
+    target = route
+    if (f.tripType === 'roundtrip') {
+      conditions.round_trip = '1'
+      conditions.back_route = `${destination}-${origin}`
+      if (f.roundtripWindow) {
+        if (!f.dateStart || !f.dateEnd) throw new Error('请选择去程日期窗口的最早和最晚出发日')
+        if (f.dateStart < today) throw new Error('去程最早日期不能早于今天')
+        if (f.dateEnd < f.dateStart) throw new Error('去程最晚日期不能早于最早日期')
+        if (diffDaysIso(f.dateStart, f.dateEnd) + 1 > 14) throw new Error('灵活日期窗口最长 14 天')
+        if (!f.backDateStart || !f.backDateEnd) throw new Error('请选择回程日期窗口的最早和最晚返程日')
+        if (f.backDateStart < f.dateStart) throw new Error('回程日期不能早于去程日期')
+        if (f.backDateEnd < f.backDateStart) throw new Error('回程最晚日期不能早于最早日期')
+        if (diffDaysIso(f.backDateStart, f.backDateEnd) + 1 > 14) throw new Error('灵活日期窗口最长 14 天')
+        conditions.date_start = f.dateStart
+        conditions.date_end = f.dateEnd
+        conditions.back_date_start = f.backDateStart
+        conditions.back_date_end = f.backDateEnd
+      } else {
+        if (!f.date) throw new Error('请选择去程日期')
+        if (!f.backDate) throw new Error('请选择回程日期')
+        if (f.date < today) throw new Error('去程日期不能早于今天')
+        if (f.backDate < f.date) throw new Error('回程日期不能早于去程日期')
+        conditions.date = f.date
+        conditions.back_date = f.backDate
+      }
+      target = `${route} 往返`
+    } else if (f.dateMode === 'window') {
+      if (!f.dateStart || !f.dateEnd) throw new Error('请选择日期窗口的最早和最晚出发日')
+      if (f.dateStart < today) throw new Error('最早出发日期不能早于今天')
+      if (f.dateEnd < f.dateStart) throw new Error('最晚出发日期不能早于最早出发日')
+      if (diffDaysIso(f.dateStart, f.dateEnd) + 1 > 14) throw new Error('灵活日期窗口最长 14 天')
+      conditions.date_start = f.dateStart
+      conditions.date_end = f.dateEnd
+    } else {
+      if (!f.date) throw new Error('请选择出发日期')
+      if (f.date < today) throw new Error('出发日期不能早于今天')
+      conditions.date = f.date
+    }
   }
   const flightNos = parseFlightNos(f.flightNo)
   if (flightNos.length) {
     conditions.flight_no = flightNos.join(',')
-    if (f.tripType !== 'roundtrip') target = `${flightNos[0]} ${route}`
+    if (f.tripType !== 'roundtrip' && f.tripType !== 'multicity') target = `${flightNos[0]} ${route}`
   }
   if (f.timePref) conditions.time_pref = f.timePref
   if (f.directOnly) conditions.direct_only = 'true'
@@ -883,6 +994,13 @@ function buildCreateSpec() {
     if (!Number.isInteger(hours) || hours < 1 || hours > 48) throw new Error('最长总时长请输入 1–48 的整数（小时）')
     conditions.max_duration_hours = String(hours)
   }
+  if (f.minBaggageKg !== '' && f.minBaggageKg != null) {
+    const kg = Number(f.minBaggageKg)
+    if (!Number.isInteger(kg) || kg < 0 || kg > 50) throw new Error('免费托运行李额请输入 0–50 的整数（kg）')
+    conditions.min_checked_baggage_kg = String(kg)
+  }
+  if (f.refundable) conditions.refundable = 'true'
+  if (f.changeable) conditions.changeable = 'true'
   const qs = String(f.quietStart ?? '').trim()
   const qe = String(f.quietEnd ?? '').trim()
   if ((qs !== '' || qe !== '') && (qs === '' || qe === '')) {
@@ -1114,6 +1232,9 @@ function openEdit(order) {
     editForm.dateStart = c.date_start || ''
     editForm.dateEnd = c.date_end || ''
     editForm.backDate = c.back_date || ''
+    editForm.roundtripWindow = isRoundTrip && Boolean(c.back_date_start && c.back_date_end) && !c.date
+    editForm.backDateStart = c.back_date_start || ''
+    editForm.backDateEnd = c.back_date_end || ''
     editForm.timePref = c.time_pref || ''
     editForm.directOnly = c.direct_only === 'true'
     editForm.cabin = c.cabin || ''
@@ -1121,6 +1242,9 @@ function openEdit(order) {
     editForm.flightNo = c.flight_no || ''
     editForm.arriveBefore = c.arrive_before || ''
     editForm.maxDurationHours = c.max_duration_hours || ''
+    editForm.minBaggageKg = c.min_checked_baggage_kg || ''
+    editForm.refundable = c.refundable === 'true'
+    editForm.changeable = c.changeable === 'true'
     editForm.quietStart = c.quiet_start || ''
     editForm.quietEnd = c.quiet_end || ''
     editForm.notifyExternal = c.notify_external !== 'false'
@@ -1144,6 +1268,8 @@ function formatChanges(changes) {
     flight_no: '航班号', valid_until: '有效期', back_date: '回程',
     quiet_start: '免打扰开始', quiet_end: '免打扰结束', notify_external: '站外提醒',
     arrive_before: '最晚到达', max_duration_hours: '最长总时长(小时)',
+    min_checked_baggage_kg: '免费托运行李额(kg)', refundable: '可退票', changeable: '可改签',
+    back_date_start: '回程起始日', back_date_end: '回程结束日',
   }
   const val = (k, v) => {
     if (v === null || v === undefined) return '不限'
@@ -1163,14 +1289,54 @@ function buildEditPatch() {
   const c = order.conditions || {}
   const patch = {}
   const today = localToday()
+  const isMultiLeg = Array.isArray(c.legs) && c.legs.length >= 2
   if (order.category === 'flight') {
-    if (c.round_trip === '1') {
-      if (!editForm.date) throw new Error('请选择去程日期')
-      if (!editForm.backDate) throw new Error('请选择回程日期')
-      if (editForm.date < today) throw new Error('去程日期不能早于今天')
-      if (editForm.backDate < editForm.date) throw new Error('回程日期不能早于去程日期')
-      if (editForm.date !== (c.date || '')) patch.date = editForm.date
-      if (editForm.backDate !== (c.back_date || '')) patch.back_date = editForm.backDate
+    if (isMultiLeg) {
+      // 多程行程的航线/日期请在取消后重新新建；此处仅编辑偏好、预算、通知等条件
+    } else if (c.round_trip === '1') {
+      const origOutWindow = Boolean(!c.date && c.date_start && c.date_end)
+      const origBackWindow = Boolean(!c.back_date && c.back_date_start && c.back_date_end)
+      if (editForm.roundtripWindow) {
+        if (!editForm.dateStart || !editForm.dateEnd) throw new Error('请选择去程日期窗口的最早和最晚出发日')
+        if (editForm.dateStart < today) throw new Error('去程最早日期不能早于今天')
+        if (editForm.dateEnd < editForm.dateStart) throw new Error('去程最晚日期不能早于最早日期')
+        if (diffDaysIso(editForm.dateStart, editForm.dateEnd) + 1 > 14) throw new Error('灵活日期窗口最长 14 天')
+        if (!editForm.backDateStart || !editForm.backDateEnd) throw new Error('请选择回程日期窗口的最早和最晚返程日')
+        if (editForm.backDateStart < editForm.dateStart) throw new Error('回程日期不能早于去程日期')
+        if (editForm.backDateEnd < editForm.backDateStart) throw new Error('回程最晚日期不能早于最早日期')
+        if (diffDaysIso(editForm.backDateStart, editForm.backDateEnd) + 1 > 14) throw new Error('灵活日期窗口最长 14 天')
+        if (!origOutWindow) {
+          patch.date = null
+          patch.date_start = editForm.dateStart
+          patch.date_end = editForm.dateEnd
+        } else {
+          if (editForm.dateStart !== c.date_start) patch.date_start = editForm.dateStart
+          if (editForm.dateEnd !== c.date_end) patch.date_end = editForm.dateEnd
+        }
+        if (!origBackWindow) {
+          patch.back_date = null
+          patch.back_date_start = editForm.backDateStart
+          patch.back_date_end = editForm.backDateEnd
+        } else {
+          if (editForm.backDateStart !== c.back_date_start) patch.back_date_start = editForm.backDateStart
+          if (editForm.backDateEnd !== c.back_date_end) patch.back_date_end = editForm.backDateEnd
+        }
+      } else {
+        if (!editForm.date) throw new Error('请选择去程日期')
+        if (!editForm.backDate) throw new Error('请选择回程日期')
+        if (editForm.date < today) throw new Error('去程日期不能早于今天')
+        if (editForm.backDate < editForm.date) throw new Error('回程日期不能早于去程日期')
+        if (origOutWindow) {
+          patch.date = editForm.date
+          patch.date_start = null
+          patch.date_end = null
+        } else if (editForm.date !== (c.date || '')) patch.date = editForm.date
+        if (origBackWindow) {
+          patch.back_date = editForm.backDate
+          patch.back_date_start = null
+          patch.back_date_end = null
+        } else if (editForm.backDate !== (c.back_date || '')) patch.back_date = editForm.backDate
+      }
     } else {
       const origWindow = Boolean(c.date_start && c.date_end)
       if (editForm.dateMode === 'window') {
@@ -1219,6 +1385,16 @@ function buildEditPatch() {
       if (!Number.isInteger(hours) || hours < 1 || hours > 48) throw new Error('最长总时长请输入 1–48 的整数（小时）')
     }
     if (maxDurRaw !== String(c.max_duration_hours || '')) patch.max_duration_hours = maxDurRaw || null
+    const baggageRaw = editForm.minBaggageKg === '' || editForm.minBaggageKg == null ? '' : String(editForm.minBaggageKg).trim()
+    if (baggageRaw) {
+      const kg = Number(baggageRaw)
+      if (!Number.isInteger(kg) || kg < 0 || kg > 50) throw new Error('免费托运行李额请输入 0–50 的整数（kg）')
+    }
+    if (baggageRaw !== String(c.min_checked_baggage_kg || '')) patch.min_checked_baggage_kg = baggageRaw || null
+    const wantRefundable = editForm.refundable ? 'true' : ''
+    if (wantRefundable !== String(c.refundable || '')) patch.refundable = wantRefundable || null
+    const wantChangeable = editForm.changeable ? 'true' : ''
+    if (wantChangeable !== String(c.changeable || '')) patch.changeable = wantChangeable || null
     const qs = String(editForm.quietStart ?? '').trim()
     const qe = String(editForm.quietEnd ?? '').trim()
     if ((qs !== '' || qe !== '') && (qs === '' || qe === '')) {
@@ -1321,6 +1497,9 @@ function applyDraftSpecToForm(spec) {
   if (c.airline) createForm.airline = String(c.airline)
   if (c.arrive_before) createForm.arriveBefore = String(c.arrive_before)
   if (c.max_duration_hours) createForm.maxDurationHours = String(c.max_duration_hours)
+  if (c.min_checked_baggage_kg) createForm.minBaggageKg = String(c.min_checked_baggage_kg)
+  if (c.refundable === 'true') createForm.refundable = true
+  if (c.changeable === 'true') createForm.changeable = true
   if (c.quiet_start && c.quiet_end) {
     createForm.quietStart = String(c.quiet_start)
     createForm.quietEnd = String(c.quiet_end)
@@ -1975,7 +2154,7 @@ onUnmounted(() => {
           <span class="pay-pill">已帮你锁价</span>
           <span class="pay-amt">¥{{ po.payment.total }}<span class="pay-unit">（{{ po.payment.quantity }} 张）</span></span>
         </div>
-        <p class="pay-tip">{{ po.target }} · 请到飞猪官方页面完成下单并付款（在官方页面提交订单后平台通常会短暂保留座位/价格，以页面为准；AI 不会替你付钱）<template v-if="po.payment.leg"> · {{ po.payment.leg === 'back' ? '回程' : '去程' }}</template><template v-if="po.payment.deadline_local"> · 请在 {{ po.payment.deadline_local }} 前完成付款，超时自动释放回蹲守</template></p>
+        <p class="pay-tip">{{ po.target }} · 请到飞猪官方页面完成下单并付款（在官方页面提交订单后平台通常会短暂保留座位/价格，以页面为准；AI 不会替你付钱）<template v-if="po.payment.leg"> · {{ paymentLegLabel(po) }}</template><template v-if="po.payment.deadline_local"> · 请在 {{ po.payment.deadline_local }} 前完成付款，超时自动释放回蹲守</template></p>
         <p v-if="po.payment.monitor_state && po.payment.monitor_state.notice" class="pay-tip" style="color:#b45309"><b>价格/余票提示：</b>{{ po.payment.monitor_state.notice }}</p>
         <a class="btn green block" :href="po.payment.url" target="_blank" rel="noopener">去飞猪官方付款 →</a>
         <input
@@ -2132,8 +2311,9 @@ onUnmounted(() => {
             <div class="seg">
               <button type="button" :class="{ active: createForm.tripType === 'oneway' }" @click="createForm.tripType = 'oneway'">单程</button>
               <button type="button" :class="{ active: createForm.tripType === 'roundtrip' }" @click="createForm.tripType = 'roundtrip'">往返</button>
+              <button type="button" :class="{ active: createForm.tripType === 'multicity' }" @click="createForm.tripType = 'multicity'">多程/缺口程</button>
             </div>
-            <div class="route-grid">
+            <div v-if="createForm.tripType !== 'multicity'" class="route-grid">
               <div class="field">
                 <label for="f-origin">出发地</label>
                 <input id="f-origin" v-model.trim="createForm.origin" list="city-options" type="text" maxlength="20" placeholder="选择或输入城市" />
@@ -2144,12 +2324,67 @@ onUnmounted(() => {
                 <input id="f-dest" v-model.trim="createForm.destination" list="city-options" type="text" maxlength="20" placeholder="选择或输入城市" />
               </div>
             </div>
+            <div v-else class="form-block" style="padding:0;box-shadow:none">
+              <div v-for="(leg, idx) in createForm.legs" :key="idx" class="leg-row" style="border:1px solid #e5e7eb;border-radius:10px;padding:8px;margin-bottom:8px">
+                <div class="form-block-title">第{{ idx + 1 }}程
+                  <button v-if="createForm.legs.length > 2" type="button" class="link-btn danger" @click="removeCreateLeg(idx)">移除</button>
+                </div>
+                <div class="form-grid two">
+                  <div class="field">
+                    <label :for="`f-leg-origin-${idx}`">出发地</label>
+                    <input :id="`f-leg-origin-${idx}`" v-model.trim="leg.origin" list="city-options" type="text" maxlength="20" placeholder="城市" />
+                  </div>
+                  <div class="field">
+                    <label :for="`f-leg-dest-${idx}`">目的地</label>
+                    <input :id="`f-leg-dest-${idx}`" v-model.trim="leg.destination" list="city-options" type="text" maxlength="20" placeholder="城市" />
+                  </div>
+                  <div class="field">
+                    <label :for="`f-leg-date-${idx}`">日期</label>
+                    <input :id="`f-leg-date-${idx}`" v-model="leg.date" type="date" :min="todayIso" />
+                  </div>
+                  <div class="field">
+                    <label :for="`f-leg-budget-${idx}`">本程单张预算（可选）</label>
+                    <input :id="`f-leg-budget-${idx}`" v-model="leg.budget" type="number" inputmode="numeric" min="1" step="1" placeholder="留空=用默认预算" />
+                  </div>
+                  <div class="field">
+                    <label :for="`f-leg-qty-${idx}`">本程张数（可选）</label>
+                    <input :id="`f-leg-qty-${idx}`" v-model="leg.quantity" type="number" inputmode="numeric" min="1" max="99" step="1" placeholder="留空=用默认数量" />
+                  </div>
+                </div>
+              </div>
+              <button v-if="createForm.legs.length < 4" type="button" class="btn ghost small" @click="addCreateLeg">＋ 添加一程（最多 4 程）</button>
+              <p class="form-hint">缺口程示例：第1程 福州→成都，第2程 西安→福州（不走回头路）。每程可单独设置预算/张数。</p>
+            </div>
           </div>
 
-          <div class="form-block">
+          <div v-if="createForm.tripType !== 'multicity'" class="form-block">
             <div class="form-block-title">日期</div>
             <template v-if="createForm.tripType === 'roundtrip'">
-              <div class="form-grid two">
+              <label class="check-row">
+                <input v-model="createForm.roundtripWindow" type="checkbox" />
+                <span>去程/回程都支持灵活日期窗口（各自最长 14 天，哪天便宜哪天走）</span>
+              </label>
+              <template v-if="createForm.roundtripWindow">
+                <div class="form-grid two">
+                  <div class="field">
+                    <label for="f-start">去程最早日期</label>
+                    <input id="f-start" v-model="createForm.dateStart" type="date" :min="todayIso" />
+                  </div>
+                  <div class="field">
+                    <label for="f-end">去程最晚日期</label>
+                    <input id="f-end" v-model="createForm.dateEnd" type="date" :min="createForm.dateStart || todayIso" />
+                  </div>
+                  <div class="field">
+                    <label for="f-back-start">回程最早日期</label>
+                    <input id="f-back-start" v-model="createForm.backDateStart" type="date" :min="createForm.dateStart || todayIso" />
+                  </div>
+                  <div class="field">
+                    <label for="f-back-end">回程最晚日期</label>
+                    <input id="f-back-end" v-model="createForm.backDateEnd" type="date" :min="createForm.backDateStart || todayIso" />
+                  </div>
+                </div>
+              </template>
+              <div v-else class="form-grid two">
                 <div class="field">
                   <label for="f-date">去程日期</label>
                   <input id="f-date" v-model="createForm.date" type="date" :min="todayIso" />
@@ -2242,8 +2477,16 @@ onUnmounted(() => {
                 <label for="f-duration">最长总时长（小时，可选）</label>
                 <input id="f-duration" v-model="createForm.maxDurationHours" type="number" inputmode="numeric" min="1" max="48" step="1" placeholder="留空 = 不限" />
               </div>
+              <div class="field">
+                <label for="f-baggage">免费托运行李额至少（kg，可选）</label>
+                <input id="f-baggage" v-model="createForm.minBaggageKg" type="number" inputmode="numeric" min="0" max="50" step="1" placeholder="如 20；0 = 需可带手提" />
+              </div>
             </div>
-            <p class="form-hint">当前仅支持中国大陆成人票（不含儿童/婴儿票、行李额与退改签规则）。</p>
+            <div class="check-row" style="gap:16px;flex-wrap:wrap">
+              <label class="check-row" style="margin:0"><input v-model="createForm.refundable" type="checkbox" /><span>要求可退票</span></label>
+              <label class="check-row" style="margin:0"><input v-model="createForm.changeable" type="checkbox" /><span>要求可改签</span></label>
+            </div>
+            <p class="form-hint">当前仅支持中国大陆成人票；行李额/退改签按数据源返回字段过滤，源未返回时设置该条件可能不命中。儿童/婴儿票、国际/港澳台航线暂不支持。</p>
             <label class="check-row">
               <input v-model="createForm.directOnly" type="checkbox" />
               <span>只看直飞（不接受中转）</span>
@@ -2302,14 +2545,38 @@ onUnmounted(() => {
         </div>
         <p class="form-lead">直接调整下面条件，系统只提交你改动的项，不经大模型改写。</p>
         <p v-if="editOrder.category === 'flight'" class="form-hint route-hint">
-          航线：{{ (editOrder.conditions || {}).route }}（如需更换航线或目标，请取消后重新新建）
+          航线：{{ (editOrder.conditions || {}).route }}<template v-if="Array.isArray((editOrder.conditions || {}).legs)">（多程/缺口程行程：日期与各程路线请在取消后重新新建）</template>（如需更换航线或目标，请取消后重新新建）
         </p>
 
         <template v-if="editOrder.category === 'flight'">
-          <div class="form-block">
+          <div v-if="!Array.isArray((editOrder.conditions || {}).legs)" class="form-block">
             <div class="form-block-title">日期</div>
             <template v-if="(editOrder.conditions || {}).round_trip === '1'">
-              <div class="form-grid two">
+              <label class="check-row">
+                <input v-model="editForm.roundtripWindow" type="checkbox" />
+                <span>去程/回程都支持灵活日期窗口（各自最长 14 天）</span>
+              </label>
+              <template v-if="editForm.roundtripWindow">
+                <div class="form-grid two">
+                  <div class="field">
+                    <label for="e-start">去程最早</label>
+                    <input id="e-start" v-model="editForm.dateStart" type="date" :min="todayIso" />
+                  </div>
+                  <div class="field">
+                    <label for="e-end">去程最晚</label>
+                    <input id="e-end" v-model="editForm.dateEnd" type="date" :min="editForm.dateStart || todayIso" />
+                  </div>
+                  <div class="field">
+                    <label for="e-back-start">回程最早</label>
+                    <input id="e-back-start" v-model="editForm.backDateStart" type="date" :min="editForm.dateStart || todayIso" />
+                  </div>
+                  <div class="field">
+                    <label for="e-back-end">回程最晚</label>
+                    <input id="e-back-end" v-model="editForm.backDateEnd" type="date" :min="editForm.backDateStart || todayIso" />
+                  </div>
+                </div>
+              </template>
+              <div v-else class="form-grid two">
                 <div class="field">
                   <label for="e-date">去程日期</label>
                   <input id="e-date" v-model="editForm.date" type="date" :min="todayIso" />
@@ -2392,6 +2659,14 @@ onUnmounted(() => {
                 <label for="e-duration">最长总时长（小时，可选）</label>
                 <input id="e-duration" v-model="editForm.maxDurationHours" type="number" inputmode="numeric" min="1" max="48" step="1" placeholder="留空 = 不限" />
               </div>
+              <div class="field">
+                <label for="e-baggage">免费托运行李额至少（kg，可选）</label>
+                <input id="e-baggage" v-model="editForm.minBaggageKg" type="number" inputmode="numeric" min="0" max="50" step="1" placeholder="留空 = 不限" />
+              </div>
+            </div>
+            <div class="check-row" style="gap:16px;flex-wrap:wrap">
+              <label class="check-row" style="margin:0"><input v-model="editForm.refundable" type="checkbox" /><span>要求可退票</span></label>
+              <label class="check-row" style="margin:0"><input v-model="editForm.changeable" type="checkbox" /><span>要求可改签</span></label>
             </div>
             <label class="check-row">
               <input v-model="editForm.directOnly" type="checkbox" />

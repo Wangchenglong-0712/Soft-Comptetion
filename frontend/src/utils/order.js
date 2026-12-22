@@ -23,9 +23,11 @@ export const CABIN_LABEL = { economy: '经济舱', business: '商务舱', first:
 
 export const CONDITION_ORDER = [
   'route', 'round_trip', 'date', 'date_start', 'date_end',
-  'back_route', 'back_date', 'time_pref', 'direct_only', 'cabin',
+  'back_route', 'back_date', 'back_date_start', 'back_date_end',
+  'time_pref', 'direct_only', 'cabin',
   'airline', 'flight_no', 'arrive_before', 'max_duration_hours',
-  'quiet_start', 'quiet_end', 'notify_external', 'live_only',
+  'min_checked_baggage_kg', 'refundable', 'changeable',
+  'quiet_start', 'quiet_end', 'notify_external', 'live_only', 'legs',
 ]
 
 export const CONDITION_LABEL = {
@@ -36,6 +38,9 @@ export const CONDITION_LABEL = {
   date_end: '日期窗口止',
   back_route: '回程航线',
   back_date: '回程日期',
+  back_date_start: '回程窗口起',
+  back_date_end: '回程窗口止',
+  legs: '多程行程',
   time_pref: '时段偏好',
   direct_only: '只看直飞',
   cabin: '舱等',
@@ -63,12 +68,14 @@ export function formatConditionValue(key, raw) {
   if (key === 'direct_only') return value === 'true' ? '只看直飞' : '不限'
   if (key === 'round_trip') return value === '1' || value === 'true' ? '往返' : value
   if (key === 'live_only') return value === 'true' ? '是（真实飞猪数据）' : value
-  if (key === 'date' || key === 'date_start' || key === 'date_end' || key === 'back_date') {
+  if (key === 'date' || key === 'date_start' || key === 'date_end' || key === 'back_date' || key === 'back_date_start' || key === 'back_date_end') {
     return formatDate(value, '—')
   }
   if (key === 'flight_no') return value.replace(/,/g, '、')
   if (key === 'arrive_before') return `${value} 前到达`
   if (key === 'max_duration_hours') return `全程 ≤${value} 小时`
+  if (key === 'min_checked_baggage_kg') return `免费托运 ≥${value}kg`
+  if (key === 'refundable' || key === 'changeable') return value === 'true' ? '要求' : '不限'
   if (key === 'quiet_start' || key === 'quiet_end') return `${value} 点`
   if (key === 'notify_external') return value === 'false' ? '仅站内提醒' : '允许站外提醒'
   return value
@@ -95,15 +102,27 @@ export function prefParts(c) {
   if (c.flight_no) parts.push(String(c.flight_no).replace(/,/g, '、'))
   if (c.arrive_before) parts.push(`${c.arrive_before} 前到`)
   if (c.max_duration_hours) parts.push(`全程≤${c.max_duration_hours}小时`)
+  if (c.min_checked_baggage_kg) parts.push(`托运≥${c.min_checked_baggage_kg}kg`)
+  if (c.refundable === 'true') parts.push('可退票')
+  if (c.changeable === 'true') parts.push('可改签')
   return parts
 }
 
 export function orderMeta(o) {
   const c = (o && o.conditions) || {}
   const parts = []
-  if (c.round_trip === '1') {
-    parts.push(`去 ${formatDate(c.date, '—')}`)
-    parts.push(`回 ${formatDate(c.back_date, '—')}`)
+  if (Array.isArray(c.legs) && c.legs.length >= 2) {
+    for (const [idx, leg] of c.legs.entries()) {
+      const dates = leg.date
+        ? formatDate(leg.date, '—')
+        : `${formatDate(leg.date_start, '—')}–${formatDate(leg.date_end, '—')}`
+      parts.push(`第${idx + 1}程 ${leg.route || '—'} ${dates}`)
+    }
+  } else if (c.round_trip === '1') {
+    const out = c.date ? formatDate(c.date, '—') : `${formatDate(c.date_start, '—')}–${formatDate(c.date_end, '—')}`
+    const back = c.back_date ? formatDate(c.back_date, '—') : `${formatDate(c.back_date_start, '—')}–${formatDate(c.back_date_end, '—')}`
+    parts.push(`去 ${out}`)
+    parts.push(`回 ${back}`)
   } else if (c.date_start && c.date_end) {
     parts.push(`${formatDate(c.date_start)}–${formatDate(c.date_end)} 任一天`)
   } else if (c.date) {
@@ -129,6 +148,8 @@ export function formatChanges(changes) {
     time_pref: '时段', direct_only: '直飞', cabin: '舱等', airline: '航司', flight_no: '航班号', valid_until: '有效期',
     arrive_before: '最晚到达', max_duration_hours: '最长总时长', quiet_start: '免打扰开始',
     quiet_end: '免打扰结束', notify_external: '站外提醒',
+    min_checked_baggage_kg: '免费托运行李额', refundable: '可退票', changeable: '可改签',
+    back_date_start: '回程窗口起', back_date_end: '回程窗口止', legs: '多程行程',
   }
   return Object.entries(changes || {})
     .map(([k, pair]) => `${label[k] || k} ${fmtChange(k, pair[0])} → ${fmtChange(k, pair[1])}`)

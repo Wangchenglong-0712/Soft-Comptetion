@@ -11,7 +11,7 @@ from enum import Enum
 
 from app.models import DelegationOrder
 from app.services.clock import now_utc
-from app.services.trip_legs import leg_for_event, leg_remaining
+from app.services.trip_legs import leg_budget, leg_for_event, leg_remaining
 
 
 class MatchLevel(str, Enum):
@@ -60,15 +60,20 @@ class RuleEngine:
         if self._now_fn() > order.valid_until:
             violations.append("委托单已过有效期")
 
-        # 3. 预算（单件；订单未设预算或事件无价格则跳过）
+        # 3. 预算（单件；订单未设预算或事件无价格则跳过；多程支持按程预算覆盖）
         price = payload.get("price")
-        if price is not None and order.budget_max is not None:
-            if price > order.budget_max:
-                violations.append(f"超出预算: ¥{price} > 上限 ¥{order.budget_max}")
+        budget_limit = (
+            leg_budget(order, leg_for_event(order, payload))
+            if event.get("source") == "flight"
+            else getattr(order, "budget_max", None)
+        )
+        if price is not None and budget_limit is not None:
+            if price > budget_limit:
+                violations.append(f"超出预算: ¥{price} > 上限 ¥{budget_limit}")
             else:
-                diff = order.budget_max - price
+                diff = budget_limit - price
                 if diff > 0:
-                    reasons.append(f"¥{price}，比你的预算 ¥{order.budget_max} 还低 ¥{diff}")
+                    reasons.append(f"¥{price}，比你的预算 ¥{budget_limit} 还低 ¥{diff}")
                 else:
                     reasons.append(f"¥{price}，正好卡在你的预算内")
 

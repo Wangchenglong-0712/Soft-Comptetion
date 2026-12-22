@@ -8,6 +8,7 @@ from __future__ import annotations
 import base64 as _b64
 import binascii as _binascii
 from datetime import datetime, timezone
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -52,6 +53,8 @@ _ALLOWED_UPDATE_PATCH_KEYS = {
     "time_pref", "direct_only", "cabin", "airline", "flight_no", "route",
     "back_date", "back_route", "round_trip", "arrive_before", "max_duration_hours",
     "quiet_start", "quiet_end", "notify_external",
+    "back_date_start", "back_date_end", "legs", "min_checked_baggage_kg",
+    "refundable", "changeable",
 }
 
 
@@ -98,7 +101,7 @@ class CreateOrderRequest(ParsedOrderSpec):
 
     user_id: str = Field(default="u_demo", min_length=1, max_length=64)
     target: str = Field(min_length=1, max_length=200)
-    conditions: dict[str, str] = Field(default_factory=dict, max_length=30)
+    conditions: dict[str, Any] = Field(default_factory=dict, max_length=30)
     quantity: int | None = Field(default=None, ge=1, le=99)
     budget_max: int | None = Field(default=None, ge=1, le=10_000_000)
     alternatives: list[str] = Field(default_factory=list, max_length=10)
@@ -115,16 +118,18 @@ class CreateOrderRequest(ParsedOrderSpec):
 
     @field_validator("conditions")
     @classmethod
-    def _condition_bounds(cls, value: dict[str, str]) -> dict[str, str]:
+    def _condition_bounds(cls, value: dict[str, Any]) -> dict[str, Any]:
         for key, item in value.items():
-            if len(str(key)) > 40 or len(str(item)) > 200:
+            if len(str(key)) > 40 or len(str(item)) > 2000:
                 raise ValueError("conditions 的键或值过长")
         return value
 
     @model_validator(mode="after")
     def _flight_conditions(self) -> "CreateOrderRequest":
         if self.category is OrderCategory.FLIGHT:
-            validate_flight_conditions(self.conditions or {}, today=shanghai_now().date())
+            self.conditions = validate_flight_conditions(
+                self.conditions or {}, today=shanghai_now().date()
+            )
         return self
 
     @field_validator("valid_until")

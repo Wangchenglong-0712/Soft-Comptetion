@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import DateTime, Index, Integer, String
+from sqlalchemy import Boolean, DateTime, Index, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .base import Base, now_utc
@@ -33,6 +33,15 @@ class FlightOfferSnapshot(Base):
     price: Mapped[int] = mapped_column(Integer, comment="报价（元；口径见 price_basis）")
     price_basis: Mapped[str] = mapped_column(
         String(16), default="final", comment="价格口径：final=含税估算价 / ticket=仅票面价（旧数据）"
+    )
+    baggage_kg: Mapped[int | None] = mapped_column(
+        Integer, nullable=True, comment="免费托运行李额（kg）；未知为空"
+    )
+    refundable: Mapped[bool | None] = mapped_column(
+        Boolean, nullable=True, comment="是否可退票；未知为空"
+    )
+    changeable: Mapped[bool | None] = mapped_column(
+        Boolean, nullable=True, comment="是否可改签；未知为空"
     )
     source: Mapped[str] = mapped_column(String(16), default="real")
     observed_at: Mapped[datetime] = mapped_column(DateTime, default=now_utc, index=True)

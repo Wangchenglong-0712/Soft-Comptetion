@@ -47,14 +47,22 @@ const canEdit = computed(() => CAN_EDIT.includes(props.order.status))
 const canCancel = computed(() => CAN_CANCEL.includes(props.order.status))
 const legProgressText = computed(() => {
   const c = props.order.conditions || {}
-  if (c.round_trip !== '1') return ''
   const p = props.order.leg_progress || {}
+  if (Array.isArray(c.legs) && c.legs.length >= 2) {
+    return c.legs
+      .map((leg, idx) => `第${idx + 1}程已付 ${p[leg.id] || 0}/${leg.quantity || props.order.quantity || 1} 张`)
+      .join(' · ')
+  }
+  if (c.round_trip !== '1') return ''
   return `去程已付 ${p.out || 0} 张 · 回程已付 ${p.back || 0} 张`
 })
 const hasBookedLegs = computed(() => {
   if (props.order.status === 'executed') return true
   const c = props.order.conditions || {}
   const p = props.order.leg_progress || {}
+  if (Array.isArray(c.legs) && c.legs.length >= 2) {
+    return Object.values(p).some((v) => Number(v) > 0)
+  }
   return c.round_trip === '1' && ((p.out || 0) > 0 || (p.back || 0) > 0)
 })
 </script>

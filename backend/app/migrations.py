@@ -85,6 +85,13 @@ def _migrate_roundtrip_payment_and_notify_tracking(conn: Connection) -> None:
     )
 
 
+def _migrate_offer_baggage_refund_columns(conn: Connection) -> None:
+    """0007：报价明细增加行李额/退改签属性（未知为空）。"""
+    _add_column_if_missing(conn, "flight_offer_snapshots", "baggage_kg", "baggage_kg INTEGER")
+    _add_column_if_missing(conn, "flight_offer_snapshots", "refundable", "refundable BOOLEAN")
+    _add_column_if_missing(conn, "flight_offer_snapshots", "changeable", "changeable BOOLEAN")
+
+
 def _migrate_payment_monitor_and_warning(conn: Connection) -> None:
     """0006：待付款期间行情监测状态与到期前催办幂等时间。"""
     _add_column_if_missing(
@@ -134,6 +141,11 @@ MIGRATIONS: tuple[Migration, ...] = (
         version="0006_payment_monitor_and_warning",
         name="awaiting-payment price/link monitoring state + payment warning idempotency",
         apply=_migrate_payment_monitor_and_warning,
+    ),
+    Migration(
+        version="0007_offer_baggage_refund_columns",
+        name="offer snapshot baggage allowance and refund/change flags",
+        apply=_migrate_offer_baggage_refund_columns,
     ),
 )
 

@@ -1,12 +1,18 @@
 """机票委托条件校验（服务端强制，与前端表单保持同一套边界）。
 
-背景：此前日期格式/先后、14 天窗口、航班号正则、往返字段一致性只在前端校验，
-直接调用 API 或旧版自然语言入口可以创建「能落库但永远不生效/被静默截断」的委托。
-本模块提供 ``validate_flight_conditions``，在创建/改单时统一抛出 ValueError（API 映射 422/409）。
+支持：
+- 单程（单日 / 最长 14 天灵活日期窗口）；
+- 往返（去程、回程各自单日或灵活日期窗口，回程航线必须是去程返程）；
+- 多程/缺口程（conditions["legs"]，2–4 程，每程可独立设置日期/窗口、预算上限、数量）；
+- 行李额（min_checked_baggage_kg）与退改签（refundable/changeable）约束；
+- 委托级免打扰与站外提醒开关、最多时长/最晚到达等偏好。
+
+本模块返回规范化后的 conditions，在创建/改单时统一抛出 ValueError（API 映射 422/409）。
 """
 
 from __future__ import annotations
 
+import json
 import re
 from datetime import date as date_cls
 from datetime import timedelta
@@ -16,6 +22,7 @@ from app.services.flight_fees import CITY_COORDS, city_coordinates
 MAX_WINDOW_DAYS = 14
 TIME_PREFS = {"早", "午", "晚", "红眼"}
 CABINS = {"economy", "business", "first"}
+MAX_MULTI_LEGS = 4
 _HHMM_RE = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
 # 仅支持中国大陆通航城市（不含港澳台/国际：税费与时区模型不适用）
 _SUPPORTED_CITY_NAMES = set(CITY_COORDS) - {"香港", "澳门", "台北"}
@@ -49,7 +56,6 @@ def _is_supported_city(name: str) -> bool:
     text = str(name or "").strip()
     if not text or city_coordinates(text) is None:
         return False
-    # 最长前缀匹配到已知城市名，并排除港澳台
     for city in sorted(SUPPORTED_CITIES, key=len, reverse=True):
         if text == city or text.startswith(city):
             return True
@@ -78,21 +84,209 @@ def _validate_flight_nos(raw) -> None:
             raise ValueError(f"航班号格式不对: {token}（示例 MU5108，多个用逗号分隔）")
 
 
-def validate_flight_conditions(conditions: dict | None, *, today: date_cls | None = None) -> None:
-    """校验机票 conditions；不合法抛 ValueError（中文说明）。"""
-    cond = conditions or {}
+def _parse_leg_dates(
+    item: dict, today: date_cls, label: str
+) -> tuple[date_cls | None, date_cls | None, date_cls | None]:
+    """校验一程的日期（单日或窗口），返回 (date, start, end) 的日期对象。"""
+    raw_date = str(item.get("date") or "").strip()
+    raw_start = str(item.get("date_start") or "").strip()
+    raw_end = str(item.get("date_end") or "").strip()
+    has_date = bool(raw_date)
+    has_start = bool(raw_start)
+    has_end = bool(raw_end)
+    if has_date and (has_start or has_end):
+        raise ValueError(f"{label}单日与灵活日期窗口不能同时设置")
+    if has_start != has_end:
+        raise ValueError(f"{label}日期窗口需要同时提供起始日与结束日")
+    if has_date:
+        d = _parse_date(raw_date, f"{label}日期")
+        if d < today:
+            raise ValueError(f"{label}日期不能早于今天")
+        return d, None, None
+    if has_start and has_end:
+        start = _parse_date(raw_start, f"{label}最早日期")
+        end = _parse_date(raw_end, f"{label}最晚日期")
+        if start < today:
+            raise ValueError(f"{label}最早日期不能早于今天")
+        if end < start:
+            raise ValueError(f"{label}最晚日期不能早于最早日期")
+        if (end - start) + timedelta(days=1) > timedelta(days=MAX_WINDOW_DAYS):
+            raise ValueError(f"{label}灵活日期窗口最长 {MAX_WINDOW_DAYS} 天")
+        return None, start, end
+    raise ValueError(f"{label}请选择日期或日期窗口")
+
+
+def _normalize_multi_legs(raw, today: date_cls) -> list[dict]:
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError as exc:
+            raise ValueError("多程 legs 需为 JSON 数组") from exc
+    if not isinstance(raw, list):
+        raise ValueError("多程 legs 需为数组")
+    if not (2 <= len(raw) <= MAX_MULTI_LEGS):
+        raise ValueError(f"多程/缺口程需包含 2–{MAX_MULTI_LEGS} 程")
+    normalized: list[dict] = []
+    used_ids: set[str] = set()
+    for index, item in enumerate(raw):
+        label = f"第{index + 1}程"
+        if not isinstance(item, dict):
+            raise ValueError(f"{label}格式不对")
+        route = str(item.get("route") or "").strip()
+        if not route:
+            raise ValueError(f"{label}缺少航线")
+        _validate_route(route, f"{label}航线")
+        d, start, end = _parse_leg_dates(item, today, label)
+        leg_id = str(item.get("id") or f"leg{index + 1}").strip()
+        if not leg_id or len(leg_id) > 16:
+            raise ValueError(f"{label} id 长度需在 1–16 之间")
+        if leg_id in used_ids:
+            raise ValueError(f"多程 legs 的 id 不能重复: {leg_id}")
+        used_ids.add(leg_id)
+        leg: dict = {"id": leg_id, "route": route}
+        if d is not None:
+            leg["date"] = d.isoformat()
+        else:
+            leg["date_start"] = start.isoformat() if start else ""
+            leg["date_end"] = end.isoformat() if end else ""
+        budget = item.get("budget_max")
+        if budget not in (None, ""):
+            try:
+                budget_int = int(str(budget).strip())
+            except ValueError as exc:
+                raise ValueError(f"{label}预算需为整数") from exc
+            if not (1 <= budget_int <= 10_000_000):
+                raise ValueError(f"{label}预算需在 1–10,000,000 元之间")
+            leg["budget_max"] = str(budget_int)
+        quantity = item.get("quantity")
+        if quantity not in (None, ""):
+            try:
+                qty_int = int(str(quantity).strip())
+            except ValueError as exc:
+                raise ValueError(f"{label}数量需为整数") from exc
+            if not (1 <= qty_int <= 99):
+                raise ValueError(f"{label}数量需在 1–99 之间")
+            leg["quantity"] = str(qty_int)
+        normalized.append(leg)
+    return normalized
+
+
+def validate_flight_conditions(
+    conditions: dict | None, *, today: date_cls | None = None
+) -> dict:
+    """校验并规范化机票 conditions；不合法抛 ValueError（中文说明）。"""
+    cond = dict(conditions or {})
     if today is None:
         from app.services.clock import shanghai_now
 
         today = shanghai_now().date()
 
-    route = str(cond.get("route") or "").strip()
-    flight_no_raw = str(cond.get("flight_no") or "").strip()
-    if route:
-        _validate_route(route, "航线")
-    elif not flight_no_raw:
-        raise ValueError("机票委托需要填写航线（出发城市-到达城市）或指定航班号")
+    # ---------- 多程 / 缺口程 ----------
+    raw_legs = cond.get("legs")
+    if raw_legs not in (None, "", []):
+        legs = _normalize_multi_legs(raw_legs, today)
+        cond["legs"] = legs
+        cond["route"] = legs[0]["route"]
+        first = legs[0]
+        if first.get("date"):
+            cond["date"] = first["date"]
+            cond.pop("date_start", None)
+            cond.pop("date_end", None)
+        else:
+            cond.pop("date", None)
+            cond["date_start"] = first.get("date_start", "")
+            cond["date_end"] = first.get("date_end", "")
+        for stale in (
+            "round_trip",
+            "back_route",
+            "back_date",
+            "back_date_start",
+            "back_date_end",
+        ):
+            cond.pop(stale, None)
+        round_trip = False
+        has_date = bool(cond.get("date"))
+        has_start = bool(cond.get("date_start"))
+        has_end = bool(cond.get("date_end"))
+        route = str(cond["route"])
+    else:
+        cond.pop("legs", None)
+        route = str(cond.get("route") or "").strip()
+        flight_no_raw = str(cond.get("flight_no") or "").strip()
+        if route:
+            _validate_route(route, "航线")
+        elif not flight_no_raw:
+            raise ValueError("机票委托需要填写航线（出发城市-到达城市）或指定航班号")
 
+        round_trip = str(cond.get("round_trip") or "") == "1"
+        has_date = bool(str(cond.get("date") or "").strip())
+        has_start = bool(str(cond.get("date_start") or "").strip())
+        has_end = bool(str(cond.get("date_end") or "").strip())
+
+        if round_trip:
+            if not route:
+                raise ValueError("往返委托需要填写航线")
+            back_route = str(cond.get("back_route") or "").strip()
+            if not back_route:
+                raise ValueError("往返委托需要填写回程航线")
+            origin, dest = _split_route(route)
+            back_origin, back_dest = _validate_route(back_route, "回程航线")
+            if (back_origin, back_dest) != (dest, origin):
+                raise ValueError("回程航线应为去程的返程（目的地-出发地）")
+            out_d, out_s, out_e = _parse_leg_dates(cond, today, "去程")
+            back_view = {
+                "date": cond.get("back_date"),
+                "date_start": cond.get("back_date_start"),
+                "date_end": cond.get("back_date_end"),
+            }
+            back_d, back_s, back_e = _parse_leg_dates(back_view, today, "回程")
+            out_first = out_d or out_s
+            back_first = back_d or back_s
+            if out_first and back_first and back_first < out_first:
+                raise ValueError("回程日期不能早于去程日期")
+            # 规范化：保留各自单日/窗口字段，去掉混杂字段
+            if out_d is not None:
+                cond.pop("date_start", None)
+                cond.pop("date_end", None)
+            else:
+                cond.pop("date", None)
+            if back_d is not None:
+                cond.pop("back_date_start", None)
+                cond.pop("back_date_end", None)
+            else:
+                cond.pop("back_date", None)
+            has_date = bool(cond.get("date"))
+            has_start = bool(cond.get("date_start"))
+            has_end = bool(cond.get("date_end"))
+        else:
+            if cond.get("back_date") or cond.get("back_route") or cond.get(
+                "back_date_start"
+            ) or cond.get("back_date_end"):
+                raise ValueError("仅往返委托可以设置回程日期/回程航线")
+            if has_date:
+                out_date = _parse_date(cond.get("date"), "出发日期")
+                if out_date < today:
+                    raise ValueError("出发日期不能早于今天")
+            if has_start and has_end:
+                start = _parse_date(cond.get("date_start"), "最早出发日期")
+                end = _parse_date(cond.get("date_end"), "最晚出发日期")
+                if start < today:
+                    raise ValueError("最早出发日期不能早于今天")
+                if end < start:
+                    raise ValueError("最晚出发日期不能早于最早出发日期")
+                if (end - start) + timedelta(days=1) > timedelta(days=MAX_WINDOW_DAYS):
+                    raise ValueError(f"灵活日期窗口最长 {MAX_WINDOW_DAYS} 天")
+            if has_date and (has_start or has_end):
+                raise ValueError("单日出发与灵活日期窗口不能同时设置")
+            if has_start != has_end:
+                raise ValueError("日期窗口需要同时提供起始日与结束日")
+            if route and not has_date and not (has_start and has_end):
+                raise ValueError("请选择出发日期或日期窗口")
+
+    # ---------- 公共偏好与约束 ----------
+    flight_no_raw = str(cond.get("flight_no") or "").strip()
+    if not route and not flight_no_raw:
+        raise ValueError("机票委托需要填写航线（出发城市-到达城市）或指定航班号")
     time_pref = str(cond.get("time_pref") or "").strip()
     if time_pref and time_pref not in TIME_PREFS:
         raise ValueError(f"不支持的起飞时段偏好: {time_pref}（可选 早/午/晚/红眼）")
@@ -112,6 +306,15 @@ def validate_flight_conditions(conditions: dict | None, *, today: date_cls | Non
     if arrive_before:
         if not _HHMM_RE.match(arrive_before):
             raise ValueError("最晚到达时间格式应为 HH:MM（24 小时制）")
+    min_baggage = str(cond.get("min_checked_baggage_kg") or "").strip()
+    if min_baggage:
+        if not min_baggage.isdigit() or not (0 <= int(min_baggage) <= 50):
+            raise ValueError("免费托运行李额需为 0–50 的整数（kg）")
+    for flag_key, label in (("refundable", "可退票"), ("changeable", "可改签")):
+        flag_value = str(cond.get(flag_key) or "").strip().lower()
+        if flag_value and flag_value not in ("true", "false", "1", "0"):
+            raise ValueError(f"{label}约束只能是 true 或 false")
+
     # 按委托的通知设置（可选）：免打扰时段（本地小时 0–23，起止需同时配置）与是否允许站外推送
     qs = str(cond.get("quiet_start") or "").strip()
     qe = str(cond.get("quiet_end") or "").strip()
@@ -124,55 +327,4 @@ def validate_flight_conditions(conditions: dict | None, *, today: date_cls | Non
     notify_external = str(cond.get("notify_external") or "").strip().lower()
     if notify_external and notify_external not in ("true", "false", "1", "0"):
         raise ValueError("notify_external 只能是 true 或 false")
-
-    has_date = bool(str(cond.get("date") or "").strip())
-    has_start = bool(str(cond.get("date_start") or "").strip())
-    has_end = bool(str(cond.get("date_end") or "").strip())
-    round_trip = str(cond.get("round_trip") or "") == "1"
-    back_date_raw = str(cond.get("back_date") or "").strip()
-    back_route = str(cond.get("back_route") or "").strip()
-
-    if has_date and (has_start or has_end):
-        raise ValueError("单日出发与灵活日期窗口不能同时设置")
-    if has_start != has_end:
-        raise ValueError("日期窗口需要同时提供起始日与结束日")
-
-    if round_trip:
-        if not has_date or not back_date_raw:
-            raise ValueError("往返委托需要同时填写去程日期与回程日期")
-        if has_start or has_end:
-            raise ValueError("往返暂不支持灵活日期窗口，请先选择单程灵活日期")
-        if not route:
-            raise ValueError("往返委托需要填写航线")
-        out_date = _parse_date(cond.get("date"), "去程日期")
-        back_date = _parse_date(back_date_raw, "回程日期")
-        if out_date < today:
-            raise ValueError("去程日期不能早于今天")
-        if back_date < out_date:
-            raise ValueError("回程日期不能早于去程日期")
-        if not back_route:
-            raise ValueError("往返委托需要填写回程航线")
-        origin, dest = _split_route(route)
-        back_origin, back_dest = _validate_route(back_route, "回程航线")
-        if (back_origin, back_dest) != (dest, origin):
-            raise ValueError("回程航线应为去程的返程（目的地-出发地）")
-    else:
-        if back_date_raw or back_route:
-            raise ValueError("仅往返委托可以设置回程日期/回程航线")
-        if has_date:
-            out_date = _parse_date(cond.get("date"), "出发日期")
-            if out_date < today:
-                raise ValueError("出发日期不能早于今天")
-        if has_start and has_end:
-            start = _parse_date(cond.get("date_start"), "最早出发日期")
-            end = _parse_date(cond.get("date_end"), "最晚出发日期")
-            if start < today:
-                raise ValueError("最早出发日期不能早于今天")
-            if end < start:
-                raise ValueError("最晚出发日期不能早于最早出发日期")
-            if (end - start) + timedelta(days=1) > timedelta(days=MAX_WINDOW_DAYS):
-                raise ValueError(f"灵活日期窗口最长 {MAX_WINDOW_DAYS} 天")
-        if not has_date and not (has_start and has_end) and route:
-            raise ValueError("请选择出发日期或日期窗口")
-    if route and not round_trip and not has_date and not (has_start and has_end):
-        raise ValueError("请选择出发日期或日期窗口")
+    return cond

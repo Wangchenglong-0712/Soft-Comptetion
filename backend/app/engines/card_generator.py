@@ -13,7 +13,12 @@ from app.engines.rule_engine import MatchLevel, RuleResult, event_available_quan
 from app.enums import CardStatus, EventType
 from app.models import DelegationOrder, DecisionCard, MonitorEvent
 from app.services.clock import now_utc
-from app.services.trip_legs import leg_for_event, leg_remaining
+from app.services.trip_legs import (
+    leg_for_event,
+    leg_label,
+    leg_remaining,
+    uses_leg_progress,
+)
 
 _EVENT_TITLE = {
     EventType.REFUND: "退票出现",
@@ -97,12 +102,11 @@ class CardGenerator:
         title = f"{order.target}：{_EVENT_TITLE[event_type]}！"
         if event.get("source") == "flight":
             event_date = payload.get("date")
-            if cond.get("round_trip") and cond.get("back_date"):
-                leg = payload.get("leg")
-                if not leg:
-                    leg = "back" if event_date == cond.get("back_date") else "out"
-                leg_text = "回程" if leg == "back" else "去程"
-                title += f"（{leg_text} {_md(event_date)}）"
+            if uses_leg_progress(order):
+                leg = leg_for_event(order, payload)
+                label = leg_label(order, leg)
+                if label:
+                    title += f"（{label} {_md(event_date)}）"
             elif cond.get("date_start") and cond.get("date_end") and event_date:
                 title += f"（{_md(event_date)} 出发）"
         if rule_result.match_level is MatchLevel.PARTIAL:

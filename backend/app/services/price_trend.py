@@ -20,7 +20,7 @@ from app.services.clock import now_utc, utc_to_local
 from app.services.flight_fees import PRICE_BASIS_FINAL
 from app.services.price_history import load_preferred_offers
 from app.services.real_flight import RealFlightPoller
-from app.services.trip_legs import is_round_trip
+from app.services.trip_legs import is_round_trip, leg_definitions
 
 
 def _order_dates(cond: dict) -> set[str]:
@@ -44,29 +44,41 @@ def _empty(route, days) -> dict:
     return {"route": route, "days": days, "low": None, "latest": None, "points": []}
 
 
-def _build_from_offers(session, order, *, days: int, price_basis: str) -> list[dict] | None:
-    cond = order.conditions or {}
-    route = cond.get("route")
-    cutoff = now_utc() - timedelta(days=days)
-    sources = [load_preferred_offers(
-        session,
-        route=route,
-        dates=_main_dates(cond),
-        since=cutoff,
-        conditions=cond,
-        price_basis=price_basis,
-    )]
+def _leg_queries(order, cond: dict) -> list[tuple[str, list[str]]]:
+    """委托需要查历史行情的 (航线, 日期列表) 集合：多程/往返窗口按程拆开。"""
+    defs = leg_definitions(order)
+    if defs:
+        return [
+            (str(item["route"]), list(item.get("dates") or []))
+            for item in defs
+            if item.get("route") and item.get("dates")
+        ]
+    route = str(cond.get("route") or "")
+    dates = sorted(_main_dates(cond))
     if is_round_trip(order) and cond.get("back_route") and cond.get("back_date"):
-        sources.append(
-            load_preferred_offers(
-                session,
-                route=str(cond["back_route"]),
-                dates=[str(cond["back_date"])],
-                since=cutoff,
-                conditions=cond,
-                price_basis=price_basis,
-            )
+        return [
+            (route, dates),
+            (str(cond["back_route"]), [str(cond["back_date"])]),
+        ]
+    return [(route, dates)] if route else []
+
+
+def _build_from_offers(session, order, cond: dict, *, days: int, price_basis: str) -> list[dict] | None:
+    cutoff = now_utc() - timedelta(days=days)
+    queries = _leg_queries(order, cond)
+    if not queries:
+        return None
+    sources = [
+        load_preferred_offers(
+            session,
+            route=route,
+            dates=dates,
+            since=cutoff,
+            conditions=cond,
+            price_basis=price_basis,
         )
+        for route, dates in queries
+    ]
     if all(source is None for source in sources):
         return None  # 完全没有明细：调用方回退快照
     matched = []
@@ -75,7 +87,7 @@ def _build_from_offers(session, order, *, days: int, price_basis: str) -> list[d
             matched.extend(source)
     if not matched:
         return []
-    # 同一巡检时刻的多个日期/两程报价合并成一个最低点
+    # 同一巡检时刻的多个日期/多程报价合并成一个最低点
     grouped: dict = {}
     for row in matched:
         key = row.observed_at
@@ -98,36 +110,23 @@ def _build_from_offers(session, order, *, days: int, price_basis: str) -> list[d
 
 
 def _build_from_snapshots(session, order, cond: dict, *, days: int, price_basis: str) -> list[dict]:
-    route = cond.get("route")
     cutoff = now_utc() - timedelta(days=days)
-    stmt = select(FlightPriceSnapshot).where(
-        FlightPriceSnapshot.route == route,
-        FlightPriceSnapshot.checked_at >= cutoff,
-        FlightPriceSnapshot.price_basis == price_basis,
-    )
-    wanted_dates = _main_dates(cond)
-    if wanted_dates:
-        stmt = stmt.where(FlightPriceSnapshot.date.in_(sorted(wanted_dates)))
-    rows = list(
-        session.scalars(
-            stmt.where(FlightPriceSnapshot.route == route)
-            .order_by(FlightPriceSnapshot.checked_at.asc(), FlightPriceSnapshot.id.asc())
-        ).all()
-    )
-    if is_round_trip(order) and cond.get("back_route") and cond.get("back_date"):
-        back_rows = list(
+    rows = []
+    for route, dates in _leg_queries(order, cond):
+        if not route or not dates:
+            continue
+        stmt = select(FlightPriceSnapshot).where(
+            FlightPriceSnapshot.route == route,
+            FlightPriceSnapshot.date.in_(sorted(dates)),
+            FlightPriceSnapshot.checked_at >= cutoff,
+            FlightPriceSnapshot.price_basis == price_basis,
+        )
+        rows.extend(
             session.scalars(
-                select(FlightPriceSnapshot)
-                .where(
-                    FlightPriceSnapshot.route == str(cond["back_route"]),
-                    FlightPriceSnapshot.date == str(cond["back_date"]),
-                    FlightPriceSnapshot.checked_at >= cutoff,
-                    FlightPriceSnapshot.price_basis == price_basis,
-                )
-                .order_by(FlightPriceSnapshot.checked_at.asc(), FlightPriceSnapshot.id.asc())
+                stmt.order_by(FlightPriceSnapshot.checked_at.asc(), FlightPriceSnapshot.id.asc())
             ).all()
         )
-        rows = sorted(rows + back_rows, key=lambda r: (r.checked_at, r.id))
+    rows = sorted(rows, key=lambda r: (r.checked_at, r.id))
     return [
         {
             "date": row.date,
@@ -148,12 +147,11 @@ def build_price_trend(
 ) -> dict:
     """返回近 days 天该委托单的偏好匹配行情序列（时间升序）。"""
     cond = order.conditions or {}
-    route = cond.get("route")
-    empty = _empty(route, days)
-    if order.category is not OrderCategory.FLIGHT or not route:
+    empty = _empty(cond.get("route"), days)
+    if order.category is not OrderCategory.FLIGHT or not cond.get("route"):
         return empty
 
-    offer_points = _build_from_offers(session, order, days=days, price_basis=price_basis)
+    offer_points = _build_from_offers(session, order, cond, days=days, price_basis=price_basis)
     if offer_points is not None:
         points = offer_points
     else:
@@ -161,7 +159,7 @@ def build_price_trend(
     if not points:
         return empty
     return {
-        "route": route,
+        "route": cond.get("route"),
         "days": days,
         "low": min(p["min_price"] for p in points),
         "latest": points[-1]["min_price"],

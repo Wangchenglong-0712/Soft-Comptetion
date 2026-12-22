@@ -69,6 +69,15 @@ def _airline_matches(want: str, got: str) -> bool:
     return airline_matches(want, got)
 
 
+def _flag_matches(preference, actual) -> bool:
+    text = str(preference or "").strip().lower()
+    if text not in ("true", "false"):
+        return True
+    if actual is None:
+        return False
+    return bool(actual) == (text == "true")
+
+
 def _pref_matches(
     *,
     direct_only: bool,
@@ -81,7 +90,30 @@ def _pref_matches(
     airline_name: str,
     depart_time: str,
     flight_no: str,
+    baggage_kg=None,
+    refundable=None,
+    changeable=None,
+    min_baggage_kg=None,
+    require_refundable=None,
+    require_changeable=None,
 ) -> bool:
+    if min_baggage_kg:
+        try:
+            need = int(min_baggage_kg)
+        except (TypeError, ValueError):
+            need = 0
+        if need > 0:
+            if baggage_kg is None:
+                return False
+            try:
+                if int(baggage_kg) < need:
+                    return False
+            except (TypeError, ValueError):
+                return False
+    if not _flag_matches(require_refundable, refundable):
+        return False
+    if not _flag_matches(require_changeable, changeable):
+        return False
     if direct_only and journey_type != "直达":
         return False
     cabin_cn = CABIN_CN.get(str(cabin or ""))
@@ -125,6 +157,12 @@ def offer_matches_conditions(offer, conditions: dict | None) -> bool:
         airline_name=str(getattr(offer, "airline", "") or ""),
         depart_time=str(getattr(offer, "depart_time", "") or ""),
         flight_no=str(getattr(offer, "flight_no", "") or ""),
+        baggage_kg=getattr(offer, "baggage_kg", None),
+        refundable=getattr(offer, "refundable", None),
+        changeable=getattr(offer, "changeable", None),
+        min_baggage_kg=cond.get("min_checked_baggage_kg"),
+        require_refundable=cond.get("refundable"),
+        require_changeable=cond.get("changeable"),
     )
 
 
@@ -144,6 +182,12 @@ def offer_matches_leg(offer, leg: dict) -> bool:
         airline_name=str(getattr(offer, "airline", "") or ""),
         depart_time=str(getattr(offer, "depart_time", "") or ""),
         flight_no=str(getattr(offer, "flight_no", "") or ""),
+        baggage_kg=getattr(offer, "baggage_kg", None),
+        refundable=getattr(offer, "refundable", None),
+        changeable=getattr(offer, "changeable", None),
+        min_baggage_kg=leg.get("min_checked_baggage_kg"),
+        require_refundable=leg.get("refundable"),
+        require_changeable=leg.get("changeable"),
     )
 
 

@@ -33,6 +33,8 @@ _EDITABLE_CONDITION_KEYS = {
     "date", "date_start", "date_end", "time_pref", "direct_only", "cabin",
     "airline", "flight_no", "route", "back_date", "back_route", "round_trip",
     "arrive_before", "max_duration_hours", "quiet_start", "quiet_end", "notify_external",
+    "back_date_start", "back_date_end", "legs", "min_checked_baggage_kg",
+    "refundable", "changeable",
 }
 
 
@@ -104,10 +106,33 @@ class OrderService:
 
     @staticmethod
     def _date_sig(cond: dict) -> tuple | None:
-        """日期签名：往返 / 窗口 / 单日；无日期为 None。"""
+        """行程签名：多程 / 往返 / 窗口 / 单日；无日期为 None。"""
         cond = cond or {}
+        raw_legs = cond.get("legs")
+        if isinstance(raw_legs, list) and len(raw_legs) >= 2:
+            sig = []
+            for item in raw_legs:
+                if not isinstance(item, dict):
+                    continue
+                sig.append(
+                    (
+                        str(item.get("route") or ""),
+                        str(item.get("date") or ""),
+                        str(item.get("date_start") or ""),
+                        str(item.get("date_end") or ""),
+                    )
+                )
+            return ("legs", tuple(sig)) if sig else None
         if str(cond.get("round_trip") or "") == "1":
-            return ("rt", str(cond.get("date") or ""), str(cond.get("back_date") or ""))
+            out_sig = (
+                str(cond.get("date") or "")
+                or f"{cond.get('date_start') or ''}~{cond.get('date_end') or ''}"
+            )
+            back_sig = (
+                str(cond.get("back_date") or "")
+                or f"{cond.get('back_date_start') or ''}~{cond.get('back_date_end') or ''}"
+            )
+            return ("rt", out_sig, back_sig)
         if cond.get("date"):
             return ("d", str(cond["date"]))
         if cond.get("date_start") and cond.get("date_end"):
@@ -119,8 +144,10 @@ class OrderService:
         """两张委托日期是否重叠：单日落在窗口内也算重复（堵住「单日+覆盖它的窗口」双蹲漏洞）。"""
         if a is None or b is None:
             return a is None and b is None
+        if a[0] == "legs" or b[0] == "legs":
+            return a == b
         if a[0] == "rt" or b[0] == "rt":
-            return a == b  # 往返只按完整去/回日期判重，不同日期属于合理需求
+            return a == b  # 往返按完整去/回日期（或窗口）判重
         if a[0] == "d" and b[0] == "w":
             return b[1] <= a[1] <= b[2]
         if a[0] == "w" and b[0] == "d":
@@ -233,6 +260,17 @@ class OrderService:
                 if key not in _EDITABLE_CONDITION_KEYS:
                     continue
                 old = conditions.get(key)
+                if key == "legs":
+                    if value is None:
+                        if old is not None:
+                            conditions.pop(key, None)
+                            changes[key] = [old, None]
+                            cond_changed = True
+                    elif old != value:
+                        conditions[key] = value
+                        changes[key] = [old, value]
+                        cond_changed = True
+                    continue
                 if value is None:
                     if old is not None:
                         conditions.pop(key, None)
@@ -252,7 +290,9 @@ class OrderService:
 
             if order.category.value == "flight":
                 try:
-                    validate_flight_conditions(order.conditions or {}, today=shanghai_now().date())
+                    order.conditions = validate_flight_conditions(
+                        order.conditions or {}, today=shanghai_now().date()
+                    )
                 except ValueError as exc:
                     raise OrderEditError(str(exc)) from exc
 

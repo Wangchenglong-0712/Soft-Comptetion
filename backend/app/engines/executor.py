@@ -1,4 +1,4 @@
-"""执行器：用户一键确认后，只走官方渠道完成预订（设计方案 §4.2）。
+﻿"""执行器：用户一键确认后，只走官方渠道完成预订（设计方案 §4.2）。
 
 关键设计：
 - 执行以**事件 payload**为准（场次/日期/航班号），不是委托单的模糊目标；
@@ -23,9 +23,9 @@ from app.services.receipt_service import record_receipt
 from app.services.trip_legs import (
     add_leg_payment,
     all_legs_fulfilled,
-    is_round_trip,
     leg_for_event,
     leg_remaining,
+    uses_leg_progress,
 )
 
 logger = logging.getLogger(__name__)
@@ -176,7 +176,7 @@ class Executor:
                         },
                     )
                     booking_dict = _booking_out(booking)
-                    if is_round_trip(order):
+                    if uses_leg_progress(order):
                         add_leg_payment(order, leg, card.quantity)
                         remaining = leg_remaining(order, leg)
                         if remaining > 0:
@@ -280,7 +280,7 @@ class Executor:
                     **({"leg": leg} if leg else {}),
                 },
             )
-            if is_round_trip(order):
+            if uses_leg_progress(order):
                 add_leg_payment(order, leg, locked_qty)
                 remaining_current = leg_remaining(order, leg)
                 if remaining_current > 0:

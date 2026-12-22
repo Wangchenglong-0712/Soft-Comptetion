@@ -145,6 +145,13 @@ def _md(date_str: str | None) -> str:
 def _routes(scenario: Scenario) -> list[str]:
     cond = scenario.conditions or {}
     routes: list[str] = []
+    raw_legs = cond.get("legs")
+    if isinstance(raw_legs, list):
+        for item in raw_legs:
+            if isinstance(item, dict) and item.get("route"):
+                value = str(item["route"]).strip()
+                if value and value not in routes:
+                    routes.append(value)
     for raw in (cond.get("route"), cond.get("back_route")):
         if raw:
             value = str(raw).strip()
@@ -165,8 +172,25 @@ def _date_in_base_conditions(cond: dict, date_str: str) -> bool:
 
 
 def _route_date_status(cond: dict, target: str, cand: HistoryCandidate) -> tuple[bool, bool]:
-    """返回 (route_matches, date_allowed)；回程按 back_route + back_date 单独判定。"""
+    """返回 (route_matches, date_allowed)；多程/往返按各程航线+日期分别判定。"""
     cond = cond or {}
+    raw_legs = cond.get("legs")
+    if isinstance(raw_legs, list) and len(raw_legs) >= 2:
+        for item in raw_legs:
+            if not isinstance(item, dict):
+                continue
+            if str(item.get("route") or "") != cand.route:
+                continue
+            if item.get("date"):
+                if cand.date == str(item["date"]):
+                    return True, True
+                continue
+            start, end = item.get("date_start"), item.get("date_end")
+            if start and end and str(start) <= cand.date <= str(end):
+                return True, True
+            if not start and not end:
+                return True, True
+        return False, False
     main_route = str(cond.get("route") or "").strip()
     if not main_route and target and "-" in target:
         main_route = target.strip()
@@ -175,6 +199,9 @@ def _route_date_status(cond: dict, target: str, cand: HistoryCandidate) -> tuple
         back_date = cond.get("back_date")
         if back_date:
             return True, cand.date == str(back_date)
+        start, end = cond.get("back_date_start"), cond.get("back_date_end")
+        if start and end:
+            return True, str(start) <= cand.date <= str(end)
         return True, True
     if main_route and cand.route == main_route:
         return True, _date_in_base_conditions(cond, cand.date)

@@ -52,7 +52,13 @@ from app.services.city_adcode import route_destination_adcode
 from app.services.clock import now_utc, shanghai_now, utc_to_local
 from app.services.price_history import airline_matches, offer_matches_leg
 from app.services.receipt_service import record_receipt
-from app.services.trip_legs import is_round_trip, leg_remaining
+from app.services.trip_legs import (
+    leg_budget,
+    leg_definition,
+    leg_definitions,
+    leg_remaining,
+    uses_leg_progress,
+)
 from app.services.flight_fees import (
     PRICE_BASIS_FINAL,
     PRICE_BASIS_TICKET,
@@ -92,6 +98,35 @@ def _to_minutes(value) -> int | None:
 def segment_dep_time(seg: dict) -> str:
     """兼容不同字段名的起飞时间（FlyAI 不同版本可能返回 departDateTime/segDepartTime）。"""
     return str(seg.get("departDateTime") or seg.get("departTime") or "")
+
+
+def _to_bool(value) -> bool | None:
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return None
+    text = str(value).strip().lower()
+    if text in ("true", "1", "yes", "y", "是", "可", "允许"):
+        return True
+    if text in ("false", "0", "no", "n", "否", "不可", "不允许"):
+        return False
+    return None
+
+
+def _parse_baggage_kg(value) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return max(0, int(value))
+    text = str(value).strip().lower()
+    if not text:
+        return None
+    if text in ("无", "none", "no", "0", "0kg"):
+        return 0
+    digits = "".join(ch for ch in text if ch.isdigit())
+    if digits:
+        return int(digits)
+    return None
 
 
 class FlyAISource:
@@ -174,6 +209,19 @@ class FlyAISource:
         if ticket_price is None or ticket_price <= 0:
             return None
         # 含税估算：FlyAI 只返回票面价；按航段累加机场建设费与燃油附加费（中转每段各计一次）
+        baggage_raw = (
+            item.get("baggageWeight")
+            or item.get("baggage")
+            or seg.get("baggage")
+            or seg.get("freeBaggage")
+        )
+        baggage_kg = _parse_baggage_kg(baggage_raw)
+        refundable = _to_bool(
+            item.get("refundable", seg.get("refundable", item.get("canRefund")))
+        )
+        changeable = _to_bool(
+            item.get("changeable", seg.get("changeable", item.get("canChange")))
+        )
         fee_segments = [
             (
                 s.get("depCityName") or s.get("depStationName"),
@@ -234,6 +282,9 @@ class FlyAISource:
             "duration_min": duration_min,
             "stops": max(0, len(segments) - 1),
             "layover_min": layover_min,
+            "baggage_kg": baggage_kg,
+            "refundable": refundable,
+            "changeable": changeable,
             "dep_airport": str(
                 seg.get("depStationName") or seg.get("depAirportName") or ""
             ),
@@ -331,6 +382,23 @@ class HttpFlightSource:
             ticket_out = airport_fee = fuel = None
         if price <= 0:
             return None
+        refundable = _to_bool(
+            self._first(item, "refundable", "canRefund", "isRefundable", "refund")
+        )
+        changeable = _to_bool(
+            self._first(item, "changeable", "canChange", "isChangeable", "change")
+        )
+        baggage_kg = _parse_baggage_kg(
+            self._first(
+                item,
+                "baggage_kg",
+                "baggageKg",
+                "free_baggage_kg",
+                "freeBaggageKg",
+                "baggageWeight",
+                "baggage",
+            )
+        )
         duration_min = _to_int(self._first(item, "duration_min", "duration", "totalDuration")) or 0
         stops_raw = self._first(item, "stops", "stop_count")
         if stops_raw is None:
@@ -363,6 +431,9 @@ class HttpFlightSource:
             "duration_min": duration_min,
             "stops": stops,
             "layover_min": _to_int(self._first(item, "layover_min", "layoverMin")),
+            "baggage_kg": baggage_kg,
+            "refundable": refundable,
+            "changeable": changeable,
             "dep_airport": origin,
             "arr_airport": dest,
             "booking_url": str(self._first(item, "booking_url", "bookingUrl", "jumpUrl") or ""),
@@ -730,8 +801,9 @@ class RealFlightPoller:
             ).all()
             for order in orders:
                 cond = order.conditions or {}
-                route = cond.get("route")
-                if not route or "-" not in route:
+                defs = leg_definitions(order)
+                route = cond.get("route") or (defs[0]["route"] if defs else None)
+                if not route or "-" not in str(route):
                     continue
                 awaiting_payment = order.status is OrderStatus.AWAITING_PAYMENT
                 latest_card = session.scalars(
@@ -747,7 +819,7 @@ class RealFlightPoller:
                         payment_payload = event_row.payload or {}
                 base = {
                     "order_id": order.id,
-                    "budget": order.budget_max,
+                    "budget": leg_budget(order, defs[0]["id"] if defs else None),
                     "direct_only": cond.get("direct_only") == "true",
                     "cabin": cond.get("cabin"),
                     "airline": cond.get("airline"),
@@ -766,29 +838,21 @@ class RealFlightPoller:
                     "cooldown_seconds": self._re_alert_cooldown_seconds,
                     "arrive_before": cond.get("arrive_before"),
                     "max_duration_hours": cond.get("max_duration_hours"),
+                    "min_checked_baggage_kg": cond.get("min_checked_baggage_kg"),
+                    "refundable": cond.get("refundable"),
+                    "changeable": cond.get("changeable"),
                     "awaiting_payment": awaiting_payment,
                     "payment_offer": None,
                 }
                 if awaiting_payment:
                     # 待付款期间继续盯这一程：跟踪用户正在付款的报价（价格/余票/官方链接）
-                    if is_round_trip(order):
-                        pay_leg = order.payment_leg or "out"
-                        pay_route = str(
-                            payment_payload.get("route")
-                            or (
-                                cond.get("back_route")
-                                if pay_leg == "back"
-                                else cond.get("route")
-                            )
-                            or ""
-                        )
+                    if defs:
+                        pay_leg = order.payment_leg or defs[0]["id"]
+                        pdef = leg_definition(order, pay_leg) or defs[0]
+                        pay_route = str(payment_payload.get("route") or pdef["route"])
                         pay_date = str(
                             payment_payload.get("date")
-                            or (
-                                cond.get("back_date")
-                                if pay_leg == "back"
-                                else cond.get("date")
-                            )
+                            or ((pdef.get("dates") or [""])[0])
                             or ""
                         )
                     else:
@@ -823,6 +887,7 @@ class RealFlightPoller:
                     legs.append(
                         {
                             **base,
+                            "budget": leg_budget(order, pay_leg),
                             "leg": pay_leg,
                             "route": pay_route,
                             "dates": [pay_date],
@@ -830,20 +895,21 @@ class RealFlightPoller:
                         }
                     )
                     continue
-                if is_round_trip(order):
-                    out_date = str(cond.get("date") or "")
-                    back_date = str(cond.get("back_date") or "")
-                    if out_date and out_date >= today_iso and leg_remaining(order, "out") > 0:
-                        legs.append(
-                            {**base, "leg": "out", "route": route, "dates": [out_date]}
-                        )
-                    if back_date and back_date >= today_iso and leg_remaining(order, "back") > 0:
+                if defs:
+                    for item in defs:
+                        leg_route = str(item["route"])
+                        leg_dates = [d for d in item.get("dates") or [] if d >= today_iso]
+                        if not leg_route or "-" not in leg_route or not leg_dates:
+                            continue
+                        if leg_remaining(order, item["id"]) <= 0:
+                            continue
                         legs.append(
                             {
                                 **base,
-                                "leg": "back",
-                                "route": str(cond.get("back_route") or ""),
-                                "dates": [back_date],
+                                "budget": leg_budget(order, item["id"]),
+                                "leg": item["id"],
+                                "route": leg_route,
+                                "dates": leg_dates,
                             }
                         )
                     continue
@@ -1118,6 +1184,17 @@ class RealFlightPoller:
                     arrival_total = None
                 if arrival_total is not None and arrival_total > deadline:
                     return False
+        min_baggage = _to_int(leg.get("min_checked_baggage_kg"))
+        if min_baggage and min_baggage > 0:
+            actual_baggage = _to_int(flight.get("baggage_kg"))
+            if actual_baggage is None or actual_baggage < min_baggage:
+                return False
+        for flag in ("refundable", "changeable"):
+            preference = str(leg.get(flag) or "").strip().lower()
+            if preference in ("true", "false"):
+                actual = flight.get(flag)
+                if actual is None or bool(actual) != (preference == "true"):
+                    return False
         pref = leg["time_pref"]
         if pref:
             lo, hi = _TIME_WINDOWS.get(pref, (0, 24))
@@ -1346,6 +1423,7 @@ class RealFlightPoller:
                     offer_no = str(flight.get("flight_no") or "")
                     if offer_price is None or offer_price <= 0 or not offer_no:
                         continue
+                    baggage_raw = _parse_baggage_kg(flight.get("baggage_kg"))
                     offers.append(
                         FlightOfferSnapshot(
                             route=route,
@@ -1358,6 +1436,9 @@ class RealFlightPoller:
                             seats=_to_int(flight.get("seats")),
                             price=offer_price,
                             price_basis=self._price_basis,
+                            baggage_kg=baggage_raw,
+                            refundable=flight.get("refundable"),
+                            changeable=flight.get("changeable"),
                             source="real",
                             observed_at=now,
                         )
@@ -1438,6 +1519,9 @@ class RealFlightPoller:
             "stops": flight.get("stops"),
             "layover_min": flight.get("layover_min"),
             "segments": flight.get("segments") or [],
+            "baggage_kg": flight.get("baggage_kg"),
+            "refundable": flight.get("refundable"),
+            "changeable": flight.get("changeable"),
             "airline": flight["airline"],
             "journey_type": flight.get("journey_type") or "",
             "cabin_class": flight.get("cabin_class") or "",
@@ -1453,6 +1537,9 @@ class RealFlightPoller:
                     "arr_time": c.get("arr_time") or "",
                     "duration_min": c.get("duration_min") or 0,
                     "stops": c.get("stops"),
+                    "baggage_kg": c.get("baggage_kg"),
+                    "refundable": c.get("refundable"),
+                    "changeable": c.get("changeable"),
                     "price": c["price"],
                     "seats": c["seats"],
                     "airline": c.get("airline") or "",
@@ -1565,6 +1652,9 @@ class RealFlightPoller:
             "ticket_price",
             "airport_fee",
             "fuel_surcharge",
+            "baggage_kg",
+            "refundable",
+            "changeable",
         ):
             if key in matched:
                 updated_payload[key] = matched[key]

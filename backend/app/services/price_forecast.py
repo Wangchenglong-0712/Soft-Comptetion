@@ -22,7 +22,7 @@ from app.services.flight_fees import PRICE_BASIS_FINAL
 from app.services.local_ai import LocalAIEngine
 from app.services.price_history import load_preferred_offers
 from app.services.price_trend import _main_dates
-from app.services.trip_legs import is_round_trip, leg_remaining
+from app.services.trip_legs import leg_definitions, leg_remaining
 
 logger = logging.getLogger(__name__)
 
@@ -158,24 +158,36 @@ class PriceForecastService:
             if order.category.value != "flight":
                 raise PriceForecastError("仅机票委托支持 AI 价格预测")
             cond = order.conditions or {}
-            # 往返单：去程已付款后，预测对象切到仍在蹲守的回程航线/日期
+            # 往返回程 / 多程：预测对象切到仍在蹲守的下一程航线与日期（支持灵活日期窗口）
             selected_cond = cond
-            if is_round_trip(order) and leg_remaining(order, "out") <= 0:
-                if cond.get("back_route") and cond.get("back_date"):
-                    selected_cond = {
-                        **cond,
-                        "route": cond.get("back_route"),
-                        "date": cond.get("back_date"),
-                    }
+            defs = leg_definitions(order)
+            if defs:
+                next_leg = next(
+                    (d for d in defs if leg_remaining(order, d["id"]) > 0), defs[-1]
+                )
+                selected_cond = {**cond, "route": next_leg["route"]}
+                if next_leg.get("date"):
+                    selected_cond["date"] = next_leg["date"]
+                    selected_cond.pop("date_start", None)
+                    selected_cond.pop("date_end", None)
+                else:
+                    selected_cond.pop("date", None)
+                    selected_cond["date_start"] = next_leg.get("date_start") or ""
+                    selected_cond["date_end"] = next_leg.get("date_end") or ""
+                if next_leg.get("dates"):
+                    selected_cond["_forecast_dates"] = list(next_leg["dates"])
             route = selected_cond.get("route")
             if not route:
                 return self._empty_report(order, "委托单缺少航线信息，无法做价格预测")
             cutoff = self._now_fn() - timedelta(days=self._history_days)
+            wanted_dates = selected_cond.get("_forecast_dates") or sorted(
+                _main_dates(selected_cond)
+            )
             # 优先使用报价明细：按委托偏好（直飞/舱等/航司/时段）过滤，避免拿经济舱/中转价预测商务舱
             offers = load_preferred_offers(
                 session,
                 route=route,
-                dates=sorted(_main_dates(selected_cond)),
+                dates=sorted(wanted_dates),
                 since=cutoff,
                 conditions=cond,
                 price_basis=self._price_basis,
@@ -191,9 +203,11 @@ class PriceForecastService:
                     )
                     .order_by(FlightPriceSnapshot.checked_at.asc(), FlightPriceSnapshot.id.asc())
                 )
-                wanted_dates = sorted(_main_dates(selected_cond))
-                if wanted_dates:
-                    stmt = stmt.where(FlightPriceSnapshot.date.in_(wanted_dates))
+                wanted_dates_fallback = selected_cond.get("_forecast_dates") or sorted(
+                    _main_dates(selected_cond)
+                )
+                if wanted_dates_fallback:
+                    stmt = stmt.where(FlightPriceSnapshot.date.in_(wanted_dates_fallback))
                 rows = list(session.scalars(stmt).all())
 
         sample_count = len(offers) if offers is not None else len(rows)

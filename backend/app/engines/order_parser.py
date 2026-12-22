@@ -495,9 +495,15 @@ class OrderParser:
             "date", "date_start", "date_end", "time_pref", "direct_only", "cabin",
             "airline", "flight_no", "route", "back_date", "back_route", "round_trip",
             "arrive_before", "max_duration_hours", "quiet_start", "quiet_end", "notify_external",
+            "back_date_start", "back_date_end", "min_checked_baggage_kg", "refundable", "changeable",
         }
+        legs_raw = raw.get("legs")
         patch: dict[str, Any] = {}
+        if legs_raw is not None:
+            patch["legs"] = legs_raw
         for key, value in raw.items():
+            if key == "legs":
+                continue
             if key in ("quantity", "budget_max"):
                 if value is None:
                     patch[key] = None

@@ -26,7 +26,7 @@ from app.enums import CardStatus, OrderCategory, OrderStatus, ReceiptAction
 from app.models import DecisionCard, DelegationOrder
 from app.services.clock import now_utc, utc_to_local
 from app.services.receipt_service import record_receipt
-from app.services.trip_legs import booked_trip_date_passed
+from app.services.trip_legs import all_trip_dates, booked_trip_date_passed
 
 logger = logging.getLogger(__name__)
 
@@ -268,18 +268,20 @@ class Sweeper:
 
     @staticmethod
     def _departure_days_left(order: DelegationOrder, today_local: date_cls) -> int | None:
-        """机票委托单的出行日期（单日/窗口起始日）距今天数；非机票或无日期返回 None。"""
+        """机票委托单的下一出行日期（单日/窗口/多程各程）距今天数；无日期返回 None。"""
         if order.category is not OrderCategory.FLIGHT:
             return None
-        cond = order.conditions or {}
-        raw = cond.get("date") or cond.get("date_start")
-        if not raw:
+        parsed: list[date_cls] = []
+        for raw in all_trip_dates(order):
+            try:
+                parsed.append(date_cls.fromisoformat(str(raw)[:10]))
+            except ValueError:
+                continue
+        if not parsed:
             return None
-        try:
-            trip_date = date_cls.fromisoformat(str(raw))
-        except ValueError:
-            return None
-        return (trip_date - today_local).days
+        upcoming = [d for d in parsed if d >= today_local]
+        target = min(upcoming) if upcoming else max(parsed)
+        return (target - today_local).days
 
     async def run_forever(self, interval_seconds: float = 30.0) -> None:
         """后台周期任务；异常绝不外泄（长事务容错）。"""
