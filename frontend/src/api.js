@@ -341,6 +341,10 @@ export const api = {
   orderForecast: (id) => request(`/orders/${id}/forecast`, userOpt()),
   // P1-6 偏好记忆
   getPreferences: () => request('/me/preferences', userOpt()),
+  // 用户级 AI 数据边界（仅本地 AI 开关）
+  getAiPolicy: () => request('/me/ai-policy', userOpt()),
+  updateAiPolicy: (cloudAiEnabled) =>
+    request('/me/ai-policy', userOpt({ method: 'PUT', body: { cloud_ai_enabled: !!cloudAiEnabled } })),
   // 多设备身份迁移（一次性迁移码）
   createTransferCode: () => request('/users/transfer/code', userOpt({ method: 'POST' })),
   claimTransferCode: (code, label = '') =>

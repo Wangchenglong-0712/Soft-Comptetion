@@ -10,6 +10,8 @@ defineProps({
   transferCode: { type: Object, default: null },
   transferCodeBusy: { type: Boolean, default: false },
   transferClaimBusy: { type: Boolean, default: false },
+  aiPolicy: { type: Object, default: null },
+  aiPolicyBusy: { type: Boolean, default: false },
 })
 const emit = defineEmits([
   'close',
@@ -18,6 +20,7 @@ const emit = defineEmits([
   'restore-recovery',
   'generate-transfer',
   'claim-transfer',
+  'toggle-ai-policy',
   'delete',
 ])
 </script>
@@ -85,6 +88,28 @@ const emit = defineEmits([
             @click="emit('claim-transfer')"
           >{{ transferClaimBusy ? '领取中…' : '领取身份' }}</button>
         </div>
+      </div>
+      <div class="data-block">
+        <b>AI 数据边界：仅本地 AI</b>
+        <p>
+          关闭云端 AI 后，AI 帮填、行程规划、智能体与核价不会把文本、截图或工具摘要发送到云端大模型，
+          改用本地端侧模型 / 规划器 / 公开规则估算（能力会相应下降，仍可正常使用）。
+        </p>
+        <label class="ai-policy-toggle" data-testid="ai-policy-toggle">
+          <input
+            type="checkbox"
+            :checked="aiPolicy ? !aiPolicy.cloud_ai_enabled : false"
+            :disabled="!aiPolicy || aiPolicyBusy"
+            @change="emit('toggle-ai-policy')"
+          />
+          <span>{{
+            !aiPolicy
+              ? '读取 AI 数据边界设置中…'
+              : aiPolicy.cloud_ai_enabled
+                ? '当前：允许云端 AI（默认）'
+                : '当前：仅本地 AI（不上传云端模型）'
+          }}</span>
+        </label>
       </div>
       <div class="data-block danger-zone">
         <b>删除我的全部数据</b>
@@ -164,6 +189,15 @@ const emit = defineEmits([
   font-size: 12px;
 }
 .transfer-code-box b { font-size: 18px; letter-spacing: 2px; }
+.ai-policy-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--text-2);
+  cursor: pointer;
+}
+.ai-policy-toggle input { width: 16px; height: 16px; accent-color: var(--primary); }
 .data-block.danger-zone { background: var(--red-soft); }
 .data-block.danger-zone b { color: var(--red); }
 .data-confirm { font-size: 13px; color: var(--red); font-weight: 600; line-height: 1.5; }

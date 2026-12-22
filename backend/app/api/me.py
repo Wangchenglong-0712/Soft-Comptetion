@@ -75,6 +75,35 @@ class PreferenceUpdateRequest(BaseModel):
     entries: dict = Field(default_factory=dict)
 
 
+class AIPolicyUpdateRequest(BaseModel):
+    cloud_ai_enabled: bool
+
+
+@router.get("/ai-policy")
+def get_ai_policy(
+    user_id: str | None = None,
+    auth: AuthContext = Depends(get_auth),
+    rt: Runtime = Depends(get_runtime),
+) -> dict:
+    """用户级 AI 数据边界：是否允许把文本/截图/工具摘要发送到云端大模型。"""
+    target = _resolve_target_user(auth, user_id)
+    return {"ai_policy": rt.ai_policy.get(target)}
+
+
+@router.put("/ai-policy")
+def update_ai_policy(
+    body: AIPolicyUpdateRequest,
+    user_id: str | None = None,
+    auth: AuthContext = Depends(get_auth),
+    rt: Runtime = Depends(get_runtime),
+) -> dict:
+    """开启仅本地 AI 后：AI 帮填/行程规划/智能体/核价均跳过云端调用，强制本地模型/规则。"""
+    target = _resolve_target_user(auth, user_id)
+    return {
+        "ai_policy": rt.ai_policy.set(target, cloud_ai_enabled=body.cloud_ai_enabled)
+    }
+
+
 @router.get("/preferences")
 def get_preferences(
     user_id: str | None = None,

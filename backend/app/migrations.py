@@ -146,6 +146,18 @@ def _migrate_notification_delivery_user_id(conn: Connection) -> None:
     )
 
 
+def _migrate_user_ai_settings(conn: Connection) -> None:
+    """0014：用户级 AI 数据边界（仅本地 AI 开关；默认允许云端）。"""
+    conn.execute(
+        text(
+            "CREATE TABLE IF NOT EXISTS user_ai_settings ("
+            "user_id VARCHAR(64) PRIMARY KEY, "
+            "cloud_ai_enabled BOOLEAN NOT NULL DEFAULT 1, "
+            "updated_at DATETIME)"
+        )
+    )
+
+
 def _migrate_agent_sessions_and_runs(conn: Connection) -> None:
     """0011：AI 智能体会话（多轮记忆/待确认方案）与运行轨迹表（新库已由模型建表，幂等）。"""
     conn.execute(
@@ -264,6 +276,11 @@ MIGRATIONS: tuple[Migration, ...] = (
         version="0013_notification_delivery_user_id",
         name="notification outbox owner user_id for data deletion/isolation",
         apply=_migrate_notification_delivery_user_id,
+    ),
+    Migration(
+        version="0014_user_ai_settings",
+        name="per-user cloud AI data boundary preference",
+        apply=_migrate_user_ai_settings,
     ),
 )
 

@@ -30,6 +30,7 @@ from app.services.agent_service import AgentService
 from app.services.agent_tools import AgentToolDeps
 from app.services.ai_assistant import AIAssistantService
 from app.services.ai_audit import AIAuditService
+from app.services.ai_policy import AIPolicyService
 from app.services.audit_chain import AuditChainService, configure_audit_hmac_key
 from app.services.channel_bot import ChannelBotService, FeishuClient
 from app.services.event_bus import EventBus
@@ -111,6 +112,7 @@ class Runtime:
     llm: DeepSeekClient | None
     vision: VisionClient | None
     retention_scheduler: RetentionScheduler
+    ai_policy: AIPolicyService
 
 
 def build_runtime(
@@ -395,6 +397,7 @@ def build_runtime(
     # ---------- AI+ 能力装配（P1/P2）：云端不可用时自动降级本地模型/规则 ----------
     local_ai = LocalAIEngine(enabled=settings.local_ai_enabled)
     ai_audit = AIAuditService(session_factory, enabled=settings.ai_audit_enabled)
+    ai_policy = AIPolicyService(session_factory)
     # AI 模拟下单核价智能体：只读打开官方下单页观察费用；登录/验证码不绕过，必要时 AI/规则估算
     fare_probe = FareProbeAgent(
         settings,
@@ -403,6 +406,7 @@ def build_runtime(
         llm=llm,
         audit=ai_audit,
         fee_rule=fee_rule,
+        ai_policy=ai_policy,
     )
     if (
         real_flight_poller is not None
@@ -419,6 +423,7 @@ def build_runtime(
         local_engine=local_ai,
         preferences=preferences,
         audit=ai_audit,
+        ai_policy=ai_policy,
     )
     forecast = PriceForecastService(
         session_factory,
@@ -435,6 +440,7 @@ def build_runtime(
         vision=vision,
         local_engine=local_ai,
         audit=ai_audit,
+        ai_policy=ai_policy,
     )
     shared_delegation = SharedDelegationService(
         session_factory,
@@ -463,6 +469,7 @@ def build_runtime(
         llm=llm,
         local_engine=local_ai,
         ws_notifier=ws_notifier,
+        ai_policy=ai_policy,
     )
     channel_bot = ChannelBotService(
         session_factory,
@@ -517,4 +524,5 @@ def build_runtime(
         llm=llm,
         vision=vision,
         retention_scheduler=retention_scheduler,
+        ai_policy=ai_policy,
     )

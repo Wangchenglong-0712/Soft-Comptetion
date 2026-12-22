@@ -296,6 +296,8 @@ const manualOpen = ref(false)
 
 // 「我的数据」：导出 JSON 审计包 / 彻底删除（二次确认）/ 身份恢复码
 const dataSheetOpen = ref(false)
+const aiPolicy = ref(null)
+const aiPolicyBusy = ref(false)
 const agentOpen = ref(false)
 // 顶部「✨ AI 智能体」首次引导提示：点开一次后消失并记住
 const AGENT_ENTRY_SEEN_KEY = 'ww_agent_entry_seen_v1'
@@ -665,9 +667,38 @@ function onManualKeydown(event) {
   if (event.key === 'Escape' && manualOpen.value) closeManual()
 }
 
+async function loadAiPolicy() {
+  try {
+    const res = await api.getAiPolicy()
+    aiPolicy.value = res.ai_policy || null
+  } catch {
+    aiPolicy.value = null
+  }
+}
+
+async function toggleAiPolicy() {
+  if (aiPolicyBusy.value || !aiPolicy.value) return
+  aiPolicyBusy.value = true
+  try {
+    const nextEnabled = !aiPolicy.value.cloud_ai_enabled
+    const res = await api.updateAiPolicy(nextEnabled)
+    aiPolicy.value = res.ai_policy || null
+    showToast(
+      nextEnabled
+        ? '已允许云端 AI'
+        : '已开启仅本地 AI：文本/截图/工具摘要不再发送到云端大模型'
+    )
+  } catch (e) {
+    showToast(e.message || '更新 AI 数据边界失败')
+  } finally {
+    aiPolicyBusy.value = false
+  }
+}
+
 function openDataSheet() {
   deleteArmed.value = false
   dataSheetOpen.value = true
+  loadAiPolicy()
 }
 
 function closeDataSheet() {
@@ -3181,12 +3212,15 @@ onUnmounted(() => {
         :transfer-code="transferCode"
         :transfer-code-busy="transferCodeBusy"
         :transfer-claim-busy="transferClaimBusy"
+        :ai-policy="aiPolicy"
+        :ai-policy-busy="aiPolicyBusy"
         @close="closeDataSheet"
         @export="exportMyData"
         @copy-recovery="copyRecoveryCode"
         @restore-recovery="restoreIdentity"
         @generate-transfer="generateTransferCode"
         @claim-transfer="claimTransferIdentity"
+        @toggle-ai-policy="toggleAiPolicy"
         @delete="deleteMyData"
       />
     </Transition>

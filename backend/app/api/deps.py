@@ -42,18 +42,51 @@ def token_is_admin(rt: Runtime, token: str | None) -> bool:
     return hmac.compare_digest(str(token), str(rt.settings.admin_token))
 
 
+def register_auth_failure(
+    rt: Runtime,
+    request: Request | None = None,
+    *,
+    peer: str | None = None,
+    forwarded_for: str | None = None,
+) -> bool:
+    """记录一次认证失败并检查限流；返回 False 表示该 IP 已超过失败上限。"""
+    if request is not None:
+        peer = request.client.host if request.client else "unknown"
+        forwarded_for = request.headers.get("X-Forwarded-For")
+    host = resolve_client_ip(peer, forwarded_for, rt.settings.trusted_proxies)
+    return rt.rate_limiter.allow(
+        f"auth_fail:{host}",
+        limit=rt.settings.auth_failure_limit_per_minute,
+        window_seconds=60.0,
+    )
+
+
+def _raise_if_auth_locked(rt: Runtime, request: Request) -> None:
+    if not register_auth_failure(rt, request):
+        raise HTTPException(
+            status_code=429,
+            detail="凭证尝试过于频繁，请稍后再试",
+            headers={"Retry-After": "60"},
+        )
+
+
 def get_auth(
+    request: Request,
     rt: Runtime = Depends(get_runtime),
     x_admin_token: str | None = Header(default=None, alias="X-Admin-Token"),
     x_user_id: str | None = Header(default=None, alias="X-User-Id"),
     x_user_secret: str | None = Header(default=None, alias="X-User-Secret"),
 ) -> AuthContext:
-    """解析调用方身份：管理员口令优先，其次用户 ID+口令。"""
-    if token_is_admin(rt, x_admin_token):
-        return AuthContext(is_admin=True, authenticated=True)
+    """解析调用方身份：管理员口令优先，其次用户 ID+口令；失败尝试独立限流。"""
+    if x_admin_token:
+        if token_is_admin(rt, x_admin_token):
+            return AuthContext(is_admin=True, authenticated=True)
+        _raise_if_auth_locked(rt, request)
     uid = (x_user_id or "").strip()
-    if uid and rt.user_service.verify(uid, x_user_secret):
-        return AuthContext(user_id=uid, authenticated=True)
+    if uid and x_user_secret:
+        if rt.user_service.verify(uid, x_user_secret):
+            return AuthContext(user_id=uid, authenticated=True)
+        _raise_if_auth_locked(rt, request)
     return AuthContext()
 
 
@@ -76,11 +109,14 @@ def enforce_rate_limit(
 
 
 def require_admin(
+    request: Request,
     rt: Runtime = Depends(get_runtime),
     x_admin_token: str | None = Header(default=None, alias="X-Admin-Token"),
 ) -> None:
-    """管理员专用接口的依赖：口令不对直接 401。"""
+    """管理员专用接口的依赖：口令不对直接 401；连续失败按 IP 限流 429。"""
     if not token_is_admin(rt, x_admin_token):
+        if x_admin_token:
+            _raise_if_auth_locked(rt, request)
         raise HTTPException(status_code=401, detail="需要管理员口令（X-Admin-Token）")
 
 

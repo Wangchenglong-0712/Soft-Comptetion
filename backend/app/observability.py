@@ -32,6 +32,17 @@ _REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 _SKIP_LOG_PREFIXES = ("/assets/",)
 _SKIP_LOG_PATHS = {"/favicon.ico"}
 _EXTRA_LOG_FIELDS = ("request_id", "method", "path", "status", "duration_ms", "client")
+SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+    "Permissions-Policy": "camera=(), geolocation=(), microphone=(self)",
+    "Content-Security-Policy": (
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data: blob:; font-src 'self'; connect-src 'self' ws: wss:; "
+        "frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+    ),
+}
 
 access_logger = logging.getLogger("wingwatch.access")
 error_logger = logging.getLogger("app.observability")
@@ -130,6 +141,8 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
             raise
         duration_ms = round((time.perf_counter() - started) * 1000.0, 2)
         response.headers[REQUEST_ID_HEADER] = request_id
+        for header, value in SECURITY_HEADERS.items():
+            response.headers.setdefault(header, value)
         path = request.url.path
         if metrics is not None:
             metrics.inc(

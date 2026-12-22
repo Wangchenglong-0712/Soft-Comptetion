@@ -13,7 +13,7 @@ import logging
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
-from app.api.deps import token_is_admin
+from app.api.deps import register_auth_failure, token_is_admin
 
 logger = logging.getLogger(__name__)
 
@@ -57,7 +57,12 @@ async def ws_endpoint(websocket: WebSocket) -> None:
     elif uid and runtime.user_service.verify(uid, str(frame.get("user_secret") or "")):
         await runtime.ws_manager.connect(websocket, is_admin=False, user_id=uid, accepted=True)
     else:
-        await _close(websocket, 4401)
+        allowed = register_auth_failure(
+            runtime,
+            peer=websocket.client.host if websocket.client else "unknown",
+            forwarded_for=websocket.headers.get("x-forwarded-for"),
+        )
+        await _close(websocket, 4401 if allowed else 4429)
         return
 
     try:

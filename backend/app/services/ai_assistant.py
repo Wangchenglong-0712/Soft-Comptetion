@@ -17,6 +17,7 @@ from datetime import datetime
 from app.config import Settings
 from app.engines.order_parser import ParsedOrderSpec
 from app.services.ai_audit import AIAuditService
+from app.services.ai_policy import cloud_allowed_for
 from app.services.clock import shanghai_now, weekday_char
 from app.services.llm_client import DeepSeekClient, LLMError, VisionClient
 from app.services.local_ai import LocalAIEngine
@@ -64,6 +65,7 @@ class AIAssistantService:
         local_engine: LocalAIEngine | None = None,
         preferences: PreferenceMemoryService | None = None,
         audit: AIAuditService | None = None,
+        ai_policy=None,
         now_fn=None,
     ) -> None:
         self._settings = settings
@@ -73,7 +75,11 @@ class AIAssistantService:
         self._local = local_engine or LocalAIEngine(enabled=settings.local_ai_enabled)
         self._preferences = preferences
         self._audit = audit
+        self._ai_policy = ai_policy
         self._now_fn = now_fn or shanghai_now
+
+    def _cloud_allowed(self, user_id: str | None) -> bool:
+        return cloud_allowed_for(self._ai_policy, user_id)
 
     def _record(self, **kwargs) -> int | None:
         if self._audit is None:
@@ -114,10 +120,13 @@ class AIAssistantService:
         vision_facts: dict = {}
         vision_meta: dict = {}
         today = self._now_fn().date()
+        cloud_allowed = self._cloud_allowed(user_id)
 
-        # 1) 可选多模态识别（配置了视觉模型才调用；失败优雅降级）
+        # 1) 可选多模态识别（配置了视觉模型且用户未关闭云端 AI 才调用；失败优雅降级）
         if image_b64:
-            if self._vision is not None and getattr(self._vision, "configured", True):
+            if not cloud_allowed:
+                image_note = "已开启仅本地 AI：图片不上传云端，本次仅使用文字与本地解析"
+            elif self._vision is not None and getattr(self._vision, "configured", True):
                 v_started = time.monotonic()
                 try:
                     data = self._vision.extract_json(
@@ -199,8 +208,8 @@ class AIAssistantService:
         fallback_reason: str | None = None
         follow_up: list[str] = []
 
-        # 2) 云端 LLM 优先
-        if raw_text and self._llm is not None and self._settings.ai_assistant_enabled:
+        # 2) 云端 LLM 优先（用户开启仅本地 AI 时跳过）
+        if raw_text and self._llm is not None and self._settings.ai_assistant_enabled and cloud_allowed:
             try:
                 spec = self._parse_cloud(raw_text)
                 source, provider, model, mode, confidence = (
@@ -212,7 +221,9 @@ class AIAssistantService:
                 spec = None
         else:
             spec = None
-            if self._settings.ai_assistant_enabled and self._llm is None:
+            if not cloud_allowed:
+                fallback_reason = "用户已开启仅本地 AI，跳过云端调用"
+            elif self._settings.ai_assistant_enabled and self._llm is None:
                 fallback_reason = "未配置云端模型密钥"
 
         # 3) 本地端侧模型

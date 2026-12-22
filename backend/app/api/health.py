@@ -9,7 +9,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse
 from sqlalchemy import text
 
 from app import __version__
-from app.api.deps import get_runtime
+from app.api.deps import get_runtime, require_admin
 from app.diagnostics import collect_config_warnings
 from app.migrations import LATEST_VERSION, current_schema_version, pending_versions
 from app.runtime import Runtime
@@ -64,7 +64,7 @@ def ready(rt: Runtime = Depends(get_runtime)):
     return payload
 
 
-@router.get("/metrics", include_in_schema=False)
+@router.get("/metrics", include_in_schema=False, dependencies=[Depends(require_admin)])
 def metrics(request: Request, rt: Runtime = Depends(get_runtime)) -> PlainTextResponse:
     """Prometheus 文本指标：HTTP 请求、WS 连接、outbox、数据源状态等（不含密钥/用户数据）。"""
     registry = getattr(request.app.state, "metrics", None)

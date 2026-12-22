@@ -33,6 +33,13 @@ async def feishu_events(
     rt: Runtime = Depends(get_runtime),
 ) -> dict:
     """飞书事件订阅回调：url_verification / 消息事件 → 绑定与对话式委托。"""
+    if rt.settings.env.lower() in ("prod", "production") and not (
+        rt.settings.feishu_verification_token or rt.settings.feishu_encrypt_key
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="生产环境必须配置 FEISHU_VERIFICATION_TOKEN 或 FEISHU_ENCRYPT_KEY",
+        )
     enforce_rate_limit(request, rt, "feishu_bot", limit=120)
     raw = await request.body()
     try:

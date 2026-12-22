@@ -43,6 +43,7 @@ from app.models import (
     TripPlan,
     TripReminderDispatch,
     User,
+    UserAISetting,
     UserDeviceToken,
     UserPreference,
     UserTransferCode,
@@ -468,6 +469,12 @@ class AuditChainService:
                 )
             preference_row = session.get(UserPreference, user_id)
             preferences = dict(preference_row.profile or {}) if preference_row else {}
+            ai_setting_row = session.get(UserAISetting, user_id)
+            ai_policy = {
+                "cloud_ai_enabled": True
+                if ai_setting_row is None
+                else bool(ai_setting_row.cloud_ai_enabled)
+            }
             trip_plans = list(
                 session.scalars(
                     select(TripPlan)
@@ -622,6 +629,7 @@ class AuditChainService:
                     for report in insight_reports
                 ],
                 "preferences": preferences,
+                "ai_policy": ai_policy,
                 "trip_plans": [
                     {
                         "id": plan.id,
@@ -859,6 +867,11 @@ class AuditChainService:
                 .execution_options(synchronize_session=False)
             )
             session.execute(
+                delete(UserAISetting)
+                .where(UserAISetting.user_id.in_(ids))
+                .execution_options(synchronize_session=False)
+            )
+            session.execute(
                 delete(ChannelBinding)
                 .where(ChannelBinding.user_id.in_(ids))
                 .execution_options(synchronize_session=False)
@@ -948,6 +961,7 @@ class AuditChainService:
                 "device_tokens": 0,
                 "transfer_codes": 0,
                 "outbox_deliveries": 0,
+                "ai_policy": 0,
             }
             member_ids = list(
                 session.scalars(
@@ -1026,6 +1040,10 @@ class AuditChainService:
             if preference_row is not None:
                 counts["preferences"] = 1
                 session.delete(preference_row)
+            ai_setting_row = session.get(UserAISetting, user_id)
+            if ai_setting_row is not None:
+                counts["ai_policy"] = 1
+                session.delete(ai_setting_row)
             counts["channel_bindings"] = int(
                 session.scalar(
                     select(func.count())

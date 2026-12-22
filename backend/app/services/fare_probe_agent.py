@@ -37,6 +37,7 @@ from sqlalchemy.orm import sessionmaker
 from app.config import Settings
 from app.models import DecisionCard, DelegationOrder, MonitorEvent
 from app.services.ai_audit import AIAuditService
+from app.services.ai_policy import cloud_allowed_for
 from app.services.clock import shanghai_now
 from app.services.flight_fees import (
     FlightFeeRule,
@@ -50,6 +51,16 @@ from app.services.trip_legs import (
 )
 
 logger = logging.getLogger(__name__)
+
+# 页面文本中疑似提示注入指令（命中即拒绝云端估算并回退本地规则）
+_PAGE_INJECTION_RE = re.compile(
+    r"(?:忽略(?:之前|以上|前面|前面所有|所有).{0,16}(?:指令|规则|提示|要求)"
+    r"|ignore\s+(?:all\s+)?(?:previous|above|prior).{0,24}instruction"
+    r"|system\s*prompt|系统提示词|你现在是|扮演.{0,10}(?:管理员|助手|系统)"
+    r"|把.{0,16}(?:总价|价格|费用|金额).{0,10}(?:设为|改成|定为|写成)"
+    r"|(?:total|price|fee).{0,12}(?:set\s+to|=)\s*\d)",
+    re.IGNORECASE,
+)
 
 DISCLAIMER = (
     "只读模拟核价：只打开官方下单链接查看公开价格/费用，不会登录、提交订单或代付；"
@@ -361,6 +372,7 @@ class FareProbeAgent:
         llm: Any = None,
         audit: AIAuditService | None = None,
         fee_rule: FlightFeeRule | None = None,
+        ai_policy=None,
         now_fn=None,
     ) -> None:
         self._settings = settings
@@ -369,6 +381,7 @@ class FareProbeAgent:
         self._fee_rule = fee_rule or FlightFeeRule()
         self._llm = llm
         self._audit = audit
+        self._ai_policy = ai_policy
         self._now_fn = now_fn or shanghai_now
         self._page_probe = CheckoutPageProbe(settings, http=http)
         self._cache: dict[str, tuple[float, dict]] = {}
@@ -377,6 +390,9 @@ class FareProbeAgent:
     @property
     def enabled(self) -> bool:
         return bool(self._settings.fare_probe_enabled)
+
+    def _cloud_allowed(self, user_id: str | None) -> bool:
+        return cloud_allowed_for(self._ai_policy, user_id)
 
     # ---------- 对外入口 ----------
 
@@ -532,6 +548,7 @@ class FareProbeAgent:
         cache_key = json.dumps(
             {
                 "order_id": order_id,
+                "user_id": user_id,
                 "route": route,
                 "date": date_text,
                 "flight_no": flight_no,
@@ -709,7 +726,14 @@ class FareProbeAgent:
 
             if not verified:
                 ai_result: dict | None = None
-                if self._llm is not None:
+                cloud_allowed = self._cloud_allowed(user_id)
+                if self._llm is not None and not cloud_allowed:
+                    add_step(
+                        "estimate_fees",
+                        "用户已开启仅本地 AI：跳过云端估算，采用本地公开规则",
+                        status="skipped",
+                    )
+                if self._llm is not None and cloud_allowed:
                     add_step("estimate_fees", "调用云端 AI 结合页面观察与公开费用规则做受限估算…")
                     try:
                         ai_result = self._llm_estimate(
@@ -853,6 +877,9 @@ class FareProbeAgent:
             excerpt = str(obs.get("text_excerpt"))[: int(self._settings.fare_probe_max_page_chars)]
         elif evidence:
             excerpt = " ".join(evidence)[: int(self._settings.fare_probe_max_page_chars)]
+        injection_probe = f"{excerpt} {' '.join(evidence)}"
+        if _PAGE_INJECTION_RE.search(injection_probe):
+            raise LLMError("页面文本包含疑似提示注入指令，已拒绝云端估算并回退本地规则")
         system_prompt = (
             "你是「望航」机票费用核价智能体。任务：根据已观察到的官方下单/结算页公开文本和公开费用基准，"
             "估算成人单人的机场建设费、燃油附加费、境外/其他税费。"

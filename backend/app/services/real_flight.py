@@ -1149,6 +1149,7 @@ class RealFlightPoller:
                 p_counts = passenger_counts_from_conditions(cond)
                 base = {
                     "order_id": order.id,
+                    "user_id": order.user_id,
                     "budget": leg_budget(order, defs[0]["id"] if defs else None),
                     "direct_only": cond.get("direct_only") == "true",
                     "cabin": cond.get("cabin"),
@@ -1858,7 +1859,9 @@ class RealFlightPoller:
         route = str(leg.get("route") or candidate.get("route") or "")
         date_text = str(candidate.get("date") or "")
         try:
-            result = self._fare_probe.probe_quote(candidate, route=route, date=date_text)
+            result = self._fare_probe.probe_quote(
+                candidate, route=route, date=date_text, user_id=leg.get("user_id")
+            )
         except Exception as exc:  # noqa: BLE001  # 核价失败继续使用本地估算，不阻断盯票
             logger.warning("AI 模拟下单核价失败（保留本地估算）: %s", exc)
             return candidate

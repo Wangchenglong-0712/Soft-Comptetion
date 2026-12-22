@@ -22,6 +22,7 @@ from .source_health import SourceHealth
 from .trip_plan import TripPlan
 from .trip_reminder_dispatch import TripReminderDispatch
 from .user import User
+from .user_ai_setting import UserAISetting
 from .user_identity import UserDeviceToken, UserTransferCode
 from .user_preference import UserPreference
 
@@ -46,6 +47,7 @@ __all__ = [
     "InsightReport",
     "FlightPollLog",
     "User",
+    "UserAISetting",
     "UserDeviceToken",
     "UserTransferCode",
     "UserPreference",

@@ -189,6 +189,8 @@ class Settings(BaseSettings):
     llm_rate_limit_per_minute: int = Field(default=30, ge=1, le=10_000)
     register_rate_limit_per_minute: int = Field(default=10, ge=1, le=10_000)
     real_poll_rate_limit_per_minute: int = Field(default=3, ge=1, le=10_000)
+    # 认证失败独立限流（每 IP 每分钟）：阻断管理员/用户口令在线暴力尝试
+    auth_failure_limit_per_minute: int = Field(default=20, ge=1, le=10_000)
 
     # 可选：真实推送 Webhook（群机器人/自建网关）。为空则只走 WebSocket + 页面内/系统通知
     notify_webhook_url: str | None = None

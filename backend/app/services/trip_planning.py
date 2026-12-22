@@ -26,6 +26,7 @@ from app.models import (
     TripPlan,
 )
 from app.services.ai_audit import AIAuditService
+from app.services.ai_policy import cloud_allowed_for
 from app.services.city_adcode import city_adcode
 from app.services.clock import shanghai_now, utc_to_local
 from app.services.flight_fees import PRICE_BASIS_FINAL, segment_distance_km
@@ -76,6 +77,7 @@ class TripPlanningService:
         vision: VisionClient | None = None,
         local_engine: LocalAIEngine | None = None,
         audit: AIAuditService | None = None,
+        ai_policy=None,
         now_fn=None,
     ) -> None:
         self._session_factory = session_factory
@@ -85,7 +87,11 @@ class TripPlanningService:
         self._vision = vision
         self._local = local_engine or LocalAIEngine(enabled=settings.local_ai_enabled)
         self._audit = audit
+        self._ai_policy = ai_policy
         self._now_fn = now_fn or shanghai_now
+
+    def _cloud_allowed(self, user_id: str | None) -> bool:
+        return cloud_allowed_for(self._ai_policy, user_id)
 
     def _record(self, **kwargs) -> int | None:
         if self._audit is None:
@@ -198,11 +204,14 @@ class TripPlanningService:
     ) -> dict:
         started = time.monotonic()
         order, facts = self._load_facts(order_id)
+        cloud_allowed = self._cloud_allowed(order.user_id)
         notes = (notes or "").strip()[:500]
         image_facts: list[dict] = []
         image_note: str | None = None
         image_used = False
-        if image_b64:
+        if image_b64 and not cloud_allowed:
+            image_note = "已开启仅本地 AI：图片不上传云端，本次仅使用订单事实与文字备注"
+        if image_b64 and cloud_allowed:
             v_started = time.monotonic()
             try:
                 vision_data = self._vision_extract(image_b64, image_media_type)
@@ -265,8 +274,8 @@ class TripPlanningService:
         fallback_reason: str | None = None
         llm_detail: dict = {}
 
-        # 云端 LLM 自然语言增强（可选）：数字必须全部来自事实，否则回退本地规划
-        if self._llm is not None and self._settings.ai_trip_plan_enabled:
+        # 云端 LLM 自然语言增强（可选；用户开启仅本地 AI 时跳过）：数字必须全部来自事实，否则回退本地规划
+        if self._llm is not None and self._settings.ai_trip_plan_enabled and cloud_allowed:
             l_started = time.monotonic()
             system_prompt = (
                 "你是「望航」的行程规划助手。只能使用给定事实 JSON 中的信息，不得编造价格、航班号、时间、距离。\n"

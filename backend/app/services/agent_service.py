@@ -34,6 +34,7 @@ from app.services.agent_workflows import (
     get_workflow,
     public_workflow_catalog,
 )
+from app.services.ai_policy import cloud_allowed_for
 from app.services.clock import now_utc, shanghai_now, utc_to_local
 from app.services.llm_client import LLMError
 from app.services.local_ai import LocalAIEngine
@@ -129,6 +130,7 @@ class AgentService:
         llm: Any = None,
         local_engine: LocalAIEngine | None = None,
         ws_notifier: Any = None,
+        ai_policy=None,
         now_fn=None,
     ) -> None:
         self._deps = deps
@@ -136,6 +138,7 @@ class AgentService:
         self._llm = llm
         self._local = local_engine or LocalAIEngine(enabled=deps.settings.local_ai_enabled)
         self._ws = ws_notifier
+        self._ai_policy = ai_policy
         self._now_fn = now_fn or now_utc
         self._enabled = bool(deps.settings.ai_agent_enabled)
         self._engine = AgentEngine(
@@ -147,6 +150,9 @@ class AgentService:
     @property
     def enabled(self) -> bool:
         return self._enabled
+
+    def _cloud_allowed(self, user_id: str | None) -> bool:
+        return cloud_allowed_for(self._ai_policy, user_id)
 
     # ---------- 对外信息 ----------
 
@@ -298,7 +304,10 @@ class AgentService:
         provider = "local"
         model = LOCAL_PLANNER_VERSION
         result: dict
-        cloud_attempted = self._llm is not None
+        cloud_allowed = self._cloud_allowed(user_id)
+        cloud_attempted = self._llm is not None and cloud_allowed
+        if self._llm is not None and not cloud_allowed:
+            fallback_reason = "用户已开启仅本地 AI，跳过云端调用"
         if cloud_attempted:
             try:
                 result = self._engine.run_cloud(
