@@ -10,8 +10,19 @@ param(
 $ErrorActionPreference = "Stop"
 
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
-$py = if ($env:WINGWATCH_PYTHON) { $env:WINGWATCH_PYTHON } else { "C:\miniconda3\envs\dasai\python.exe" }
-$npm = if ($env:WINGWATCH_NPM) { $env:WINGWATCH_NPM } else { "C:\miniconda3\envs\dasai\npm.cmd" }
+function Resolve-ToolPath([string]$override, [string]$condaRelative, [string]$commandName, [string]$legacyPath) {
+    if ($override) { return $override }
+    if ($env:CONDA_PREFIX) {
+        $candidate = Join-Path $env:CONDA_PREFIX $condaRelative
+        if (Test-Path $candidate) { return $candidate }
+    }
+    if ($legacyPath -and (Test-Path $legacyPath)) { return $legacyPath }
+    $cmd = Get-Command $commandName -ErrorAction SilentlyContinue
+    if ($cmd -and $cmd.Source) { return $cmd.Source }
+    return $legacyPath
+}
+$py = Resolve-ToolPath $env:WINGWATCH_PYTHON "python.exe" "python" "C:\miniconda3\envs\dasai\python.exe"
+$npm = Resolve-ToolPath $env:WINGWATCH_NPM "npm.cmd" "npm.cmd" "C:\miniconda3\envs\dasai\npm.cmd"
 if (-not (Test-Path $py)) { throw "未找到 Python：$py（可设置 WINGWATCH_PYTHON）" }
 if (-not (Test-Path $npm)) { throw "未找到 npm：$npm（可设置 WINGWATCH_NPM）" }
 
@@ -85,7 +96,8 @@ if (-not (Test-Path $envFile)) {
 }
 
 $scheme = if ($Https) { "https" } else { "http" }
-$serverArgs = @("-X", "utf8", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000")
+# 当前 WS/事件总线/后台任务为进程内状态：显式单 worker（多 worker 会被启动校验拒绝）
+$serverArgs = @("-X", "utf8", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1")
 if ($Https) {
     $certDir = "$root\backend\data\certs"
     $cert = "$certDir\dev.crt"
@@ -107,7 +119,12 @@ Write-Host "  本机自检:          ${scheme}://127.0.0.1:8000/u"
 if ($Https) {
     Write-Host ""
     Write-Host "  [HTTPS 提示] 自签名证书：手机首次访问需信任/安装 backend\data\certs\dev.crt 后，"
-    Write-Host "  浏览器才会启用 Service Worker、系统通知与 PWA 分享目标；不信任证书时仅能普通浏览。"
+    Write-Host "  浏览器才会启用 Service Worker、Web Push 系统通知与 PWA 分享目标；不信任证书时仅能普通浏览。"
+} else {
+    Write-Host ""
+    Write-Host "  [安全提示] 当前为局域网明文 HTTP：仅适合可信局域网演示，可能被同网段嗅探；" -ForegroundColor Yellow
+    Write-Host "  Web Push/Service Worker/PWA 分享目标需要安全上下文，请改用 .\启动演示.ps1 -Https。" -ForegroundColor Yellow
+    Write-Host "  公网部署请置于 HTTPS 反向代理之后并设置 REQUIRE_HTTPS=true。" -ForegroundColor Yellow
 }
 Write-Host ""
 Write-Host "  旧链接 /board、/m 会自动跳转到新入口"

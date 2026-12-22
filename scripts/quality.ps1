@@ -8,8 +8,19 @@ param(
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
-$py = if ($env:WINGWATCH_PYTHON) { $env:WINGWATCH_PYTHON } else { "C:\miniconda3\envs\dasai\python.exe" }
-$npm = if ($env:WINGWATCH_NPM) { $env:WINGWATCH_NPM } else { "C:\miniconda3\envs\dasai\npm.cmd" }
+function Resolve-ToolPath([string]$override, [string]$condaRelative, [string]$commandName, [string]$legacyPath) {
+    if ($override) { return $override }
+    if ($env:CONDA_PREFIX) {
+        $candidate = Join-Path $env:CONDA_PREFIX $condaRelative
+        if (Test-Path $candidate) { return $candidate }
+    }
+    if ($legacyPath -and (Test-Path $legacyPath)) { return $legacyPath }
+    $cmd = Get-Command $commandName -ErrorAction SilentlyContinue
+    if ($cmd -and $cmd.Source) { return $cmd.Source }
+    return $legacyPath
+}
+$py = Resolve-ToolPath $env:WINGWATCH_PYTHON "python.exe" "python" "C:\miniconda3\envs\dasai\python.exe"
+$npm = Resolve-ToolPath $env:WINGWATCH_NPM "npm.cmd" "npm.cmd" "C:\miniconda3\envs\dasai\npm.cmd"
 
 if (-not (Test-Path $py)) { throw "python not found: $py (set WINGWATCH_PYTHON)" }
 if (-not (Test-Path $npm)) { throw "npm not found: $npm (set WINGWATCH_NPM)" }
@@ -22,22 +33,34 @@ Push-Location "$root\backend"
 $tmpDb = Join-Path $env:TEMP ("ww_quality_" + $PID + ".db")
 $oldDb = $env:DATABASE_URL
 try {
-    Write-Host "[1/8] Compile check (app / tests / scripts)"
+    Write-Host "[1/11] Compile check (app / tests / scripts)"
     & $py -X utf8 -m compileall -q app tests scripts
     Assert-LastExit "compileall"
 
-    Write-Host "[2/8] DB migration upgrade + check (isolated temp SQLite)"
+    Write-Host "[2/11] DB migration upgrade + check (isolated temp SQLite)"
     $env:DATABASE_URL = "sqlite:///" + ($tmpDb -replace "\\", "/")
     & $py -X utf8 -m app.migrate upgrade | Out-Host
     Assert-LastExit "migrate upgrade"
     & $py -X utf8 -m app.migrate check | Out-Host
     Assert-LastExit "migrate check"
 
-    Write-Host "[3/8] Backend zero-dependency lint"
+    Write-Host "[3/11] Backend zero-dependency lint"
     & $py -X utf8 scripts/lint.py
     Assert-LastExit "backend lint"
 
-    Write-Host "[4/8] Backend pytest + line coverage gate (zero-network, >=80%)"
+    Write-Host "[4/11] Offline AI evaluation set (zero-network)"
+    & $py -X utf8 scripts/eval_ai.py --min-accuracy 0.9
+    Assert-LastExit "ai eval"
+
+    Write-Host "[5/11] Backup/restore drill (isolated temp dir)"
+    & $py -X utf8 scripts/backup_drill.py
+    Assert-LastExit "backup drill"
+
+    Write-Host "[6/11] Documentation consistency check"
+    & $py -X utf8 scripts/check_docs.py
+    Assert-LastExit "docs consistency"
+
+    Write-Host "[7/11] Backend pytest + line coverage gate (zero-network, >=80%)"
     & $py -X utf8 scripts/coverage_check.py --min 80 --show 10 -q -p no:cacheprovider
     Assert-LastExit "pytest + coverage"
 }
@@ -55,16 +78,16 @@ finally {
 if (-not $SkipFrontend) {
     Push-Location "$root\frontend"
     try {
-        Write-Host "[5/8] Frontend lint (syntax + hygiene)"
+        Write-Host "[8/11] Frontend lint (syntax + hygiene)"
         & $npm run lint
         Assert-LastExit "frontend lint"
-        Write-Host "[6/8] Frontend unit tests + coverage gate (node:test >=80%)"
+        Write-Host "[9/11] Frontend unit tests + coverage gate (node:test >=80%)"
         & $npm run test:coverage
         Assert-LastExit "frontend test"
-        Write-Host "[7/8] Frontend production build"
+        Write-Host "[10/11] Frontend production build"
         & $npm run build
         Assert-LastExit "frontend build"
-        Write-Host "[8/8] Browser E2E smoke (desktop admin + user + mobile /demo, headless Chrome/Edge)"
+        Write-Host "[11/11] Browser E2E smoke (desktop admin + user + mobile /demo, headless Chrome/Edge)"
         & $npm run e2e
         Assert-LastExit "frontend e2e"
     }

@@ -42,6 +42,15 @@ jobs:
       - name: Backend lint (zero-dependency)
         run: python -X utf8 scripts/lint.py
 
+      - name: Offline AI evaluation set (zero network)
+        run: python -X utf8 scripts/eval_ai.py --min-accuracy 0.9
+
+      - name: Backup/restore drill (isolated temp dir)
+        run: python -X utf8 scripts/backup_drill.py
+
+      - name: Documentation consistency check
+        run: python -X utf8 scripts/check_docs.py
+
       - name: Run pytest + line coverage gate (zero network, in-memory SQLite)
         run: python -X utf8 scripts/coverage_check.py --min 80 --show 10 -q -p no:cacheprovider
 
@@ -69,8 +78,10 @@ jobs:
           npm ci
           npm run build
 
-      - name: Browser E2E smoke (desktop + mobile /demo; skips if unavailable)
+      - name: Browser E2E smoke (desktop admin + user + mobile /demo; browser required)
         working-directory: frontend
+        env:
+          WINGWATCH_E2E_REQUIRE_BROWSER: "1"
         run: npm run e2e
 
   frontend:

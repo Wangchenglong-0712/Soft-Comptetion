@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def iter_python_files() -> list[Path]:
     files: list[Path] = []
-    for base in ("app", "scripts", "tests"):
+    for base in ("app", "scripts", "tests"):  # noqa: B007
         directory = ROOT / base
         if directory.exists():
             files.extend(sorted(directory.rglob("*.py")))
