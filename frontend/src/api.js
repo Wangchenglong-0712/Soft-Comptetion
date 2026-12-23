@@ -445,6 +445,8 @@ export const api = {
   getTripPlan: (id) => request(`/orders/${id}/trip-plan`, userOpt()),
   createTripPlan: (id, payload) =>
     request(`/orders/${id}/trip-plan`, userOpt({ method: 'POST', body: payload })),
+  // 免 Key 公开数据源：实时出行情报（天气/机场气象/接驳/节假日/汇率/航班动态）
+  getOrderIntel: (id) => request(`/intel/orders/${id}`, userOpt()),
   // P2-3 共享委托 / 搭子偏好协调
   createShare: (id) => request(`/orders/${id}/share`, userOpt({ method: 'POST' })),
   getShare: (id) => request(`/orders/${id}/share`, userOpt()),

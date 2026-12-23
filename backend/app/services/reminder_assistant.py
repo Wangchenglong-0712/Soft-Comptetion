@@ -395,6 +395,7 @@ class ReminderAssistant:
         session_factory: sessionmaker,
         notifier,
         weather_client=None,
+        intel=None,
         *,
         now_fn=None,
         local_now_fn=None,
@@ -404,6 +405,7 @@ class ReminderAssistant:
         self._session_factory = session_factory
         self._notifier = notifier
         self._weather_client = weather_client
+        self._intel = intel
         self._now_fn = now_fn or now_utc
         self._local_now_fn = local_now_fn or shanghai_now
         self._quiet_hours = quiet_hours
@@ -443,27 +445,36 @@ class ReminderAssistant:
     def _weather_brief(
         self, order: DelegationOrder, trip_date: str | None, leg_label: str = ""
     ) -> str | None:
-        """目的地天气摘要（仅高德预报范围 ±4 天内查询，失败/未配置返回 None）。"""
-        client = self._weather_client
-        if client is None or not trip_date:
+        """目的地天气摘要：优先高德（±4 天内），缺失/超范围时回退 Open-Meteo。"""
+        if not trip_date:
             return None
         cond = order.conditions or {}
         route = cond.get("back_route") if leg_label == "回程" else cond.get("route")
-        adcode = route_destination_adcode(route)
-        if not adcode:
-            return None
-        try:
-            delta = (date_cls.fromisoformat(trip_date) - self._local_now().date()).days
-        except ValueError:
-            return None
-        if delta < 0 or delta > 4:
-            return None
-        try:
-            brief = client.forecast_brief(adcode, trip_date)
-        except Exception:  # noqa: BLE001  # 天气是点缀，失败不影响清单
-            logger.warning("提醒助手天气查询失败（忽略）", exc_info=True)
-            return None
-        return str(brief) if brief else None
+        route_text = str(route or order.target or "")
+        dest = route_text.split("-", 1)[1].strip() if "-" in route_text else ""
+        client = self._weather_client
+        if client is not None:
+            adcode = route_destination_adcode(route)
+            if adcode:
+                try:
+                    delta = (date_cls.fromisoformat(trip_date) - self._local_now().date()).days
+                except ValueError:
+                    delta = -1
+                if 0 <= delta <= 4:
+                    try:
+                        brief = client.forecast_brief(adcode, trip_date)
+                        if brief:
+                            return str(brief)
+                    except Exception:  # noqa: BLE001  # 天气是点缀，失败不影响清单
+                        logger.warning("提醒助手天气查询失败（忽略）", exc_info=True)
+        if self._intel is not None and dest:
+            try:
+                brief = self._intel.weather_brief(dest, trip_date)
+                if brief:
+                    return str(brief)
+            except Exception:  # noqa: BLE001
+                logger.warning("提醒助手备用天气查询失败（忽略）", exc_info=True)
+        return None
 
     # ---------- 清单 ----------
 

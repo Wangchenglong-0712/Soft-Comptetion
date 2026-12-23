@@ -243,6 +243,20 @@ class Settings(BaseSettings):
     # AI 成本护栏：单用户每日云端 AI 调用上限（0 表示不限制；超限自动拒绝并提示改用本地能力）
     ai_daily_cloud_call_limit: int = Field(default=100, ge=0, le=100_000)
 
+    # 免 Key / 复用已有 Key 的公开数据源（v4.5）：机场目录/时区、Open-Meteo、NOAA 航空气象、
+    # OpenSky 匿名航班状态、高德 Web 服务扩展、汇率、节假日、GOV.UK 旅行建议。全部可独立关闭并自动降级。
+    public_data_enabled: bool = True
+    public_data_timeout_seconds: float = Field(default=5.0, ge=0.5, le=60.0)
+    public_data_cache_ttl_seconds: float = Field(default=600.0, ge=0.0, le=86400.0)
+    public_data_rate_limit_per_minute: int = Field(default=60, ge=1, le=10_000)
+    open_meteo_enabled: bool = True
+    noaa_weather_enabled: bool = True
+    opensky_enabled: bool = True
+    amap_web_enabled: bool = True
+    fx_rates_enabled: bool = True
+    holidays_enabled: bool = True
+    travel_advisories_enabled: bool = True
+
     # Web Push（VAPID，RFC 8291/8292）：未显式配置密钥时首次启动自动生成并持久化到数据库（适合自托管演示）
     web_push_enabled: bool = True
     web_push_vapid_subject: str = Field(default="mailto:wingwatch@example.invalid", max_length=256)

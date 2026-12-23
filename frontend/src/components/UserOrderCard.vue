@@ -23,6 +23,7 @@ const emit = defineEmits([
   'insight',
   'forecast',
   'trip-plan',
+  'intel',
   'fare-probe',
   'alternatives',
   'share',
@@ -100,6 +101,7 @@ const hasBookedLegs = computed(() => {
         <button v-if="isFlight" class="link-btn" @click="emit('insight', order)">等待体检</button>
         <button v-if="isFlight" class="link-btn" @click="emit('forecast', order)">AI 时机预测</button>
         <button v-if="isFlight" class="link-btn" @click="emit('trip-plan', order)">AI 行程规划</button>
+        <button v-if="isFlight" class="link-btn" @click="emit('intel', order)">实时情报</button>
         <button v-if="canShare" class="link-btn" @click="emit('share', order)">搭子共享</button>
         <button v-if="isFlight" class="link-btn" @click="emit('toggle-trend', order)">
           {{ expandedTrend ? '收起走势' : '看价格走势' }}
@@ -117,6 +119,7 @@ const hasBookedLegs = computed(() => {
         <button v-if="isFlight" class="link-btn" @click="emit('forecast', order)">AI 时机预测</button>
         <button v-if="isFlight" class="link-btn" @click="emit('alternatives', order)">Pareto 备选</button>
         <button v-if="isFlight" class="link-btn" @click="emit('trip-plan', order)">AI 行程规划</button>
+        <button v-if="isFlight" class="link-btn" @click="emit('intel', order)">实时情报</button>
         <button v-if="hasBookedLegs" class="link-btn" @click="emit('calendar', order)">加日历</button>
         <button v-if="isFlight" class="link-btn" @click="emit('toggle-trend', order)">
           {{ expandedTrend ? '收起走势' : '看价格走势' }}

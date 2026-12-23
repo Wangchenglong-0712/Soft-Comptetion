@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextvars
+import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import timedelta
@@ -23,6 +24,8 @@ from app.services.trip_legs import (
     passenger_mix_present,
     uses_leg_progress,
 )
+
+logger = logging.getLogger(__name__)
 
 _EVENT_TITLE = {
     EventType.REFUND: "退票出现",
@@ -63,11 +66,13 @@ class CardGenerator:
         now_fn=None,
         confirm_window_minutes: int = 15,
         weather_client=None,
+        intel=None,
         price_board=None,
     ) -> None:
         self._now_fn = now_fn or now_utc
         self._window = confirm_window_minutes
         self._weather = weather_client  # AmapWeatherClient | None
+        self._intel = intel  # TravelIntelService | None（Open-Meteo 等免 Key 备用天气）
         self._board = price_board  # 需实现 current_prices(route, exclude, limit)
 
     @property
@@ -182,12 +187,21 @@ class CardGenerator:
             elif health in ("degraded", "open", "half_open"):
                 source_note += " · 数据源异常，已降级/稍后重试"
 
-        # 真实世界增强：出行类决策附带目的地天气预报（高德 API，可缺失）
+        # 真实世界增强：出行类决策附带目的地天气预报（高德 API，可缺失；缺失时回退 Open-Meteo）
         weather = None
-        if self._weather is not None and event.get("source") == "flight":
+        if event.get("source") == "flight":
             adcode = payload.get("adcode")
-            if adcode:
+            if self._weather is not None and adcode:
                 weather = self._weather.forecast_brief(str(adcode), payload.get("date"))
+            if weather is None and self._intel is not None and payload.get("date"):
+                route_text = str(payload.get("route") or cond.get("route") or "")
+                dest = route_text.split("-", 1)[1] if "-" in route_text else ""
+                if dest:
+                    try:
+                        weather = self._intel.weather_brief(dest, str(payload.get("date")))
+                    except Exception:  # noqa: BLE001 - 天气是增强项，失败忽略
+                        logger.warning("决策卡备用天气查询失败（忽略）", exc_info=True)
+                        weather = None
 
         breakdown = None
         if event.get("source") == "flight" and passenger_mix_present(order):

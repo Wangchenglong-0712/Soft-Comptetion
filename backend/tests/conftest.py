@@ -50,6 +50,8 @@ def runtime(session_factory):
             gaode_api_key=None,
             real_flight_enabled=False,
             background_sweeper_enabled=False,
+            # 测试默认关闭公开外部数据源，保证零网络、确定性
+            public_data_enabled=False,
             # 测试与本地 .env 的免打扰时段解耦，避免夜间运行时事件被暂存导致用例不稳定
             quiet_hours_start=None,
             quiet_hours_end=None,

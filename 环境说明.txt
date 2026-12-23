@@ -1,5 +1,9 @@
 「望航」(WingWatch) 项目环境说明
 ====================================================
+更新日期: 2026-12-23（v4.5 免 Key / 复用已有 Key 公开数据源接入：Open-Meteo 天气/空气质量/地理编码、NOAA 机场
+          METAR/TAF、OpenSky 匿名航班状态、高德 Web 路径规划/POI/地理编码、Frankfurter/open.er-api 汇率、
+          Nager.Date 节假日、GOV.UK 旅行建议、OurAirports+OpenFlights 离线机场/时区目录；
+          行程规划/决策卡/出行提醒融合 + 用户端「实时情报」弹层；无新增 pip/npm 下载）
 更新日期: 2026-12-23（v4.4 AI 深度增强：多模态付款截图 AI 核验 / AI 主动守候日报 / 校准概率预测与 AI 决策解释 /
           AI 搭子协调员 / 本地长期记忆检索与会话压缩 / 前端端侧模型离线推理 / 智能体 SSE 流式+语音对话+澄清追问 /
           AI 运营面板 / 离线评测集 v2 / 迁移 0017_daily_briefs；无新增 pip/npm 下载）
@@ -21,7 +25,7 @@ Python   : 3.12.16
   - pydantic-settings 2.16.4 配置管理
   - sqlalchemy 2.1.10        ORM (SQLite 存储)
   - httpx 0.29.0             HTTP 客户端 (DeepSeek / 高德 / Webhook / 核价 / 压测脚本)
-  - pytest 9.2.0             单元测试 (当前 585 项后端 / 72 个测试文件 + 29 项前端 node:test（含组件 SSR 渲染）+ 浏览器 E2E，零网络)
+  - pytest 9.2.0             单元测试 (当前 601 项后端 / 73 个测试文件 + 30 项前端 node:test（含组件 SSR 渲染）+ 浏览器 E2E，零网络)
   - cryptography 51.0.1      飞书加密事件 AES-256-CBC 解密 + 本地 HTTPS 自签名证书生成 + Web Push VAPID/内容加密
   - python-dotenv 1.2.4       .env 密钥管理 (API Key 不入库)
   - nodejs 22.24.0 (conda-forge)  前端构建工具链
@@ -34,6 +38,16 @@ Python   : 3.12.16
 1. 后端: 无新增 pip 包；DeepSeek 文本/多模态复用 DEEPSEEK_API_KEY + httpx 直调 OpenAI 兼容 REST；
    本地端侧小模型权重随仓库提供：backend/app/ai_assets/local_intent_model.json；前端同构权重模块
    frontend/src/ai/localIntentModel.js（`scripts/sync_local_model.py` 同步；`scripts/train_local_model.py` 重训时自动导出，无需新依赖）。
+   v4.5 公开数据源全部免 Key / 复用已有 GAODE_API_KEY（统一 httpx 客户端 + 标准库）：
+   - Open-Meteo（天气/空气质量/地理编码，免 Key）
+   - NOAA Aviation Weather Center（机场 METAR/TAF，免 Key）
+   - OpenSky Network（匿名航班状态，免 Key，匿名限流较严）
+   - 高德 Web 服务扩展（路径规划/POI/地理编码，复用已有 GAODE_API_KEY）
+   - Frankfurter（ECB）+ open.er-api.com（汇率，免 Key，双源）
+   - Nager.Date（公共节假日，免 Key；中国调休以官方公告为准）
+   - GOV.UK Content API（FCDO 海外旅行安全提醒，免 Key）
+   - OurAirports（Public Domain）+ OpenFlights（ODbL）离线机场/时区目录：`backend/app/data/airports.json`
+     （`scripts/sync_reference_data.py` 可手动刷新，运行时零网络）
 2. 前端 (frontend/ 目录内, node_modules 仅在该目录, 不污染全局):
    npm install (使用 conda dasai 环境自带 Node 22)
    依赖: vue 3.5 / vue-router 4.5 / vite 6 / @vitejs/plugin-vue 5
@@ -89,6 +103,10 @@ Python   : 3.12.16
   C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\live_probe.py --origin 福州 --destination 成都 --date 2027-02-14 --min-flights 1
   C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\load_probe.py --base-url http://127.0.0.1:8000 --requests 200 --concurrency 10
   C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\load_probe.py --base-url http://127.0.0.1:8000 --duration-seconds 259200 --concurrency 10 --output data\soak_72h.json
+公开数据源参考数据刷新 (backend/ 目录; 需要网络, 生成 app/data/airports.json; 运行时离线读取):
+  C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\sync_reference_data.py
+公开数据源接口: GET /api/intel/status · /api/intel/weather · /api/intel/airport-weather · /api/intel/route ·
+  /api/intel/fx · /api/intel/holidays · /api/intel/travel-advice · /api/intel/orders/{id}（其余见 /docs）
 运维指标: GET /metrics (需请求头 X-Admin-Token) · GET /ready · GET /health
 数据库迁移与回滚 (backend/ 目录; 启动也会自动 upgrade; 当前最新 0017_daily_briefs):
   C:\miniconda3\envs\dasai\python.exe -X utf8 -m app.migrate status|upgrade|check
@@ -147,6 +165,13 @@ Python   : 3.12.16
   每个迁移定义 revert，可用 `python -X utf8 -m app.migrate rollback --to <version> --yes` 回滚（先备份）
 - 支付回执：/api/orders/{id}/payment/confirm 可回填飞猪订单号（6–32 位字母/数字/短横线）与实付金额（须等于锁定金额），
   回执写入 payment_proof（格式/金额一致性/验证等级）并进入审计链，响应返回 payment_receipt（含链哈希）
+- 免费公开数据源（v4.5，默认开启，可独立关闭并自动降级；均免 Key，高德复用已有 GAODE_API_KEY）:
+  PUBLIC_DATA_ENABLED / PUBLIC_DATA_TIMEOUT_SECONDS / PUBLIC_DATA_CACHE_TTL_SECONDS /
+  PUBLIC_DATA_RATE_LIMIT_PER_MINUTE（主开关、超时、缓存 TTL、按 IP 限流）；
+  OPEN_METEO_ENABLED / NOAA_WEATHER_ENABLED / OPENSKY_ENABLED / AMAP_WEB_ENABLED /
+  FX_RATES_ENABLED / HOLIDAYS_ENABLED / TRAVEL_ADVISORIES_ENABLED（各子源独立开关）
+  说明：天气/机场气象/地面交通/节假日/汇率/旅行建议/匿名航班状态仅作行程辅助，均带来源标识；
+  任何超时/限流/解析失败返回空并静默降级，不阻塞主链路；机场目录来自本地 OurAirports+OpenFlights 数据文件。
 - 文档一致性：`scripts/check_docs.py` 校验 README/环境说明/计划书中的迁移版本、测试基线与关键能力口径；已纳入质量门禁与 CI
 
 五、环境使用约束

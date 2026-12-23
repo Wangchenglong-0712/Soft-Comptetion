@@ -55,6 +55,10 @@ const emit = defineEmits(['close', 'image-change', 'generate'])
         <span v-if="plan.facts.distance_km">直线距离约 {{ plan.facts.distance_km }} km</span>
       </div>
       <p v-if="plan.facts.map_note" class="form-hint">{{ plan.facts.map_note }}</p>
+      <p
+        v-if="plan.facts.live_intel && (plan.facts.live_intel.sources || []).length"
+        class="form-hint"
+      >已接入实时情报：{{ (plan.facts.live_intel.sources || []).join(' · ') }}</p>
       <p v-if="plan.image_note" class="ai-draft-meta warn">{{ plan.image_note }}</p>
       <div class="ins-block">
         <div class="ins-block-title">行程时间线</div>

@@ -14,6 +14,7 @@
 | 维度 | 已实现能力 |
 |---|---|
 | **真实盯票** | 飞猪 FlyAI 真实票价（主源）+ 可选 HTTP 第二真实源故障切换；按航线/日期/灵活窗口/往返/多程、乘客构成、国际/港澳台税费、行李额/退改签/票价档位过滤；**含税估算价**统一口径；价格走势 / AI 时机预测 / 等待体检 What-if / Pareto 组合备选 |
+| **公开真实情报** | **零 Key / 复用已有 Key 的公开数据源**：Open-Meteo 天气/空气质量/地理编码、NOAA 机场 METAR/TAF、OpenSky 匿名航班状态、高德路径规划/POI/地理编码（复用 `GAODE_API_KEY`）、Frankfurter/open.er-api 汇率、Nager.Date 节假日、GOV.UK 旅行安全提醒、OurAirports+OpenFlights 离线机场/时区目录；自动融合进行程规划/决策卡天气/出行提醒，并提供 `/api/intel/*` 只读接口与用户端「实时情报」弹层，全部可降级、带来源署名 |
 | **人机确认闭环** | 决策卡倒计时 → 手机一键确认/拒绝 → 官方飞猪链接待付款 → 「我已付款/没付继续盯」；付款回填飞猪订单号与实付金额，生成含格式/金额一致性校验的**可核验支付回执**（写入审计链）；支持往返/多程分程付款进度；**AI 绝不代付、不自动下单、不碰验证码** |
 | **纯真实模式** | 用户端 `/u` 与管理员端 `/admin` 仅面向真实机票盯守：服务端强制写入 `live_only`，只接受真实数据源事件；`/demo` 演示沙箱、管理员演示注入/预置/清空工具与 `/api/demo/*`、`/api/sandbox/*` 已从生产入口移除；多品类统一引擎仅保留在自动化测试中验证，不接真实第三方票务/餐厅接口 |
 | **AI 原生的可信协同** | AI 帮填（文本/截图/系统分享/语音转文字）、多模态行程规划、长期偏好记忆、**本地长期记忆检索**（本人委托/回执/决策卡/行程/会话，零云端、带出处）、会话长期摘要压缩、**AI 主动守候日报**（每日定时汇总活跃委托与时机建议，数字事实护栏，Web Push/飞书/WS 推送）、**决策解释与校准概率**（带 Brier/校准曲线与回测方向准确率，输出买/等/确认依据与风险）、**AI 搭子协调员**（共享委托冲突解释、成员让步影响与协调建议，需发起人确认后改单）、**多模态付款截图 AI 核验**（只读提取订单号/金额与锁价核对，提示注入拒绝，不代付）、AI 智能体（20+ 工具，含搭子协调/历史检索；云端 function calling + 本地规划器降级、待确认方案、**SSE 流式回复、语音对话与语音播报、关键条件缺失澄清追问**）、AI 模拟下单核价（只读打开官方下单页观察费用，证据/上下界护栏，来源可解释）、**前端端侧模型离线推理**（PWA 内复刻意图模型实时预判，前后端权重一致性门禁）；**每用户「仅本地 AI」开关** + **每日云端调用配额**（`AI_DAILY_CLOUD_CALL_LIMIT`，成本护栏）；固定脱敏离线 AI 评测集 v2（意图/解析/护栏/提示注入/本地智能体）纳入质量门禁；管理端 **AI 运营面板**（降级率/云端占比/延迟 P95/按用途分解/近 7 日趋势/智能体工具使用与待确认方案） |
@@ -56,6 +57,7 @@ Copy-Item backend\.env.example backend\.env
 - AI 模拟下单核价：只读打开官方下单页，读不到合计时由 AI 结合页面证据与公开规则估算并标注 `official_page / provider_final / ai_estimate / local_rule`；页面提示注入文本会被拒绝回退本地规则。
 - 飞书交互卡片：配置 `NOTIFY_WEBHOOK_URL`/飞书应用凭证后，决策卡与待付款提醒以交互卡片推送，可直接在飞书点「同意购买/不要了/我已经付好了/没付继续盯」。
 - 我的数据：导出 JSON 审计包、复制/重新生成身份恢复码（旧码与已迁移设备立即失效）、生成 6 位一次性迁移码、**仅本地 AI 开关**、**Web Push 系统通知订阅**（HTTPS 下）、删除全部数据。
+- 实时情报：航班委托卡片点「实时情报」查看目的地天气/空气质量、机场 METAR/TAF、航班状态、机场↔市区接驳、节假日与汇率参考；**AI 行程规划**自动融合这些公开情报并把台风/降雨/机场交通等真实事实带入时间线与提醒（任一来源不可用自动缺失，不编造）。
 
 ## 架构总览
 
@@ -114,17 +116,20 @@ C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\admin_totp.py generate
 C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\gen_vapid_keys.py
 C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\prune_data.py --days 90 --dry-run
 C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\live_probe.py --origin 福州 --destination 成都 --date 2027-02-14
+C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\sync_reference_data.py
 C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\load_probe.py --base-url http://127.0.0.1:8000 --requests 200 --concurrency 10
 C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\load_probe.py --base-url http://127.0.0.1:8000 --duration-seconds 259200 --concurrency 10 --output data\soak_72h.json
 ```
 
-- **测试基线**：后端 **585 项**零网络 pytest（72 个测试文件；LLM/天气/Webhook 全 MockTransport，业务库全内存 SQLite）+ 前端 **29 项** Node 单元测试（含核心组件 SSR 渲染测试） + 浏览器 E2E（管理员登录/真实委托详情/搜索/通知队列、用户迁移/恢复码轮换/智能体/**手机视口真实用户 Pareto 备选/仅本地 AI 开关/Web Push 入口/旧 `/demo` 链接回退 `/u`**）。行覆盖率门禁：后端 app ≥ 80%，前端 utils ≥ 80%。
+- **测试基线**：后端 **601 项**零网络 pytest（73 个测试文件；LLM/天气/Webhook/公开数据源全 MockTransport，业务库全内存 SQLite）+ 前端 **30 项** Node 单元测试（含核心组件 SSR 渲染测试）+ 浏览器 E2E（管理员登录/真实委托详情/搜索/通知队列、用户迁移/恢复码轮换/智能体/**手机视口真实用户 Pareto 备选/仅本地 AI 开关/Web Push 入口/旧 `/demo` 链接回退 `/u`**）。行覆盖率门禁：后端 app ≥ 80%，前端 utils ≥ 80%。
+- **公开数据源回归**：`backend/tests/test_public_data.py` 覆盖各免 Key 客户端解析/缓存/TTL/失败降级/双源回退/路径与坐标校验、统一情报聚合、API 权限与率限、行程规划/决策卡/出行提醒集成及机场参考数据同步脚本；真实网络探活由管理员按需调用 `/api/intel/*`（不纳入 CI 零网络测试）。
 - **离线 AI 评测与文档一致性**：`scripts/eval_ai.py` 固定脱敏用例集 v2（意图 10 / 规则解析 5 / 回复护栏 7 / 提示注入 5 / 本地智能体 4，共 31 条）默认准确率 100%；`scripts/check_docs.py` 校验文档中的迁移版本/测试基线与关键能力口径一致；`scripts/sync_local_model.py` 同步前后端端侧模型权重。
 - **依赖锁定**：`backend/requirements.lock`（与 conda `dasai` 环境一致的精确版本）与 `frontend/package-lock.json`；CI 与本地均零新增工具依赖（覆盖率使用 Python 3.12 `sys.monitoring` 与 Node 内置 test coverage）。
 - **版本化迁移**：当前最新 `0017_daily_briefs`（含 0013 outbox owner、0014 用户级 AI 策略、0015 报价时长、0016 Web Push 订阅/VAPID 密钥表、0017 AI 守候日报表），支持 `app.migrate rollback`。
 - **安全**：生产禁用默认管理员口令；CSP 等安全响应头；`/metrics` 需 `X-Admin-Token`；认证失败按 IP 限流（HTTP/WS）+ 管理员全局失败限流；可选管理员 TOTP 动态口令与 12 小时会话令牌；恢复码可重新生成并吊销已迁移设备令牌；`REQUIRE_HTTPS` 强制 HTTPS；仅 `TRUSTED_PROXIES` 内代理的 `X-Forwarded-For`/`X-Forwarded-Proto` 被采信；飞书回调生产环境 fail-closed；页面提示注入防护与回归测试。
 - **隐私/数据生命周期**：每个用户可切换「仅本地 AI」；删除用户覆盖设备令牌/迁移码/outbox/AI 策略/Web Push 订阅/延迟事件；自动保留期清理（含未被引用的过期事件）；数据库容量指标 `wingwatch_db_size_bytes`；备份恢复演练脚本 `scripts/backup_drill.py`；生产入口不挂载演示/Mock 路由（仅自动化测试运行时注入）。
 - **真实源回归**：`backend/tests/fixtures/` 脱敏 FlyAI/官方下单页固定样例；FlyAI 容错解析（日志前缀/BOM/结构异常分类计数）、连续解析失败阈值告警；`scripts/live_probe.py`（支持 `--min-flights`/`--output`）与手动工作流 `.github/workflows/live-probe.yml`（默认定时关闭）；`/metrics` 暴露 `wingwatch_source_parse_failures_total`（聚合主源与 failover 子源）。
+- **公开情报边界**：Open-Meteo（非商业免费需署名）、NOAA、OpenSky（匿名限流较严）、高德、Frankfurter/open.er-api、Nager.Date、GOV.UK 均为第三方公开数据源，无 SLA；系统逐一设置独立开关/超时/缓存/来源署名，失败返回空并保留原有本地估算，不编造天气/航班/汇率/节假日，最终以官方最新发布为准；机场目录为本地 OurAirports+OpenFlights 数据（可手动刷新）。
 - **性能**：定向单订单刷新 + 去抖合并 + 等待上限；本地轻量压测记录见 [`docs/工程化说明.md`](docs/工程化说明.md)（200 请求/并发 10：0 错误，p50 ≈ 139ms，p95 ≈ 351ms，吞吐 ≈ 53 rps；20s 持续压测 1385 请求 0 错误，p50 ≈ 83ms，p95 ≈ 481ms，吞吐 ≈ 68 rps；单机 SQLite 小规模；72 小时长稳使用 `load_probe.py --duration-seconds 259200 --output ...` 按需执行）。
 
 ## 诚实边界（不夸大）
@@ -142,8 +147,8 @@ C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\load_probe.py --base-url htt
 ## 目录与文档
 
 ```
-backend/     FastAPI 后端：engines / api / services / models / tests（585 项）/ scripts（迁移、冒烟、备份、备份演练、审计锚点、AI 评测、端侧模型同步、TOTP/VAPID 工具、训练、探活、压测、lint、覆盖率）/ requirements.lock
-frontend/    Vue3 + Vite 双端：views（UserView/AdminView）、components（NewOrderSheet/DailyBriefCard/ShareSheet/InsightSheet/TripPlanSheet/ForecastSheet/FareProbeSheet/AlternativesSheet/AgentChatSheet/UserDataCard 等）、utils（order/options/voice/push/localIntent/sse）、ai（本地意图模型权重模块）、tests、scripts（e2e/lint）
+backend/     FastAPI 后端：engines / api / services / models / data（机场离线数据）/ tests（601 项）/ scripts（迁移、冒烟、备份、备份演练、审计锚点、AI 评测、端侧模型同步、参考数据同步、TOTP/VAPID 工具、训练、探活、压测、lint、覆盖率）/ requirements.lock
+frontend/    Vue3 + Vite 双端：views（UserView/AdminView）、components（NewOrderSheet/DailyBriefCard/ShareSheet/InsightSheet/TripPlanSheet/TravelIntelSheet/ForecastSheet/FareProbeSheet/AlternativesSheet/AgentChatSheet/UserDataCard 等）、utils（order/options/voice/push/localIntent/sse）、ai（本地意图模型权重模块）、tests、scripts（e2e/lint）
 docs/        项目计划书 / 设计方案（历史稿）/ 智能体架构 / 工程化说明 / 演示与验收 / 隐私说明 / 一页纸介绍
 scripts/     quality.ps1 本地一键门禁
 启动服务.ps1 一键启动（支持 -Https，可参数化 Python/npm 路径）

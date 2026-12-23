@@ -37,6 +37,7 @@ def service_status(rt: Runtime = Depends(get_runtime)) -> dict:
         "ai_vision_available": rt.vision is not None,
         "ai_vision_model": rt.settings.ai_vision_model if rt.vision is not None else None,
         "weather_available": bool(rt.settings.gaode_api_key),
+        "public_data": rt.intel.status(),
         "ai_forecast_enabled": bool(rt.settings.ai_forecast_enabled),
         "ai_trip_plan_enabled": bool(rt.settings.ai_trip_plan_enabled),
         "ai_preference_enabled": bool(rt.settings.ai_preference_enabled),

@@ -183,6 +183,54 @@ test('AgentChatSheet renders voice dialog controls and streaming-safe dialog', a
   assert.match(html, /当前浏览器不支持语音识别/)
 })
 
+test('TravelIntelSheet renders live weather, airport weather, transfer and sources', async () => {
+  const html = await renderComponent('TravelIntelSheet.vue', {
+    order: { id: 1, target: '福州-成都' },
+    intel: {
+      sources: ['Open-Meteo', 'NOAA Aviation Weather', '高德地图', 'Nager.Date'],
+      destination: {
+        city: '成都',
+        airport: { iata: 'CTU', icao: 'ZUUU', name: 'Chengdu Shuangliu International Airport' },
+        local_time: { local_time: '2027-01-15 19:30' },
+        weather: {
+          brief: '多云 12~20°C',
+          forecast: { precipitation_probability: 10, wind_speed_max: 5 },
+          air_quality: { pm2_5: 12, us_aqi: 55, level: '良' },
+        },
+        metar: { raw: 'METAR ZUUU 150600Z 9999 FEW030 18/10 Q1020' },
+        taf: { raw: 'TAF ZUUU 150305Z 1506/1606 02004MPS 6000 BKN020' },
+      },
+      ground_transfer: {
+        city: '成都',
+        airport: { iata: 'CTU' },
+        route: { distance_km: 45, duration_minutes: 60, source_label: '高德地图' },
+      },
+      holiday: { date: '2027-01-01', local_name: '元旦', source_label: 'Nager.Date' },
+      fx: { base: 'USD', quote: 'CNY', rate: 6.7, amount: 10, converted: 67, source_label: 'Frankfurter（ECB）' },
+      flight_status: { count: 1, states: [{ callsign: 'MF8101' }] },
+      disclaimer: '外部公开信息仅作行程辅助，请以官方最新发布为准',
+    },
+  })
+  assert.match(html, /实时出行情报/)
+  assert.match(html, /role="dialog"/)
+  assert.match(html, /aria-label="实时出行情报"/)
+  assert.match(html, /Open-Meteo/)
+  assert.match(html, /多云 12~20°C/)
+  assert.match(html, /PM2\.5 12/)
+  assert.match(html, /METAR ZUUU/)
+  assert.match(html, /TAF ZUUU/)
+  assert.match(html, /45 km/)
+  assert.match(html, /元旦/)
+  assert.match(html, /1 USD ≈ 6\.7 CNY/)
+  assert.match(html, /MF8101/)
+  assert.match(html, /官方最新发布为准/)
+  const empty = await renderComponent('TravelIntelSheet.vue', {
+    order: { id: 1, target: '福州-成都' },
+    intel: null,
+  })
+  assert.match(empty, /暂无实时情报/)
+})
+
 test('DailyBriefCard renders brief summary, suggestions and source label', async () => {
   const html = await renderComponent('DailyBriefCard.vue', {
     brief: {

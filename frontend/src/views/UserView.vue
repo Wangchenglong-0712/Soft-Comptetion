@@ -13,6 +13,7 @@ import NewOrderSheet from '../components/NewOrderSheet.vue'
 import AlternativesSheet from '../components/AlternativesSheet.vue'
 import ForecastSheet from '../components/ForecastSheet.vue'
 import TripPlanSheet from '../components/TripPlanSheet.vue'
+import TravelIntelSheet from '../components/TravelIntelSheet.vue'
 import InsightSheet from '../components/InsightSheet.vue'
 import FareProbeSheet from '../components/FareProbeSheet.vue'
 import ShareSheet from '../components/ShareSheet.vue'
@@ -383,6 +384,12 @@ const tripNotes = ref('')
 const tripImageBase64 = ref('')
 const tripImageType = ref('image/png')
 const tripImageName = ref('')
+
+// 免 Key 公开数据源：实时出行情报
+const intelOrder = ref(null)
+const intelData = ref(null)
+const intelLoading = ref(false)
+const intelError = ref('')
 
 // P2-3 共享委托 / 搭子
 const shareOpen = ref(false)
@@ -2212,6 +2219,23 @@ async function generateTripPlan() {
   }
 }
 
+/* ---------- 免 Key 公开数据源：实时出行情报 ---------- */
+
+async function openIntel(order) {
+  intelOrder.value = order
+  intelData.value = null
+  intelError.value = ''
+  intelLoading.value = true
+  try {
+    const { intel } = await api.getOrderIntel(order.id)
+    intelData.value = intel
+  } catch (e) {
+    intelError.value = e.message || '实时情报获取失败'
+  } finally {
+    intelLoading.value = false
+  }
+}
+
 /* ---------- P2-3 共享委托 / 搭子 ---------- */
 
 function resetShareJoinPrefs() {
@@ -2708,6 +2732,7 @@ onUnmounted(() => {
         @insight="openInsight"
         @forecast="openForecast"
         @trip-plan="openTripPlan"
+        @intel="openIntel"
         @fare-probe="openFareProbe"
         @alternatives="openAlternatives"
         @share="openShare"
@@ -2735,6 +2760,7 @@ onUnmounted(() => {
         @toggle-receipts="toggleReceipts"
         @forecast="openForecast"
         @trip-plan="openTripPlan"
+        @intel="openIntel"
         @fare-probe="openFareProbe"
         @alternatives="openAlternatives"
         @calendar="addToCalendar"
@@ -3163,6 +3189,15 @@ onUnmounted(() => {
       @close="tripOrder = null"
       @image-change="onTripImageChange"
       @generate="generateTripPlan"
+    />
+
+    <TravelIntelSheet
+      v-if="intelOrder"
+      :order="intelOrder"
+      :intel="intelData"
+      :loading="intelLoading"
+      :error="intelError"
+      @close="intelOrder = null"
     />
 
     <!-- P1-6 AI 记忆弹层 -->

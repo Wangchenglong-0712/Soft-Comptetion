@@ -70,6 +70,7 @@ from app.services.source_health import SourceHealthTracker
 from app.services.sweeper import Sweeper
 from app.services.trip_alternatives import TripAlternativesService
 from app.services.trip_planning import TripPlanningService
+from app.services.travel_intel import TravelIntelService
 from app.services.user_service import UserService
 from app.services.wait_insight import WaitInsightService
 from app.services.weather import AmapWeatherClient
@@ -134,6 +135,7 @@ class Runtime:
     alternatives: TripAlternativesService
     interaction_adapters: AdapterRegistry
     web_push: WebPushService
+    intel: TravelIntelService
 
 
 def build_runtime(
@@ -191,8 +193,11 @@ def build_runtime(
     # 监视引擎订阅事件总线，触发决策卡时实时广播
     # 天气客户端只在配置了高德 key 时启用（无 key 优雅降级）
     weather_client = AmapWeatherClient(settings) if settings.gaode_api_key else None
+    # 免 Key / 复用已有 Key 的公开情报源（Open-Meteo / NOAA / OpenSky / 高德扩展 / 汇率 / 节假日等）
+    intel = TravelIntelService(settings)
     card_generator = CardGenerator(
         weather_client=weather_client,
+        intel=intel,
         confirm_window_minutes=settings.card_confirm_window_minutes,
     )  # price_board 由 runtime 在 mock 服务创建后通过 bind_price_board 注入
     quiet_hours = None
@@ -273,6 +278,7 @@ def build_runtime(
         session_factory,
         notifier,
         weather_client=weather_client,
+        intel=intel,
         quiet_hours=quiet_hours,
         day_reminder_lead_hours=settings.day_reminder_lead_hours,
     )
@@ -520,6 +526,7 @@ def build_runtime(
         session_factory,
         settings,
         weather_client=weather_client,
+        intel=intel,
         llm=llm,
         vision=vision,
         local_engine=local_ai,
@@ -642,4 +649,5 @@ def build_runtime(
         alternatives=alternatives,
         interaction_adapters=interaction_adapters,
         web_push=web_push,
+        intel=intel,
     )

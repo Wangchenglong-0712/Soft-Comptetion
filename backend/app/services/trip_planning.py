@@ -73,6 +73,7 @@ class TripPlanningService:
         settings: Settings,
         *,
         weather_client=None,
+        intel=None,
         llm: DeepSeekClient | None = None,
         vision: VisionClient | None = None,
         local_engine: LocalAIEngine | None = None,
@@ -83,6 +84,7 @@ class TripPlanningService:
         self._session_factory = session_factory
         self._settings = settings
         self._weather = weather_client
+        self._intel = intel
         self._llm = llm
         self._vision = vision
         self._local = local_engine or LocalAIEngine(enabled=settings.local_ai_enabled)
@@ -179,6 +181,32 @@ class TripPlanningService:
                     facts["weather_back"] = self._weather.forecast_brief(
                         back_adcode, str(facts["back_date"])
                     )
+        # 免 Key 公开情报：Open-Meteo 天气/空气质量、NOAA 机场气象、高德接驳、节假日、汇率、OpenSky
+        live_intel = None
+        if self._intel is not None:
+            try:
+                live_intel = self._intel.trip_context(
+                    route,
+                    str(facts["date"]) if facts.get("date") else None,
+                    flight_no=str(facts.get("flight_no") or cond.get("flight_no") or "") or None,
+                    back_date=str(facts["back_date"]) if facts.get("back_date") else None,
+                )
+            except Exception:  # noqa: BLE001 - 外部情报失败不阻塞行程规划
+                logger.warning("行程规划外部情报聚合失败（忽略）", exc_info=True)
+                live_intel = None
+        if isinstance(live_intel, dict):
+            dest_weather = ((live_intel.get("destination") or {}).get("weather") or {})
+            if not facts.get("weather") and dest_weather.get("brief"):
+                facts["weather"] = dest_weather["brief"]
+            transfer = live_intel.get("ground_transfer") or {}
+            route_info = transfer.get("route") if isinstance(transfer, dict) else None
+            if isinstance(route_info, dict) and route_info.get("distance_km") is not None:
+                note = f"{transfer.get('city') or '目的地'}机场到市区约 {route_info['distance_km']} km"
+                if route_info.get("duration_minutes"):
+                    note += f" / 驾车约 {route_info['duration_minutes']} 分钟"
+                note += "（高德路径规划，实时路况以实际为准）"
+                facts["map_note"] = f"{facts['map_note']}；{note}" if facts.get("map_note") else note
+        facts["live_intel"] = live_intel
         return order, facts
 
     def _vision_extract(self, image_b64: str, media_type: str) -> dict:
@@ -364,6 +392,7 @@ class TripPlanningService:
                 "depart_time": facts.get("depart_time"),
                 "weather": facts.get("weather"),
                 "weather_back": facts.get("weather_back"),
+                "live_intel": facts.get("live_intel"),
                 "distance_km": round(facts["distance_km"]) if facts.get("distance_km") else None,
                 "map_note": facts.get("map_note"),
                 "price": facts.get("price"),
