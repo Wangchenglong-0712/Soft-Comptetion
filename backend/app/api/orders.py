@@ -29,12 +29,13 @@ from app.api.serialize import order_out, receipt_out
 from app.engines.executor import ExecutionError
 from app.engines.order_parser import ParsedOrderSpec
 from app.enums import OrderCategory, OrderStatus, ReceiptAction
-from app.models import DelegationOrder, Receipt, ReceiptAuditChain
+from app.models import AIInvocation, DelegationOrder, Receipt, ReceiptAuditChain
 from app.runtime import Runtime
 from app.services.calendar import build_order_ics
 from app.services.itinerary import collect_bookings, order_has_booked_trip
 from app.services.clock import now_utc, shanghai_now
 from app.services.fare_probe_agent import FareProbeError
+from app.services.payment_proof_ai import PaymentProofError
 from app.services.live_mode import is_demo_user_id
 from app.services.order_service import DuplicateActiveOrderError, OrderEditError
 from app.services.order_validation import validate_flight_conditions
@@ -340,6 +341,8 @@ class PaymentConfirmRequest(BaseModel):
 
     order_no: str | None = Field(default=None, max_length=64)
     paid_amount: int | None = Field(default=None, ge=1, le=10_000_000)
+    # 可选：付款截图 AI 核验 invocation id（由 /payment/proof-analyze 返回；服务端校验归属）
+    proof_invocation_id: int | None = Field(default=None, ge=1)
 
     @field_validator("order_no")
     @classmethod
@@ -350,6 +353,58 @@ class PaymentConfirmRequest(BaseModel):
         if cleaned and not re.match(r"^[A-Za-z0-9-]{6,32}$", cleaned):
             raise ValueError("订单号需为 6–32 位字母/数字/短横线（以飞猪官方页面为准）")
         return cleaned or None
+
+
+_PROOF_IMAGE_TYPES = {"image/png", "image/jpeg", "image/jpg", "image/webp", "image/gif"}
+
+
+class PaymentProofAnalyzeRequest(BaseModel):
+    """付款截图 AI 核验：上传截图 → 只提取字段并核对，不改变委托状态、不自动确认付款。"""
+
+    image_base64: str = Field(min_length=1, max_length=6_000_000)
+    image_media_type: str = Field(default="image/png", max_length=40)
+
+
+@router.post("/{order_id}/payment/proof-analyze")
+def analyze_payment_proof(
+    order_id: int,
+    body: PaymentProofAnalyzeRequest,
+    request: Request,
+    auth: AuthContext = Depends(get_auth),
+    rt: Runtime = Depends(get_runtime),
+) -> dict:
+    """多模态 AI 付款凭证核验（预览）：从截图提取订单号/金额并与锁价核对，用户确认后才写回执。"""
+    order = load_owned_order(rt, order_id, auth)
+    enforce_rate_limit(request, rt, "llm", limit=rt.settings.llm_rate_limit_per_minute)
+    image_b64 = body.image_base64.strip()
+    media_type = body.image_media_type.strip().lower()
+    if media_type not in _PROOF_IMAGE_TYPES:
+        raise HTTPException(status_code=422, detail="仅支持 PNG/JPEG/WEBP/GIF 图片")
+    if image_b64.startswith("data:") and "," in image_b64:
+        header, image_b64 = image_b64.split(",", 1)
+        if "image/" in header:
+            media_type = header.split(";", 1)[0].replace("data:", "").strip().lower()
+        if media_type not in _PROOF_IMAGE_TYPES:
+            raise HTTPException(status_code=422, detail="仅支持 PNG/JPEG/WEBP/GIF 图片")
+    try:
+        decoded = _b64.b64decode(image_b64, validate=True)
+    except (_binascii.Error, ValueError) as exc:
+        raise HTTPException(status_code=422, detail="图片 base64 格式不正确") from exc
+    if len(decoded) > rt.settings.ai_max_image_bytes:
+        raise HTTPException(status_code=413, detail="图片过大，请压缩后再试")
+    enforce_ai_quota(rt, order.user_id)
+    try:
+        result = rt.payment_proof.analyze(
+            order_id=order.id,
+            image_b64=image_b64,
+            media_type=media_type,
+            user_id=order.user_id,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except PaymentProofError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return result
 
 
 @router.post("/{order_id}/refresh")
@@ -405,17 +460,57 @@ def payment_confirm(
 
     返回结构化 `payment_receipt`（含格式与金额一致性校验结果、回执 id 与链哈希），供用户核验。
     """
-    load_owned_order(rt, order_id, auth)
+    order = load_owned_order(rt, order_id, auth)
+    ai_verification = None
+    proof_invocation_id = body.proof_invocation_id if body is not None else None
+    if proof_invocation_id is not None:
+        with rt.session_factory() as session:
+            inv = session.get(AIInvocation, proof_invocation_id)
+            if (
+                inv is None
+                or inv.purpose != "payment_proof_verify"
+                or inv.order_id != order_id
+                or inv.user_id != order.user_id
+            ):
+                raise HTTPException(
+                    status_code=422,
+                    detail="付款凭证 AI 核验记录不存在或不属于该委托，请重新上传截图核验",
+                )
+            inv_detail = dict(inv.detail or {})
+            stored_fields = dict(inv_detail.get("fields") or {})
+            external_order_no = body.order_no if body is not None else None
+            paid_amount = body.paid_amount if body is not None else None
+            matched = True
+            stored_no = stored_fields.get("order_no")
+            if external_order_no and stored_no and str(stored_no).upper() != str(external_order_no).upper():
+                matched = False
+            stored_amount = stored_fields.get("paid_amount")
+            if paid_amount is not None and stored_amount is not None and int(stored_amount) != int(paid_amount):
+                matched = False
+            ai_verification = {
+                "invocation_id": inv.id,
+                "provider": inv.provider,
+                "model": inv.model,
+                "mode": inv.mode,
+                "verified": bool(inv_detail.get("verified")),
+                "checks": inv_detail.get("checks") or {},
+                "fields": stored_fields,
+                "matched_submission": matched,
+                "note": "AI 仅从截图提取并核对字段，最终以飞猪官方订单页为准；AI 不代付",
+            }
     try:
         order, done = rt.executor.confirm_payment(
             order_id,
             external_order_no=body.order_no if body is not None else None,
             paid_amount=body.paid_amount if body is not None else None,
+            ai_verification=ai_verification,
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ExecutionError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if proof_invocation_id is not None:
+        rt.ai_audit.mark_adopted(proof_invocation_id)
     rt.ws_notifier.push_order_update(order)
     trigger_trip_reminder(rt, order)
     payment_receipt = None

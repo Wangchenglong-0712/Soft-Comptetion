@@ -48,6 +48,7 @@ from app.services.local_ai import LocalAIEngine
 from app.services.notifier import MultiNotifier
 from app.services.order_service import OrderService
 from app.services.outbox import OutboxService
+from app.services.payment_proof_ai import PaymentProofService
 from app.services.preference_memory import PreferenceMemoryService
 from app.services.price_forecast import PriceForecastService
 from app.services.rate_limit import RateLimiter
@@ -112,6 +113,7 @@ class Runtime:
     trip_planning: TripPlanningService
     shared_delegation: SharedDelegationService
     fare_probe: FareProbeAgent
+    payment_proof: PaymentProofService
     channel_bot: ChannelBotService
     feishu_client: FeishuClient
     feishu_notifier: FeishuAppNotifier | None
@@ -451,6 +453,13 @@ def build_runtime(
         fee_rule=fee_rule,
         ai_policy=ai_policy,
     )
+    payment_proof = PaymentProofService(
+        session_factory,
+        settings,
+        vision=vision,
+        audit=ai_audit,
+        ai_policy=ai_policy,
+    )
     if (
         real_flight_poller is not None
         and settings.fare_probe_enabled
@@ -574,6 +583,7 @@ def build_runtime(
         trip_planning=trip_planning,
         shared_delegation=shared_delegation,
         fare_probe=fare_probe,
+        payment_proof=payment_proof,
         channel_bot=channel_bot,
         feishu_client=feishu_client,
         feishu_notifier=feishu_notifier if feishu_client.configured else None,

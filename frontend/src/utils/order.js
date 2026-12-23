@@ -302,7 +302,31 @@ export function formatPaymentProof(proof) {
     amount_only: '金额一致性已核对',
     unverified: '仅确认已付款（未回填凭证）',
   }
-  return labels[proof.verification] || ''
+  let text = labels[proof.verification] || ''
+  const ai = proof.ai_verification
+  if (ai && typeof ai === 'object') {
+    const aiLabel = ai.verified ? 'AI 截图核验通过' : '已附 AI 截图核验记录'
+    text = text ? `${text} · ${aiLabel}` : aiLabel
+  }
+  return text
+}
+
+/** 付款截图 AI 核验结果的一句话摘要（用于列表/提示）。 */
+export function proofAnalysisSummary(result) {
+  if (!result || typeof result !== 'object') return ''
+  const notes = Array.isArray(result.notes) ? result.notes.filter(Boolean) : []
+  if (result.source !== 'cloud_vision') {
+    return notes[0] || '请手动核对并回填订单号与实付金额'
+  }
+  const parts = []
+  parts.push(result.verified ? 'AI 截图核验通过' : 'AI 截图核验需人工确认')
+  const fields = result.fields || {}
+  if (fields.order_no) parts.push(`订单号 ${fields.order_no}`)
+  if (fields.paid_amount !== null && fields.paid_amount !== undefined) {
+    parts.push(`实付 ¥${fields.paid_amount}`)
+  }
+  if (notes.length) parts.push(notes[0])
+  return parts.join(' · ')
 }
 
 export function filterOrders(orders, { search = '', status = '' } = {}) {

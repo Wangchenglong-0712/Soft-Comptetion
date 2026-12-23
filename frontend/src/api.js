@@ -269,12 +269,15 @@ export const api = {
     request(`/orders/${id}/insights${days ? `?days=${days}` : ''}`, userOpt()),
   fareProbeOrder: (id, refresh = false) =>
     request(`/orders/${id}/fare-probe${refresh ? '?refresh=1' : ''}`, userOpt({ method: 'POST' })),
-  confirmPayment: (id, orderNo, paidAmount) => {
+  analyzePaymentProof: (id, payload) =>
+    request(`/orders/${id}/payment/proof-analyze`, userOpt({ method: 'POST', body: payload })),
+  confirmPayment: (id, orderNo, paidAmount, proofInvocationId) => {
     const body = {}
     if (orderNo) body.order_no = orderNo
     if (paidAmount !== null && paidAmount !== undefined && paidAmount !== '') {
       body.paid_amount = Number(paidAmount)
     }
+    if (proofInvocationId) body.proof_invocation_id = Number(proofInvocationId)
     return request(
       `/orders/${id}/payment/confirm`,
       userOpt({

@@ -6,7 +6,9 @@ import {
   filterOrders,
   formatChanges,
   formatDate,
+  formatPaymentProof,
   orderMeta,
+  proofAnalysisSummary,
   receiptSummary,
 } from '../src/utils/order.js'
 
@@ -107,4 +109,32 @@ test('formatChanges and filterOrders support admin filtering/search', () => {
   assert.equal(filterOrders(orders, { search: 'mu5108' }).length, 1)
   assert.equal(filterOrders(orders, { search: '#2' }).length, 1)
   assert.equal(filterOrders(orders, { search: '不存在' }).length, 0)
+})
+
+test('proofAnalysisSummary and formatPaymentProof expose AI proof verification', () => {
+  assert.equal(proofAnalysisSummary(null), '')
+  assert.match(proofAnalysisSummary({ source: 'manual', notes: ['请手动回填'] }), /请手动回填/)
+  assert.match(proofAnalysisSummary({ source: 'manual' }), /手动核对/)
+  const ok = {
+    source: 'cloud_vision',
+    verified: true,
+    fields: { order_no: 'FLIGGY20261222', paid_amount: 1920 },
+    notes: [],
+  }
+  assert.equal(proofAnalysisSummary(ok), 'AI 截图核验通过 · 订单号 FLIGGY20261222 · 实付 ¥1920')
+  const bad = {
+    source: 'cloud_vision',
+    verified: false,
+    fields: { order_no: null, paid_amount: 900 },
+    notes: ['金额不一致'],
+  }
+  assert.match(proofAnalysisSummary(bad), /需人工确认/)
+  assert.match(proofAnalysisSummary(bad), /金额不一致/)
+  assert.equal(formatPaymentProof({ verification: 'unverified' }), '仅确认已付款（未回填凭证）')
+  assert.equal(
+    formatPaymentProof({ verification: 'order_no_and_amount', ai_verification: { verified: true } }),
+    '订单号与金额已核对 · AI 截图核验通过',
+  )
+  assert.equal(formatPaymentProof({ verification: 'unverified', ai_verification: { verified: false } }), '仅确认已付款（未回填凭证） · 已附 AI 截图核验记录')
+  assert.equal(formatPaymentProof(null), '')
 })

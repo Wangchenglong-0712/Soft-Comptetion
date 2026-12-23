@@ -20,6 +20,7 @@ import {
   TIME_LABEL,
   formatDate,
   formatPaymentProof,
+  proofAnalysisSummary,
   validatePaymentProof,
 } from '../utils/order'
 import {
@@ -227,6 +228,8 @@ const serviceStatus = ref(null)
 const refreshingOrder = ref(null)
 const payOrderNos = reactive({})
 const payAmounts = reactive({})
+const proofAnalysis = reactive({})
+const proofAnalyzing = ref(null)
 
 async function loadServiceStatus() {
   try {
@@ -1426,6 +1429,33 @@ async function onReject(card) {
 
 /* ---------- 付款闭环 ---------- */
 
+function onProofImageChange(order, event) {
+  const file = event.target.files && event.target.files[0]
+  if (event.target) event.target.value = ''
+  if (!file) return
+  readImageFile(file, async (img) => {
+    proofAnalyzing.value = order.id
+    delete proofAnalysis[order.id]
+    try {
+      const res = await api.analyzePaymentProof(order.id, {
+        image_base64: img.base64,
+        image_media_type: img.type,
+      })
+      proofAnalysis[order.id] = res
+      const fields = res.fields || {}
+      if (fields.order_no) payOrderNos[order.id] = fields.order_no
+      if (fields.paid_amount !== null && fields.paid_amount !== undefined) {
+        payAmounts[order.id] = fields.paid_amount
+      }
+      showToast(proofAnalysisSummary(res))
+    } catch (e) {
+      showToast(e.message || '付款截图核验失败，请手动核对')
+    } finally {
+      if (proofAnalyzing.value === order.id) proofAnalyzing.value = null
+    }
+  })
+}
+
 async function confirmPay(order) {
   try {
     const orderNo = String(payOrderNos[order.id] || '').trim()
@@ -1438,13 +1468,16 @@ async function confirmPay(order) {
       showToast(proof.message)
       return
     }
+    const proofId = proofAnalysis[order.id] ? proofAnalysis[order.id].invocation_id : null
     const { order: updated, done, payment_receipt: paymentReceipt } = await api.confirmPayment(
       order.id,
       proof.body.order_no,
-      proof.body.paid_amount
+      proof.body.paid_amount,
+      proofId
     )
     delete payOrderNos[order.id]
     delete payAmounts[order.id]
+    delete proofAnalysis[order.id]
     const verifiedNote = formatPaymentProof(paymentReceipt && paymentReceipt.proof)
     const suffix = `${orderNo ? `（订单 ${orderNo}）` : ''}${verifiedNote ? ` · ${verifiedNote}` : ''}`
     if (done) showToast(`已确认付款，订好了${suffix}`)
@@ -2540,6 +2573,18 @@ onUnmounted(() => {
         <p class="pay-tip">{{ po.target }} · 请到飞猪官方页面完成下单并付款（在官方页面提交订单后平台通常会短暂保留座位/价格，以页面为准；AI 不会替你付钱）<template v-if="po.payment.leg"> · {{ paymentLegLabel(po) }}</template><template v-if="po.payment.deadline_local"> · 请在 {{ po.payment.deadline_local }} 前完成付款，超时自动释放回蹲守</template></p>
         <p v-if="po.payment.monitor_state && po.payment.monitor_state.notice" class="pay-tip" style="color:#b45309"><b>价格/余票提示：</b>{{ po.payment.monitor_state.notice }}</p>
         <a class="btn green block" :href="po.payment.url" target="_blank" rel="noopener">去飞猪官方付款 →</a>
+        <label class="pay-proof-ai">
+          <input
+            type="file"
+            accept="image/png,image/jpeg,image/webp,image/gif"
+            :disabled="proofAnalyzing === po.id"
+            @change="onProofImageChange(po, $event)"
+          />
+          {{ proofAnalyzing === po.id ? 'AI 正在核验付款截图…' : '📷 上传付款截图，AI 帮你核对并回填（可选）' }}
+        </label>
+        <p v-if="proofAnalysis[po.id]" class="pay-proof-result" :class="{ ok: proofAnalysis[po.id].verified }">
+          {{ proofAnalysisSummary(proofAnalysis[po.id]) }}
+        </p>
         <input
           v-model.trim="payOrderNos[po.id]"
           class="pay-order-input"
@@ -3412,6 +3457,29 @@ onUnmounted(() => {
   outline: none;
 }
 .pay-order-input:focus { border-color: var(--primary); background: #fff; }
+.pay-proof-ai {
+  display: block;
+  margin-top: 10px;
+  padding: 9px 10px;
+  border: 1px dashed var(--line);
+  border-radius: 10px;
+  font-size: 12.5px;
+  color: var(--text-2);
+  background: var(--bg);
+  cursor: pointer;
+  text-align: center;
+}
+.pay-proof-ai input { display: none; }
+.pay-proof-result {
+  margin-top: 8px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: #b45309;
+  background: #fff7e6;
+  border-radius: 8px;
+  padding: 7px 9px;
+}
+.pay-proof-result.ok { color: var(--green); background: var(--green-soft); }
 .pay-actions { display: flex; justify-content: space-between; gap: 10px; margin-top: 10px; }
 .pay-actions .btn { flex: 1; }
 

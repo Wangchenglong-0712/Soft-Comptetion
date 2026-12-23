@@ -31,7 +31,8 @@ from app.services.trip_legs import (
 
 logger = logging.getLogger(__name__)
 # 官方订单号回填格式：6–32 位字母/数字/短横线（不做真实性断言，仅防明显误填）
-_PAYMENT_ORDER_NO_RE = re.compile(r"^[A-Za-z0-9-]{6,32}$")
+PAYMENT_ORDER_NO_RE = re.compile(r"^[A-Za-z0-9-]{6,32}$")
+_PAYMENT_ORDER_NO_RE = PAYMENT_ORDER_NO_RE
 
 
 class ExecutionError(RuntimeError):
@@ -254,6 +255,7 @@ class Executor:
         *,
         external_order_no: str | None = None,
         paid_amount: int | None = None,
+        ai_verification: dict | None = None,
     ) -> tuple[DelegationOrder, bool]:
         """用户点“我已付款”：待付款 → 已订好（或部分锁价 → 继续蹲剩余）。
 
@@ -302,6 +304,12 @@ class Executor:
                 "verification": verification,
                 "note": "单号仅做格式与金额一致性校验，最终以飞猪官方订单页为准；AI 不代付",
             }
+            if ai_verification is not None:
+                payment_proof["ai_verification"] = ai_verification
+                payment_proof["note"] = (
+                    "单号与金额已做规则一致性校验，并附带 AI 付款截图核验辅助（仅提取与比对，不代付）；"
+                    "最终以飞猪官方订单页为准"
+                )
             order.payment_url = None
             order.payment_total = None
             order.payment_quantity = None
@@ -321,6 +329,11 @@ class Executor:
                     "verification": verification,
                     "payment_proof": payment_proof,
                     "channel": "fliggy_official",
+                    **(
+                        {"ai_invocation_id": ai_verification.get("invocation_id")}
+                        if ai_verification is not None and ai_verification.get("invocation_id")
+                        else {}
+                    ),
                     **({"leg": leg} if leg else {}),
                 },
             )

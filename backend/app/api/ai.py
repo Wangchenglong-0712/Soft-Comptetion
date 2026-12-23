@@ -41,6 +41,7 @@ def ai_status(rt: Runtime = Depends(get_runtime)) -> dict:
         "trip_plan_enabled": bool(rt.settings.ai_trip_plan_enabled),
         "shared_delegation_enabled": bool(rt.settings.ai_shared_delegation_enabled),
         "weather_available": bool(rt.settings.gaode_api_key),
+        "payment_proof_ai": rt.payment_proof.status(),
         "feishu_bot_configured": bool(rt.feishu_client.configured),
         "feishu_inbound_enabled": True,
         "agent": {
@@ -63,6 +64,7 @@ def ai_status(rt: Runtime = Depends(get_runtime)) -> dict:
             "agent_orchestrator",
             "agent_tool_calling",
             "agent_human_confirmation",
+            "payment_proof_ai_verify",
         ],
     }
 
