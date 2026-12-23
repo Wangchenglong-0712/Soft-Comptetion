@@ -52,7 +52,7 @@ powershell -ExecutionPolicy Bypass -File .\构建APK.ps1 `
 
 ## 五、边界
 
-- APK 不内置 Python 后端与数据库；电脑后端未启动、不在同一 Wi-Fi 或防火墙拦截 8000 端口时，页面显示「页面暂时打不开」并提供重试/更改服务器地址。
+- APK 不内置 Python 后端与数据库；电脑后端未启动、不在同一 Wi-Fi 或防火墙拦截 8000 端口时，应用会先探测后端并显示「服务不可用」提示（含连接地址与原因），提供重试/更改服务器地址；后端返回 HTTP 5xx 时同样提示服务不可用。
 - WebView 壳不提供原生 TWA（Trusted Web Activity）与系统级常驻通知/分享目标；页面关闭后的提醒仍依赖电脑后端配置的 Web Push / 飞书 / Webhook / Bark，或重新打开 App 后通过 WS 获取。
 - APK 为本地演示自签名安装包，未上架应用商店；更换构建密钥会导致无法覆盖安装，需先卸载旧版。
 - 本次未新增后端/前端依赖；`node_modules` 与 Android SDK 均位于项目本地，不污染全局环境。

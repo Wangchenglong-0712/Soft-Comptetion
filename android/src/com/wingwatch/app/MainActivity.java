@@ -31,6 +31,7 @@ import android.webkit.WebChromeClient;
 import android.webkit.WebChromeClient.FileChooserParams;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -42,6 +43,8 @@ import android.widget.Toast;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -71,6 +74,7 @@ public class MainActivity extends Activity {
     private String serverUrl = "";
     private ValueCallback<Uri[]> filePathCallback;
     private PermissionRequest pendingPermissionRequest;
+    private int loadGeneration = 0;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -150,6 +154,13 @@ public class MainActivity extends Activity {
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 if (request.isForMainFrame()) {
                     showOffline(String.valueOf(error.getDescription()));
+                }
+            }
+
+            @Override
+            public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse errorResponse) {
+                if (request.isForMainFrame() && errorResponse.getStatusCode() >= 500) {
+                    showOffline("后端服务返回 HTTP " + errorResponse.getStatusCode());
                 }
             }
 
@@ -310,13 +321,14 @@ public class MainActivity extends Activity {
     private void showOffline(String detail) {
         progressBar.setVisibility(View.GONE);
         String extra = detail == null || detail.isEmpty() ? "" : "\n原因：" + detail;
-        offlineDetail.setText("无法连接到\n" + serverUrl + extra
-                + "\n\n请确认电脑上的望航服务已启动、手机与电脑在同一 Wi-Fi，然后重试。");
+        offlineDetail.setText("后端服务不可用\n无法连接到 " + serverUrl + extra
+                + "\n\n请确认电脑上的望航后端服务已开启（运行 启动服务.ps1），且手机与电脑处于同一 Wi-Fi，然后点击重试。");
         offlinePanel.setVisibility(View.VISIBLE);
         webView.setVisibility(View.INVISIBLE);
     }
 
     private void showSetup() {
+        loadGeneration++;
         setupPanel.setVisibility(View.VISIBLE);
         webView.setVisibility(View.INVISIBLE);
         offlinePanel.setVisibility(View.GONE);
@@ -375,13 +387,51 @@ public class MainActivity extends Activity {
         return builder.build().toString();
     }
 
-    private void loadServer(String url) {
+    private boolean probeBackend(String url) {
+        HttpURLConnection connection = null;
+        try {
+            URL target = new URL(url);
+            connection = (HttpURLConnection) target.openConnection();
+            connection.setConnectTimeout(3000);
+            connection.setReadTimeout(3000);
+            connection.setRequestMethod("GET");
+            connection.setInstanceFollowRedirects(true);
+            connection.setRequestProperty("Connection", "close");
+            int code = connection.getResponseCode();
+            return code > 0 && code < 500;
+        } catch (Exception e) {
+            return false;
+        } finally {
+            if (connection != null) {
+                connection.disconnect();
+            }
+        }
+    }
+
+    private void loadServer(final String url) {
+        final int generation = ++loadGeneration;
         setupPanel.setVisibility(View.GONE);
         offlinePanel.setVisibility(View.GONE);
         progressBar.setProgress(0);
         progressBar.setVisibility(View.VISIBLE);
         webView.setVisibility(View.VISIBLE);
-        webView.loadUrl(url);
+        Uri uri = Uri.parse(url);
+        if ("http".equalsIgnoreCase(uri.getScheme())) {
+            // 先探测后端是否可用，服务未开启时直接给出「服务不可用」提示（HTTPS 自签名交给 WebView 证书确认流程）
+            new Thread(() -> {
+                final boolean available = probeBackend(url);
+                runOnUiThread(() -> {
+                    if (generation != loadGeneration || isFinishing() || isDestroyed()) return;
+                    if (available) {
+                        webView.loadUrl(url);
+                    } else {
+                        showOffline("后端服务未开启或无法连接");
+                    }
+                });
+            }).start();
+        } else {
+            webView.loadUrl(url);
+        }
     }
 
     @Override
