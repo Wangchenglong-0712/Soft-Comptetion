@@ -162,3 +162,14 @@ test('NewOrderSheet renders the create-order dialog when mounted', async () => {
   assert.match(html, /新建蹲守/)
   assert.match(html, /就按这些条件，开始盯/)
 })
+
+test('UserManualSheet documents the Feishu bot binding tutorial', async () => {
+  const html = await renderComponent('UserManualSheet.vue')
+  assert.match(html, /如何绑定飞书机器人（详细教程）/)
+  assert.match(html, /生成飞书绑定码/)
+  assert.match(html, /绑定 绑定码/)
+  assert.match(html, /im\.message\.receive_v1/)
+  assert.match(html, /api\/bots\/feishu\/events/)
+  assert.match(html, /FEISHU_APP_ID/)
+  assert.match(html, /解绑/)
+})

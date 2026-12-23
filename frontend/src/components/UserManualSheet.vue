@@ -71,13 +71,43 @@ defineEmits(['close'])
         <div class="manual-step">
           <span class="manual-no">8</span>
           <div>
-            <b>AI 记忆、跨端连接与搭子共享</b>
-            <p>顶部「AI 记忆」会从你本人的委托里学习长期偏好（至少 2 条证据），全部显式展示、可手工修改、可清空并暂停学习；AI 帮填只在字段缺失时作为默认建议。「跨端」可生成飞书绑定码，绑定后在飞书机器人里发送「我的委托 / 帮我蹲 … / 确认 单号 / 取消 单号」；手机添加到主屏幕后，还可从系统分享把文本或截图「分享到望航」自动生成 AI 草稿。</p>
+            <b>AI 记忆与搭子共享</b>
+            <p>顶部「AI 记忆」会从你本人的委托里学习长期偏好（至少 2 条证据），全部显式展示、可手工修改、可清空并暂停学习；AI 帮填只在字段缺失时作为默认建议。手机添加到主屏幕后，还可从系统分享把文本或截图「分享到望航」自动生成 AI 草稿。</p>
             <p>「搭子」支持邀请码共享委托：搭子加入并填写各自预算/时段/直飞偏好，系统按最严格约束汇总共识并列出冲突，只有发起人确认后才会更新委托；成员可对决策卡投票（仅参考），不会自动下单。</p>
           </div>
         </div>
-        <div class="manual-step">
+        <div class="manual-step manual-feishu">
           <span class="manual-no">9</span>
+          <div>
+            <b>如何绑定飞书机器人（详细教程）</b>
+            <p class="manual-sub"><b>第一步：管理员一次性准备（自己部署时）</b></p>
+            <ol class="manual-ol">
+              <li>在飞书开放平台创建「企业自建应用」，在「添加应用能力」中启用<b>机器人</b>，按提示创建版本并发布（企业内通常需管理员审核通过）。</li>
+              <li>在应用凭证页复制 App ID / App Secret，填入 <code>backend/.env</code> 的 <code>FEISHU_APP_ID</code> / <code>FEISHU_APP_SECRET</code>；如需事件与卡片回调，再填入 <code>FEISHU_VERIFICATION_TOKEN</code> 与 <code>FEISHU_ENCRYPT_KEY</code>（强烈建议配置加密 Key），保存后重启服务。</li>
+              <li>在飞书开放平台「事件与回调」中把请求地址设为公网 HTTPS 可访问的 <code>https://你的域名/api/bots/feishu/events</code>，订阅「接收消息 im.message.receive_v1」；如需在飞书里直接点交互卡片按钮，再配置「卡片回调 card.action.trigger」（同一地址）。保存时飞书会发送校验请求，后端会自动应答。</li>
+              <li>本机/局域网服务需通过 HTTPS 反向代理或内网穿透工具暴露该地址；<code>ENV=prod</code> 时未配置验证 Token 或加密 Key 的飞书回调会被拒绝（403）。</li>
+            </ol>
+            <p class="manual-sub"><b>第二步：你在手机端绑定（约 30 秒）</b></p>
+            <ol class="manual-ol">
+              <li>打开用户端 <code>/u</code>，点顶部「跨端」→「生成飞书绑定码」，屏幕会显示 6 位绑定码（10 分钟内有效，只能使用一次）。</li>
+              <li>在飞书里打开刚才的机器人进入单聊（或在群里 @机器人），发送：<code>绑定 绑定码</code>（例如 <code>绑定 ABC123</code>，也支持 <code>bind ABC123</code>，不区分大小写）。</li>
+              <li>机器人回复「绑定成功！」即完成；「跨端」里的「已绑定渠道」会显示该飞书账号（脱敏），可随时点「解绑」。</li>
+            </ol>
+            <p class="manual-sub"><b>第三步：绑定后能做什么</b></p>
+            <ul class="manual-ul">
+              <li><code>我的委托</code>：查看最近 8 条委托与状态。</li>
+              <li><code>帮我蹲 明天福州飞成都 预算800 两张</code>：AI 解析并创建真实委托草稿，回复 <code>确认 单号</code> 开始盯守，或回复 <code>取消 单号</code> 放弃。</li>
+              <li><code>确认 单号</code> / <code>取消 单号</code> / <code>帮助</code>：确认、取消与查看命令。</li>
+              <li>配置应用凭证后，决策卡、待付款变化与出行提醒会私聊推送到飞书；飞书交互卡片上可直接点「同意购买 / 不要了 / 我已经付好了 / 没付继续盯」。仍需回到飞猪官方页面自行付款，AI 不代付、不自动下单。</li>
+            </ul>
+            <p class="manual-sub"><b>常见问题</b></p>
+            <p>· <b>机器人不回复？</b>确认 <code>backend/.env</code> 已填 <code>FEISHU_APP_ID</code> 与 <code>FEISHU_APP_SECRET</code> 并重启服务；确认应用已发布、已启用机器人能力、事件订阅地址公网可达且订阅了接收消息事件；可在飞书开放平台「事件与回调 → 推送日志」查看具体失败原因。</p>
+            <p>· <b>提示绑定码无效或过期？</b>绑定码 10 分钟过期且仅可使用一次，回到「跨端」重新生成即可；若提示「飞书还未绑定望航账号」，请先发送「绑定 你的绑定码」。</p>
+            <p>· <b>只配了群机器人 Webhook？</b>那只是单向群消息推送，不能在飞书里对话、绑定或点卡片按钮；需要按上面的应用机器人方式配置。</p>
+          </div>
+        </div>
+        <div class="manual-step">
+          <span class="manual-no">10</span>
           <div>
             <b>我的数据与隐私</b>
             <p>你使用的是一个只保存在本机的匿名身份，委托、回执、提醒、偏好记忆、AI 调用记录与共享关系只属于你自己。点顶部「我的数据」可导出 JSON 审计包（含回执审计链、偏好与 AI 调用记录，附 sha256 摘要）；也可在二次确认后彻底删除全部数据，系统只保留一条不含原始身份标识的匿名清理审计。换设备或清缓存前可复制身份恢复码，或生成一次性设备迁移码在另一台设备领取独立设备凭证。</p>
@@ -160,6 +190,28 @@ defineEmits(['close'])
 .manual-step b { font-size: 13.5px; color: var(--text); }
 .manual-step p { font-size: 12.5px; color: var(--text-2); line-height: 1.65; margin-top: 3px; }
 .manual-step p b { font-size: 12.5px; color: var(--text); }
+.manual-step p.manual-sub { margin-top: 8px; }
+.manual-ol,
+.manual-ul {
+  margin: 4px 0 0 16px;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+}
+.manual-ol li,
+.manual-ul li {
+  font-size: 12.5px;
+  color: var(--text-2);
+  line-height: 1.65;
+}
+.manual-step code {
+  font-size: 11.5px;
+  color: var(--primary-dark);
+  background: var(--primary-soft);
+  border-radius: 5px;
+  padding: 1px 5px;
+  word-break: break-all;
+}
 .manual-foot {
   position: sticky;
   bottom: 0;

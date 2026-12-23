@@ -77,9 +77,6 @@ FORBIDDEN_STALE_PHRASES = [
     "487",
     "前端 5 项",
     "前端 **5** 项",
-    "9 项 Node",
-    "9 项单测",
-    "9 项前端",
     "语音转文字未实现",
     "未实现管理员/用户口令校验独立限流",
     "迁移最新 `0015",
@@ -179,11 +176,19 @@ def run_checks() -> list[str]:
     for key in ENV_REQUIRED_KEYS:
         if key not in env_text:
             errors.append(f"backend/.env.example: 缺少配置项 {key}")
-    # 陈旧表述
+    # 陈旧表述（含旧前端测试基线的数字边界匹配，避免误伤 19 项）
+    stale_patterns = [
+        r"(?<!\d)9 项\s*Node",
+        r"(?<!\d)9 项单测",
+        r"(?<!\d)9 项前端",
+    ]
     for name, text in texts.items():
         for phrase in FORBIDDEN_STALE_PHRASES:
             if phrase in text:
                 errors.append(f"{name}: 存在陈旧/矛盾表述「{phrase}」")
+        for pattern in stale_patterns:
+            if re.search(pattern, text):
+                errors.append(f"{name}: 存在陈旧/矛盾表述「{pattern}」")
     # 测试文件数量描述（防止 64 个文件口径漂移）
     backend_file_count = len(list((BACKEND_ROOT / "tests").glob("test_*.py")))
     for name in ("README.md", "工程化说明.md", "项目计划书.md"):

@@ -117,7 +117,7 @@ C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\load_probe.py --base-url htt
 C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\load_probe.py --base-url http://127.0.0.1:8000 --duration-seconds 259200 --concurrency 10 --output data\soak_72h.json
 ```
 
-- **测试基线**：后端 **553 项**零网络 pytest（64 个测试文件；LLM/天气/Webhook 全 MockTransport，业务库全内存 SQLite）+ 前端 **18 项** Node 单元测试（含核心组件 SSR 渲染测试） + 浏览器 E2E（管理员登录/真实委托详情/搜索/通知队列、用户迁移/恢复码轮换/智能体/**手机视口真实用户 Pareto 备选/仅本地 AI 开关/Web Push 入口/旧 `/demo` 链接回退 `/u`**）。行覆盖率门禁：后端 app ≥ 80%，前端 utils ≥ 80%。
+- **测试基线**：后端 **553 项**零网络 pytest（64 个测试文件；LLM/天气/Webhook 全 MockTransport，业务库全内存 SQLite）+ 前端 **19 项** Node 单元测试（含核心组件 SSR 渲染测试） + 浏览器 E2E（管理员登录/真实委托详情/搜索/通知队列、用户迁移/恢复码轮换/智能体/**手机视口真实用户 Pareto 备选/仅本地 AI 开关/Web Push 入口/旧 `/demo` 链接回退 `/u`**）。行覆盖率门禁：后端 app ≥ 80%，前端 utils ≥ 80%。
 - **离线 AI 评测与文档一致性**：`scripts/eval_ai.py` 固定脱敏用例集（意图/规则解析/回复护栏/本地智能体）默认准确率 100%；`scripts/check_docs.py` 校验文档中的迁移版本/测试基线与关键能力口径一致。
 - **依赖锁定**：`backend/requirements.lock`（与 conda `dasai` 环境一致的精确版本）与 `frontend/package-lock.json`；CI 与本地均零新增工具依赖（覆盖率使用 Python 3.12 `sys.monitoring` 与 Node 内置 test coverage）。
 - **版本化迁移**：当前最新 `0016_web_push_subscriptions`（含 0013 outbox owner、0014 用户级 AI 策略、0015 报价时长、0016 Web Push 订阅/VAPID 密钥表），支持 `app.migrate rollback`。
