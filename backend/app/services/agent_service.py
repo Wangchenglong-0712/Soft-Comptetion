@@ -98,6 +98,14 @@ def _proposal_key(proposal: dict) -> str:
     )
 
 
+def _audit_conditions(proposal: dict) -> dict:
+    """待确认方案的关键条件快照（仅用于会话审计/反馈回流，不含原始输入）。"""
+    payload = proposal.get("payload") if isinstance(proposal.get("payload"), dict) else {}
+    spec = payload.get("spec") if isinstance(payload.get("spec"), dict) else {}
+    conditions = spec.get("conditions") if isinstance(spec.get("conditions"), dict) else {}
+    return dict(conditions)
+
+
 def _json_safe(value: Any) -> Any:
     return json.loads(json.dumps(value, ensure_ascii=False, default=str))
 
@@ -852,6 +860,7 @@ class AgentService:
                                 "action": action,
                                 "status": "failed",
                                 "summary": str(proposal.get("summary") or ""),
+                                "conditions": _audit_conditions(proposal),
                                 "error": str(exc)[:200],
                                 "at": now.isoformat(),
                             }
@@ -883,6 +892,7 @@ class AgentService:
                     "action": action,
                     "status": "confirmed",
                     "summary": summary,
+                    "conditions": _audit_conditions(proposal),
                     "at": now.isoformat(),
                 }
             )
@@ -939,6 +949,7 @@ class AgentService:
                     "action": found.get("action"),
                     "status": "rejected",
                     "summary": found.get("summary"),
+                    "conditions": _audit_conditions(found),
                     "at": now.isoformat(),
                 }
             )
