@@ -376,6 +376,47 @@ def _migrate_agent_sessions_and_runs(conn: Connection) -> None:
     )
 
 
+def _migrate_order_poll_diagnostics(conn: Connection) -> None:
+    """0018：真实巡检未命中诊断表（新库已由模型建表，幂等）。"""
+    conn.execute(
+        text(
+            "CREATE TABLE IF NOT EXISTS order_poll_diagnostics ("
+            "id INTEGER PRIMARY KEY, "
+            "order_id INTEGER NOT NULL, "
+            "route VARCHAR(64) NOT NULL DEFAULT '', "
+            "query_dates VARCHAR(160) NOT NULL DEFAULT '', "
+            "total_quotes INTEGER NOT NULL DEFAULT 0, "
+            "eligible INTEGER NOT NULL DEFAULT 0, "
+            "in_budget INTEGER NOT NULL DEFAULT 0, "
+            "outcome VARCHAR(32) NOT NULL DEFAULT 'no_quotes', "
+            "rejected JSON NOT NULL, "
+            "created_at DATETIME)"
+        )
+    )
+    conn.execute(
+        text(
+            "CREATE INDEX IF NOT EXISTS ix_order_poll_diagnostics_order_id "
+            "ON order_poll_diagnostics (order_id)"
+        )
+    )
+    conn.execute(
+        text(
+            "CREATE INDEX IF NOT EXISTS ix_order_poll_diagnostics_created_at "
+            "ON order_poll_diagnostics (created_at)"
+        )
+    )
+    conn.execute(
+        text(
+            "CREATE INDEX IF NOT EXISTS ix_order_poll_diagnostics_order_created "
+            "ON order_poll_diagnostics (order_id, created_at)"
+        )
+    )
+
+
+def _revert_order_poll_diagnostics(conn: Connection) -> None:
+    _drop_table_if_exists(conn, "order_poll_diagnostics")
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(version=BASELINE_VERSION, name="baseline schema managed by SQLAlchemy models"),
     Migration(
@@ -473,6 +514,12 @@ MIGRATIONS: tuple[Migration, ...] = (
         name="ai daily brief per user and local date",
         apply=_migrate_daily_briefs,
         revert=_revert_daily_briefs,
+    ),
+    Migration(
+        version="0018_order_poll_diagnostics",
+        name="per-order poll filter funnel diagnostics",
+        apply=_migrate_order_poll_diagnostics,
+        revert=_revert_order_poll_diagnostics,
     ),
 )
 

@@ -48,6 +48,7 @@ from app.models import (
     FlightPollLog,
     FlightPriceSnapshot,
     MonitorEvent,
+    OrderPollDiagnostic,
 )
 from app.services.city_adcode import route_destination_adcode
 from app.services.clock import now_utc, shanghai_now, utc_to_local
@@ -1059,6 +1060,7 @@ class RealFlightPoller:
         # (order_id, price, leg, date, flight_no, notified_at)
         marks: list[tuple[int, int, str | None, str, str, datetime]] = []
         payment_notices = 0
+        diagnostics: dict[int, dict] = {}
         for leg in legs:
             order_status = self._status_of(leg["order_id"])
             if leg.get("awaiting_payment"):
@@ -1070,10 +1072,37 @@ class RealFlightPoller:
             # 同一委托单的多程（往返回程）：前序程已触发时，后续程本轮跳过
             if order_status is not OrderStatus.WATCHING:
                 continue
+            diag = diagnostics.setdefault(
+                leg["order_id"],
+                {
+                    "route": leg["route"],
+                    "dates": list(leg["dates"]),
+                    "total_quotes": 0,
+                    "eligible": 0,
+                    "in_budget": 0,
+                    "rejected": {},
+                    "candidates": 0,
+                    "over_budget": 0,
+                    "same_as_last": 0,
+                    "failed_queries": 0,
+                    "empty_queries": 0,
+                },
+            )
             eligible: list[dict] = []
             for d in leg["dates"]:
-                for flight in results.get((leg["route"], d)) or []:
-                    if not self._eligible(flight, leg):
+                flights_for_key = results.get((leg["route"], d))
+                if flights_for_key is None:
+                    diag["failed_queries"] += 1
+                    continue
+                if not flights_for_key:
+                    diag["empty_queries"] += 1
+                    continue
+                for flight in flights_for_key:
+                    diag["total_quotes"] += 1
+                    reason = self._ineligible_reason(flight, leg)
+                    if reason is not None:
+                        rejected_counts = diag["rejected"]
+                        rejected_counts[reason] = rejected_counts.get(reason, 0) + 1
                         continue
                     enriched = dict(flight)
                     counts = leg.get("passenger_counts")
@@ -1094,11 +1123,24 @@ class RealFlightPoller:
                     else:
                         enriched["_effective_price"] = int(flight["price"])
                     eligible.append(enriched)
+                    diag["eligible"] += 1
             if not eligible:
                 continue
             eligible.sort(key=lambda f: f.get("_effective_price", f["price"]))
+            budget = leg.get("budget")
+            in_budget_n = sum(
+                1
+                for f in eligible
+                if budget is None
+                or int(f.get("_effective_price", f.get("price") or 0)) <= budget
+            )
+            diag["in_budget"] += in_budget_n
             candidate = self._pick_candidate(eligible, leg, now)
             if candidate is None:
+                if in_budget_n == 0:
+                    diag["over_budget"] += 1
+                else:
+                    diag["same_as_last"] += 1
                 continue
             if self._fare_probe is not None:
                 candidate = self._apply_fare_probe(candidate, leg)
@@ -1147,6 +1189,7 @@ class RealFlightPoller:
                 passenger_fares=candidate.get("passenger_fares"),
             )
             stats["events"] += 1
+            diag["candidates"] += 1
             hits_by_query[(leg["route"], d)] = hits_by_query.get((leg["route"], d), 0) + 1
             # 只在事件真的让该单进入 TRIGGERED（生成了决策卡）时记防重，
             # 避免被别的单抢先触发而白白吃掉本单的通知机会
@@ -1162,8 +1205,39 @@ class RealFlightPoller:
                     )
                 )
 
-        # 快照 + 巡检日志 + 防重标记 合并为一个写事务（一次提交）
-        self._persist_poll(results, hits_by_query, marks, now)
+        diagnostics_rows: list[OrderPollDiagnostic] = []
+        for order_id, diag in diagnostics.items():
+            if diag["candidates"] > 0:
+                outcome = "candidate"
+            elif diag["total_quotes"] == 0 and diag["failed_queries"] > 0:
+                outcome = "source_failed"
+            elif diag["total_quotes"] == 0:
+                outcome = "no_quotes"
+            elif diag["eligible"] == 0:
+                outcome = "filtered"
+            elif diag["in_budget"] == 0:
+                outcome = "over_budget"
+            elif diag["same_as_last"] > 0:
+                outcome = "same_as_last"
+            else:
+                outcome = "filtered"
+            diagnostics_rows.append(
+                OrderPollDiagnostic(
+                    order_id=order_id,
+                    route=str(diag["route"] or "")[:64],
+                    query_dates=",".join(str(d) for d in diag["dates"])[:160],
+                    total_quotes=int(diag["total_quotes"]),
+                    eligible=int(diag["eligible"]),
+                    in_budget=int(diag["in_budget"]),
+                    outcome=outcome,
+                    rejected=dict(diag["rejected"]),
+                    created_at=now,
+                )
+            )
+        # 快照 + 巡检日志 + 未命中诊断 + 防重标记 合并为一个写事务（一次提交）
+        self._persist_poll(
+            results, hits_by_query, marks, now, diagnostics=diagnostics_rows
+        )
         if payment_notices:
             stats["payment_notices"] = payment_notices
         return stats
@@ -1555,27 +1629,34 @@ class RealFlightPoller:
 
     @staticmethod
     def _eligible(flight: dict, leg: dict, now_local: datetime | None = None) -> bool:
+        return RealFlightPoller._ineligible_reason(flight, leg, now_local) is None
+
+    @staticmethod
+    def _ineligible_reason(
+        flight: dict, leg: dict, now_local: datetime | None = None
+    ) -> str | None:
+        """返回不满足偏好的原因码；None 表示通过全部筛选（供诊断漏斗统计）。"""
         if not flight.get("flight_no") or flight.get("seats", 0) <= 0:
-            return False
+            return "sold_out_or_invalid"
         if RealFlightPoller._is_departed(flight, now_local):
-            return False
+            return "departed"
         if leg["direct_only"] and flight.get("journey_type") != "直达":
-            return False
+            return "not_direct"
         if leg["flight_nos"] and flight["flight_no"].upper() not in leg["flight_nos"]:
-            return False
+            return "flight_no_mismatch"
         cabin_cn = _CABIN_CN.get(str(leg["cabin"] or ""))
         if cabin_cn and cabin_cn not in str(flight.get("cabin_class") or ""):
-            return False
+            return "cabin_mismatch"
         airline = str(leg["airline"] or "")
         if airline:
             fa = str(flight.get("airline") or "")
             if not airline_matches(airline, fa):
-                return False
+                return "airline_mismatch"
         max_duration_hours = _to_int(leg.get("max_duration_hours"))
         if max_duration_hours:
             duration_min = _to_int(flight.get("duration_min")) or 0
             if duration_min > 0 and duration_min > max_duration_hours * 60:
-                return False
+                return "duration_exceeded"
         arrive_before = leg.get("arrive_before")
         if arrive_before:
             deadline = _to_minutes(arrive_before)
@@ -1590,34 +1671,32 @@ class RealFlightPoller:
                 else:
                     arrival_total = None
                 if arrival_total is not None and arrival_total > deadline:
-                    return False
+                    return "arrive_too_late"
         min_baggage = _to_int(leg.get("min_checked_baggage_kg"))
         if min_baggage and min_baggage > 0:
             actual_baggage = _to_int(flight.get("baggage_kg"))
             if actual_baggage is None or actual_baggage < min_baggage:
-                return False
+                return "baggage_insufficient"
         for flag in ("refundable", "changeable"):
             preference = str(leg.get(flag) or "").strip().lower()
             if preference in ("true", "false"):
                 actual = flight.get(flag)
                 if actual is None or bool(actual) != (preference == "true"):
-                    return False
+                    return f"{flag}_mismatch"
         wanted_tier = str(leg.get("fare_tier") or "").strip().lower()
         if wanted_tier:
-            from app.services.fare_rules import infer_fare_tier
-
             if infer_fare_tier(flight) != wanted_tier:
-                return False
+                return "fare_tier_mismatch"
         pref = leg["time_pref"]
         if pref:
             lo, hi = _TIME_WINDOWS.get(pref, (0, 24))
             try:
                 hour = int(str(flight.get("depart_time") or "")[:2])
             except ValueError:
-                return False
+                return "time_pref_mismatch"
             if not (lo <= hour < hi):
-                return False
-        return True
+                return "time_pref_mismatch"
+        return None
 
     @staticmethod
     def _pick_candidate(eligible: list[dict], leg: dict, now: datetime | None = None) -> dict | None:
@@ -1824,8 +1903,10 @@ class RealFlightPoller:
         hits_by_query: dict[tuple[str, str], int],
         marks: list[tuple[int, int, str | None, str, str, datetime]],
         now: datetime,
+        *,
+        diagnostics: list[OrderPollDiagnostic] | None = None,
     ) -> None:
-        """一次事务落库：行情快照 + 报价明细快照 + 巡检日志 + 委托单防重标记。"""
+        """一次事务落库：行情快照 + 报价明细快照 + 巡检日志 + 诊断 + 委托单防重标记。"""
         snapshots: list[FlightPriceSnapshot] = []
         offers: list[FlightOfferSnapshot] = []
         logs: list[FlightPollLog] = []
@@ -1899,6 +1980,8 @@ class RealFlightPoller:
                 session.add_all(offers)
             if logs:
                 session.add_all(logs)
+            if diagnostics:
+                session.add_all(diagnostics)
             for order_id, price, leg, notify_date, flight_no, notified_at in marks:
                 order = session.get(DelegationOrder, order_id)
                 if order is not None:

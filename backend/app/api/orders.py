@@ -38,6 +38,7 @@ from app.services.fare_probe_agent import FareProbeError
 from app.services.explain_service import DecisionExplainError
 from app.services.payment_proof_ai import PaymentProofError
 from app.services.live_mode import is_demo_user_id
+from app.services.order_diagnostics import build_order_diagnostics
 from app.services.order_service import DuplicateActiveOrderError, OrderEditError
 from app.services.order_validation import validate_flight_conditions
 from app.services.trip_alternatives import AlternativesError
@@ -601,6 +602,18 @@ def order_insights(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.get("/{order_id}/diagnostics")
+def order_diagnostics(
+    order_id: int,
+    limit: int = Query(default=20, ge=1, le=100),
+    auth: AuthContext = Depends(get_auth),
+    rt: Runtime = Depends(get_runtime),
+) -> dict:
+    """未命中诊断：最近巡检轮次看到的报价数、偏好过滤原因与预算漏斗（只读）。"""
+    load_owned_order(rt, order_id, auth)
+    return build_order_diagnostics(rt.session_factory, order_id, limit=limit)
 
 
 @router.get("/{order_id}/alternatives")

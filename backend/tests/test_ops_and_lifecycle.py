@@ -256,6 +256,7 @@ def test_retention_prune_dry_run_then_delete(session_factory):
         "flight_poll_logs": 1,
         "flight_price_snapshots": 1,
         "flight_offer_snapshots": 1,
+        "order_poll_diagnostics": 0,
         "notification_deliveries": 1,
         "monitor_events": 0,
     }

@@ -6,6 +6,7 @@ import StatusBadge from '../components/StatusBadge.vue'
 import DecisionCardItem from '../components/DecisionCardItem.vue'
 import UserOrderCard from '../components/UserOrderCard.vue'
 import UserManualSheet from '../components/UserManualSheet.vue'
+import DiagnosticsSheet from '../components/DiagnosticsSheet.vue'
 import UserDataSheet from '../components/UserDataSheet.vue'
 import AgentChatSheet from '../components/AgentChatSheet.vue'
 import DailyBriefCard from '../components/DailyBriefCard.vue'
@@ -335,6 +336,15 @@ const transferCodeBusy = ref(false)
 const transferClaimInput = ref('')
 const transferClaimBusy = ref(false)
 
+// 未命中诊断（真实巡检每轮筛选漏斗：报价数 / 偏好过滤原因 / 预算）
+const diagOrder = ref(null)
+const diagByOrder = ref({})
+const diagLoading = ref(false)
+const diagError = ref('')
+const activeDiag = computed(() =>
+  diagOrder.value ? diagByOrder.value[diagOrder.value.id] || null : null
+)
+
 // 等待体检 / What-if（机票单：未命中归因 + 条件松弛模拟；确认后才调用改单接口）
 const insightOrder = ref(null)
 const insightByOrder = ref({})
@@ -621,6 +631,24 @@ async function loadReceipts(orderId) {
   } finally {
     if (loadingReceipts.value === orderId) loadingReceipts.value = null
   }
+}
+
+async function openDiagnostics(order) {
+  diagOrder.value = order
+  diagLoading.value = true
+  diagError.value = ''
+  try {
+    const report = await api.orderDiagnostics(order.id)
+    diagByOrder.value = { ...diagByOrder.value, [order.id]: report }
+  } catch (e) {
+    diagError.value = e.message || '未命中诊断加载失败'
+  } finally {
+    diagLoading.value = false
+  }
+}
+
+function closeDiagnostics() {
+  diagOrder.value = null
 }
 
 async function openInsight(order) {
@@ -2853,6 +2881,7 @@ onUnmounted(() => {
         @toggle-receipts="toggleReceipts"
         @refresh-price="refreshRealPrice"
         @insight="openInsight"
+        @diagnostics="openDiagnostics"
         @forecast="openForecast"
         @trip-plan="openTripPlan"
         @intel="openIntel"
@@ -3245,6 +3274,15 @@ onUnmounted(() => {
     <Transition name="sheet">
       <UserManualSheet v-if="manualOpen" @close="closeManual" />
     </Transition>
+
+    <DiagnosticsSheet
+      v-if="diagOrder"
+      :order="diagOrder"
+      :report="activeDiag"
+      :loading="diagLoading"
+      :error="diagError"
+      @close="closeDiagnostics"
+    />
 
     <InsightSheet
       v-if="insightOrder"

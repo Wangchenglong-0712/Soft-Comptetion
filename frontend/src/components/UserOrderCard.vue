@@ -21,6 +21,7 @@ const emit = defineEmits([
   'toggle-receipts',
   'refresh-price',
   'insight',
+  'diagnostics',
   'forecast',
   'trip-plan',
   'intel',
@@ -99,6 +100,7 @@ const hasBookedLegs = computed(() => {
         <button v-if="canFareProbe" class="link-btn" @click="emit('fare-probe', order)">AI 模拟下单核价</button>
         <button v-if="isFlight" class="link-btn" @click="emit('alternatives', order)">Pareto 备选</button>
         <button v-if="isFlight" class="link-btn" @click="emit('insight', order)">等待体检</button>
+        <button v-if="isFlight" class="link-btn" @click="emit('diagnostics', order)">未命中诊断</button>
         <button v-if="isFlight" class="link-btn" @click="emit('forecast', order)">AI 时机预测</button>
         <button v-if="isFlight" class="link-btn" @click="emit('trip-plan', order)">AI 行程规划</button>
         <button v-if="isFlight" class="link-btn" @click="emit('intel', order)">实时情报</button>

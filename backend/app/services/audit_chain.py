@@ -38,6 +38,7 @@ from app.models import (
     NotificationDelivery,
     OrderMember,
     OrderMemberVote,
+    OrderPollDiagnostic,
     OrderShare,
     Receipt,
     ReceiptAuditChain,
@@ -725,6 +726,17 @@ class AuditChainService:
                     .order_by(DailyBrief.id.asc())
                 ).all()
             )
+            order_diagnostics = (
+                list(
+                    session.scalars(
+                        select(OrderPollDiagnostic)
+                        .where(OrderPollDiagnostic.order_id.in_(order_ids))
+                        .order_by(OrderPollDiagnostic.id.asc())
+                    ).all()
+                )
+                if order_ids
+                else []
+            )
             for order_id in order_ids:
                 verifications.append(
                     _verify_in_session(
@@ -941,6 +953,21 @@ class AuditChainService:
                     }
                     for item in daily_briefs
                 ],
+                "poll_diagnostics": [
+                    {
+                        "id": item.id,
+                        "order_id": item.order_id,
+                        "route": item.route,
+                        "query_dates": item.query_dates,
+                        "total_quotes": item.total_quotes,
+                        "eligible": item.eligible,
+                        "in_budget": item.in_budget,
+                        "outcome": item.outcome,
+                        "rejected": item.rejected or {},
+                        "created_at": _dt(item.created_at),
+                    }
+                    for item in order_diagnostics
+                ],
             }
             verification = {
                 "valid": all(item["valid"] for item in verifications),
@@ -1053,6 +1080,11 @@ class AuditChainService:
                 session.execute(
                     delete(TripReminderDispatch)
                     .where(TripReminderDispatch.order_id.in_(order_ids))
+                    .execution_options(synchronize_session=False)
+                )
+                session.execute(
+                    delete(OrderPollDiagnostic)
+                    .where(OrderPollDiagnostic.order_id.in_(order_ids))
                     .execution_options(synchronize_session=False)
                 )
                 session.execute(
@@ -1201,6 +1233,7 @@ class AuditChainService:
                 "ai_policy": 0,
                 "push_subscriptions": 0,
                 "deferred_events": 0,
+                "poll_diagnostics": 0,
             }
             member_ids = list(
                 session.scalars(
@@ -1374,6 +1407,14 @@ class AuditChainService:
                     )
                     or 0
                 )
+                counts["poll_diagnostics"] = int(
+                    session.scalar(
+                        select(func.count())
+                        .select_from(OrderPollDiagnostic)
+                        .where(OrderPollDiagnostic.order_id.in_(order_ids))
+                    )
+                    or 0
+                )
                 session.execute(
                     delete(InsightReport)
                     .where(InsightReport.order_id.in_(order_ids))
@@ -1387,6 +1428,11 @@ class AuditChainService:
                 session.execute(
                     delete(TripReminderDispatch)
                     .where(TripReminderDispatch.order_id.in_(order_ids))
+                    .execution_options(synchronize_session=False)
+                )
+                session.execute(
+                    delete(OrderPollDiagnostic)
+                    .where(OrderPollDiagnostic.order_id.in_(order_ids))
                     .execution_options(synchronize_session=False)
                 )
                 session.execute(

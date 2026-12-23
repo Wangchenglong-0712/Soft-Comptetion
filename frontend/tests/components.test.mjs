@@ -301,6 +301,44 @@ test('UserDataSheet shows per-channel self-check results and failures', async ()
   assert.match(html, /notify-selfcheck-results/)
 })
 
+test('DiagnosticsSheet renders funnel summary, rejected reasons and poll timeline', async () => {
+  const html = await renderComponent('DiagnosticsSheet.vue', {
+    order: { id: 1, target: '福州-成都' },
+    report: {
+      window: 2,
+      summary: '本轮看到 2 个报价，均未通过偏好筛选：非直飞 1 个、免费行李额不足 1 个。',
+      rejected_totals: [
+        { reason: 'not_direct', label: '非直飞', count: 1 },
+        { reason: 'baggage_insufficient', label: '免费行李额不足', count: 1 },
+      ],
+      latest: {
+        total_quotes: 2,
+        eligible: 0,
+        in_budget: 0,
+        created_at_local: '12-23 10:00',
+      },
+      polls: [
+        {
+          id: 1,
+          outcome_label: '有报价，但全部不符合偏好条件',
+          created_at_local: '12-23 10:00',
+          summary: '本轮看到 2 个报价，均未通过偏好筛选：非直飞 1 个、免费行李额不足 1 个。',
+          rejected_labels: [
+            { reason: 'not_direct', label: '非直飞', count: 1 },
+            { reason: 'baggage_insufficient', label: '免费行李额不足', count: 1 },
+          ],
+        },
+      ],
+    },
+  })
+  assert.match(html, /role="dialog"/)
+  assert.match(html, /aria-label="未命中诊断"/)
+  assert.match(html, /非直飞/)
+  assert.match(html, /免费行李额不足/)
+  assert.match(html, /本轮报价/)
+  assert.match(html, /12-23 10:00/)
+})
+
 test('NewOrderSheet renders the create-order dialog when mounted', async () => {
   const noop = () => {}
   const baseProps = {
