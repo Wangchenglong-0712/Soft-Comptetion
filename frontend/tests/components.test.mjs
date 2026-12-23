@@ -174,6 +174,15 @@ test('ForecastSheet renders calibrated probability and AI decision explanation',
   assert.match(html, /本地解释模板/)
 })
 
+test('AgentChatSheet renders voice dialog controls and streaming-safe dialog', async () => {
+  const html = await renderComponent('AgentChatSheet.vue', {})
+  assert.match(html, /role="dialog"/)
+  assert.match(html, /aria-label="AI 智能体"/)
+  assert.match(html, /🎤 语音对话/)
+  assert.match(html, /🔊 语音播报回复/)
+  assert.match(html, /当前浏览器不支持语音识别/)
+})
+
 test('DailyBriefCard renders brief summary, suggestions and source label', async () => {
   const html = await renderComponent('DailyBriefCard.vue', {
     brief: {

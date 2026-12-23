@@ -19,6 +19,36 @@ export function getSpeechRecognitionCtor(win) {
   return win.SpeechRecognition || win.webkitSpeechRecognition || null
 }
 
+/** 语音播报（浏览器 SpeechSynthesis API，零依赖；不支持/异常时返回 false 并优雅降级）。 */
+export function speakText(win, text, { lang = 'zh-CN', rate = 1.05 } = {}) {
+  const clean = normalizeTranscript(text)
+  if (!clean) return false
+  if (!win || !win.speechSynthesis || typeof win.SpeechSynthesisUtterance !== 'function') {
+    return false
+  }
+  try {
+    win.speechSynthesis.cancel()
+    const utterance = new win.SpeechSynthesisUtterance(clean.slice(0, 600))
+    utterance.lang = lang
+    utterance.rate = rate
+    win.speechSynthesis.speak(utterance)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** 停止正在进行的语音播报（无能力时静默忽略）。 */
+export function stopSpeaking(win) {
+  if (!win || !win.speechSynthesis) return false
+  try {
+    win.speechSynthesis.cancel()
+    return true
+  } catch {
+    return false
+  }
+}
+
 export function createVoiceRecognizer({
   win = typeof window !== 'undefined' ? window : null,
   lang = 'zh-CN',

@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import json
+
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from app.api.deps import (
@@ -92,6 +95,63 @@ def agent_run(
         raise
     except Exception as exc:  # noqa: BLE001
         _raise_agent_error(exc)
+
+
+def _sse(event: str, data: dict) -> str:
+    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False, default=str)}\n\n"
+
+
+def _reply_chunks(text: str, size: int = 18) -> list[str]:
+    """把答复切成小片段用于 SSE 渐进显示（按码点切片，保留中文完整）。"""
+    chars = list(str(text or ""))
+    if not chars:
+        return []
+    return ["".join(chars[idx : idx + size]) for idx in range(0, len(chars), size)]
+
+
+@router.post("/run/stream")
+def agent_run_stream(
+    body: AgentRunRequest,
+    request: Request,
+    auth: AuthContext = Depends(get_auth),
+    rt: Runtime = Depends(get_runtime),
+) -> StreamingResponse:
+    """流式运行一轮智能体（SSE）：status → step → meta → delta（答复片段）→ done。"""
+    user_id = _resolve_agent_user(rt, auth, body.user_id)
+    enforce_rate_limit(request, rt, "llm", limit=rt.settings.llm_rate_limit_per_minute)
+    if not auth.is_admin:
+        enforce_ai_quota(rt, user_id)
+
+    def generate():
+        yield _sse("status", {"stage": "start", "message": "智能体正在规划并调用工具…"})
+        try:
+            result = rt.agent.run(
+                user_id=user_id,
+                text=body.text,
+                session_id=body.session_id,
+                workflow=body.workflow,
+                channel="api",
+            )
+        except Exception as exc:  # noqa: BLE001  # 流式响应内不能直接抛 HTTPException
+            status = 404 if isinstance(exc, AgentNotFoundError) else (
+                409 if isinstance(exc, AgentConflictError) else (422 if isinstance(exc, AgentError) else 500)
+            )
+            yield _sse("error", {"status": status, "detail": str(exc)})
+            return
+        for step in result.get("steps") or []:
+            if isinstance(step, dict) and step.get("type") == "tool":
+                yield _sse("step", {"step": step})
+        meta = {key: value for key, value in result.items() if key != "reply"}
+        yield _sse("meta", meta)
+        for chunk in _reply_chunks(str(result.get("reply") or "")):
+            yield _sse("delta", {"text": chunk})
+        yield _sse("done", result)
+
+    return StreamingResponse(
+        generate(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @router.get("/sessions")

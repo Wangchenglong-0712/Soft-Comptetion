@@ -15,6 +15,8 @@ import {
   createVoiceRecognizer,
   getSpeechRecognitionCtor,
   normalizeTranscript,
+  speakText,
+  stopSpeaking,
 } from '../src/utils/voice.js'
 
 test('options expose expected labels and values', () => {
@@ -94,4 +96,37 @@ test('createVoiceRecognizer wires start/result/error/end callbacks', () => {
   assert.deepEqual(errors, ['not-allowed'])
   assert.equal(ended, 1)
   rec.stop()
+})
+
+test('speakText and stopSpeaking use SpeechSynthesis with graceful fallback', () => {
+  assert.equal(speakText(null, '你好'), false)
+  assert.equal(speakText({}, '你好'), false)
+  assert.equal(speakText({ speechSynthesis: {}, SpeechSynthesisUtterance: function () {} }, '   '), false)
+  const spoken = []
+  const cancelled = []
+  class FakeUtterance {
+    constructor(text) {
+      this.text = text
+    }
+  }
+  const win = {
+    SpeechSynthesisUtterance: FakeUtterance,
+    speechSynthesis: {
+      cancel: () => cancelled.push('cancel'),
+      speak: (u) => spoken.push(u),
+    },
+  }
+  assert.equal(speakText(win, '  你好 世界 '), true)
+  assert.equal(cancelled.length, 1)
+  assert.equal(spoken[0].text, '你好 世界')
+  assert.equal(spoken[0].lang, 'zh-CN')
+  assert.ok(spoken[0].rate > 0)
+  assert.equal(stopSpeaking(win), true)
+  assert.equal(cancelled.length, 2)
+  assert.equal(stopSpeaking(null), false)
+  assert.equal(stopSpeaking({}), false)
+  const throwing = { speechSynthesis: { cancel() { throw new Error('x') } } }
+  assert.equal(stopSpeaking(throwing), false)
+  const badSpeak = { speechSynthesis: { cancel() {}, speak() { throw new Error('boom') } }, SpeechSynthesisUtterance: FakeUtterance }
+  assert.equal(speakText(badSpeak, '测试'), false)
 })

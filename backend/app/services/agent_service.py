@@ -451,6 +451,24 @@ class AgentService:
         )
         if status not in ("completed", "proposed", "needs_input", "error"):
             status = "completed"
+        # 澄清追问：从工具观察结果收集 questions（如缺航线/日期/数量），供前端展示为可补充项
+        questions: list[str] = []
+        for observation in state.observations:
+            data = observation.get("data") if isinstance(observation, dict) else None
+            if isinstance(data, dict):
+                for question in data.get("questions") or []:
+                    text = str(question).strip()
+                    if text and text not in questions:
+                        questions.append(text[:160])
+        if result.get("questions"):
+            for question in result.get("questions") or []:
+                text = str(question).strip()
+                if text and text not in questions:
+                    questions.append(text[:160])
+        clarification = {
+            "needs_input": status == "needs_input",
+            "questions": questions[:5],
+        }
 
         # 上下文更新：last_order_id（从工具观察/方案载荷/本地规划器回传中推断）
         context_updates = dict(result.get("context_updates") or {})
@@ -612,6 +630,7 @@ class AgentService:
             "sources": sources,
             "proposals": run_proposals,
             "guardrails": guardrails,
+            "clarification": clarification,
             "fallback_reason": fallback_reason,
             "latency_ms": latency_ms,
             "invocation_id": invocation_id,

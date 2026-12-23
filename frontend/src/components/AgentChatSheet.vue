@@ -1,6 +1,13 @@
 <script setup>
-import { nextTick, onMounted, ref } from 'vue'
-import { api } from '../api'
+import { nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { api, streamAgentRun } from '../api'
+import {
+  appendTranscript,
+  createVoiceRecognizer,
+  getSpeechRecognitionCtor,
+  speakText,
+  stopSpeaking,
+} from '../utils/voice'
 
 const emit = defineEmits(['close', 'changed'])
 
@@ -17,6 +24,9 @@ const TOOL_LABELS = {
   plan_trip: '行程规划',
   get_preferences: '偏好记忆',
   get_share_consensus: '搭子共识',
+  mediate_share_consensus: 'AI 搭子协调',
+  search_my_history: '本地历史检索',
+  probe_fare_total: 'AI 模拟下单核价',
   parse_order_request: '解析委托草稿',
   propose_create_order: '生成创建方案',
   propose_order_update: '生成改单方案',
@@ -95,10 +105,56 @@ const pendingProposals = ref([])
 const input = ref('')
 const busy = ref(false)
 const busyId = ref('')
+const busyStage = ref('')
 const loading = ref(false)
 const error = ref('')
 const capabilities = ref(null)
 const logEl = ref(null)
+const voiceListening = ref(false)
+const voiceSupported = ref(false)
+const voiceReplyEnabled = ref(false)
+let voiceRecognizer = null
+
+function speakReplyIfEnabled(text) {
+  if (!voiceReplyEnabled.value) return
+  if (typeof window === 'undefined') return
+  speakText(window, text)
+}
+
+function toggleAgentVoice() {
+  if (busy.value) return
+  if (voiceListening.value) {
+    if (voiceRecognizer) voiceRecognizer.stop()
+    voiceListening.value = false
+    return
+  }
+  if (!voiceSupported.value || typeof window === 'undefined') {
+    error.value = '当前浏览器不支持语音识别，请使用文字输入'
+    return
+  }
+  if (!voiceRecognizer) {
+    voiceRecognizer = createVoiceRecognizer({
+      win: window,
+      onResult: (transcript) => {
+        input.value = appendTranscript(input.value, transcript, 1000)
+      },
+      onError: (reason) => {
+        voiceListening.value = false
+        error.value = `语音识别失败：${reason}（可改用文字输入）`
+      },
+      onEnd: async () => {
+        voiceListening.value = false
+        if (input.value.trim() && !busy.value) await send()
+      },
+    })
+  }
+  if (!voiceRecognizer.supported) {
+    error.value = '当前浏览器不支持语音识别，请使用文字输入'
+    return
+  }
+  error.value = ''
+  voiceListening.value = voiceRecognizer.start() === true
+}
 
 function readStoredSession() {
   try {
@@ -289,39 +345,90 @@ async function send() {
   if (!text || busy.value) return
   error.value = ''
   input.value = ''
+  stopSpeaking(typeof window !== 'undefined' ? window : null)
   messages.value.push({ role: 'user', text, at: nowTime() })
+  messages.value.push({
+    role: 'assistant',
+    text: '',
+    streaming: true,
+    meta: null,
+    clarification: null,
+    at: nowTime(),
+  })
+  const msg = messages.value[messages.value.length - 1]
   busy.value = true
+  busyStage.value = '智能体正在规划并调用工具…'
   scrollToBottom()
   try {
-    const res = await api.agentRun({
-      text,
-      ...(sessionId.value ? { session_id: sessionId.value } : {}),
-    })
-    storeSession(res.session_id)
-    messages.value.push({
-      role: 'assistant',
-      text: res.reply,
-      meta: {
-        mode: res.mode,
-        model: res.model,
-        workflow: res.workflow,
-        workflow_title: res.workflow_title,
-        latency_ms: res.latency_ms,
-        steps: res.steps || [],
-        guardrails: res.guardrails,
-        fallback_reason: res.fallback_reason,
+    const res = await streamAgentRun(
+      {
+        text,
+        ...(sessionId.value ? { session_id: sessionId.value } : {}),
       },
-    })
+      (event, data) => {
+        if (event === 'status') {
+          busyStage.value = data.message || '智能体正在规划并调用工具…'
+        } else if (event === 'step') {
+          const step = data.step || {}
+          busyStage.value = `正在调用：${toolLabel(step.name)}`;
+        } else if (event === 'meta') {
+          msg.meta = {
+            mode: data.mode,
+            model: data.model,
+            workflow: data.workflow,
+            workflow_title: data.workflow_title,
+            latency_ms: data.latency_ms,
+            steps: data.steps || [],
+            guardrails: data.guardrails,
+            fallback_reason: data.fallback_reason,
+          }
+          msg.clarification = data.clarification || null
+        } else if (event === 'delta') {
+          msg.text += String((data && data.text) || '')
+          scrollToBottom()
+        } else if (event === 'done') {
+          msg.text = data.reply || msg.text
+          msg.meta = {
+            mode: data.mode,
+            model: data.model,
+            workflow: data.workflow,
+            workflow_title: data.workflow_title,
+            latency_ms: data.latency_ms,
+            steps: data.steps || [],
+            guardrails: data.guardrails,
+            fallback_reason: data.fallback_reason,
+          }
+          msg.clarification = data.clarification || null
+          msg.streaming = false
+        }
+      }
+    )
+    if (!msg.text) msg.text = res.reply
+    msg.meta = msg.meta || {
+      mode: res.mode,
+      model: res.model,
+      workflow: res.workflow,
+      workflow_title: res.workflow_title,
+      latency_ms: res.latency_ms,
+      steps: res.steps || [],
+      guardrails: res.guardrails,
+      fallback_reason: res.fallback_reason,
+    }
+    storeSession(res.session_id)
     const merged = [...pendingProposals.value]
     for (const proposal of res.proposals || []) {
       if (!merged.some((item) => item.proposal_id === proposal.proposal_id)) merged.push(proposal)
     }
     pendingProposals.value = merged
+    if (res.reply) speakReplyIfEnabled(res.reply)
   } catch (e) {
     error.value = e.message || '智能体调用失败，请稍后再试'
-    messages.value.push({ role: 'assistant', text: `调用失败：${error.value}`, error: true })
+    msg.streaming = false
+    msg.error = true
+    msg.text = `调用失败：${error.value}`
   } finally {
     busy.value = false
+    busyStage.value = ''
     scrollToBottom()
   }
 }
@@ -372,6 +479,7 @@ async function rejectProposal(p) {
 }
 
 onMounted(async () => {
+  voiceSupported.value = Boolean(getSpeechRecognitionCtor(typeof window !== 'undefined' ? window : null))
   try {
     capabilities.value = await api.agentCapabilities()
   } catch {
@@ -382,6 +490,17 @@ onMounted(async () => {
     storeSession(stored)
     await loadSession()
   }
+})
+
+onUnmounted(() => {
+  if (voiceRecognizer) {
+    try {
+      voiceRecognizer.stop()
+    } catch {
+      /* ignore */
+    }
+  }
+  stopSpeaking(typeof window !== 'undefined' ? window : null)
 })
 </script>
 
@@ -420,6 +539,12 @@ onMounted(async () => {
         <div v-for="(m, idx) in messages" :key="idx" class="agent-msg" :class="m.role">
           <div class="bubble" :class="{ error: m.error, notice: m.notice }">
             <p class="bubble-text">{{ m.text }}</p>
+            <div v-if="m.clarification && (m.clarification.questions || []).length" class="bubble-clarify">
+              <b>还需要你补充：</b>
+              <ul>
+                <li v-for="(q, qi) in m.clarification.questions" :key="qi">{{ q }}</li>
+              </ul>
+            </div>
             <div v-if="m.meta" class="bubble-meta">
               <span class="m-tag" :class="m.meta.mode">{{ modeLabelFor(m.meta) }}</span>
               <span v-if="m.meta.workflow_title || m.meta.workflow">{{ m.meta.workflow_title || workflowLabel(m.meta.workflow) }}</span>
@@ -443,7 +568,7 @@ onMounted(async () => {
           </div>
         </div>
         <div v-if="loading" class="agent-thinking">正在加载历史会话…</div>
-        <div v-else-if="busy" class="agent-thinking">智能体正在规划并调用工具…</div>
+        <div v-else-if="busy" class="agent-thinking">{{ busyStage || '智能体正在规划并调用工具…' }}</div>
       </div>
 
       <div v-if="pendingProposals.length" class="agent-props">
@@ -480,6 +605,21 @@ onMounted(async () => {
         <button class="btn primary send-btn" :disabled="busy || !input.trim()" data-testid="agent-send" @click="send">
           {{ busy ? '…' : '发送' }}
         </button>
+      </div>
+      <div class="agent-voice-row">
+        <button
+          type="button"
+          class="voice-agent-btn"
+          :class="{ active: voiceListening }"
+          :disabled="busy || !voiceSupported"
+          :title="voiceSupported ? '语音输入：识别后回填并在结束时发送' : '当前浏览器不支持语音识别'"
+          @click="toggleAgentVoice"
+        >{{ voiceListening ? '停止语音…' : '🎤 语音对话' }}</button>
+        <label class="speak-toggle">
+          <input v-model="voiceReplyEnabled" type="checkbox" />
+          <span>🔊 语音播报回复</span>
+        </label>
+        <span v-if="!voiceSupported" class="voice-unsupported">当前浏览器不支持语音识别，可用文字</span>
       </div>
       <p class="agent-disclaimer">
         AI 只提供查询结果与待确认方案；不会代付、自动下单或替你确认决策卡。所有修改都需你点「确认执行」。
@@ -580,6 +720,21 @@ onMounted(async () => {
 .step-type { font-weight: 600; color: var(--text-2); }
 .step-status { margin-left: 4px; color: var(--green); }
 .agent-thinking { font-size: 12px; color: var(--text-3); padding: 4px; }
+.agent-voice-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+.voice-agent-btn {
+  font-size: 12px;
+  color: var(--primary-dark);
+  background: #eef4ff;
+  border: 1px solid #d6e4ff;
+  border-radius: 999px;
+  padding: 4px 10px;
+}
+.voice-agent-btn:disabled { opacity: 0.55; }
+.voice-agent-btn.active { background: var(--red-soft); color: var(--red); border-color: #f5c2c7; }
+.speak-toggle { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--text-2); }
+.voice-unsupported { font-size: 11px; color: var(--text-3); }
+.bubble-clarify { margin-top: 5px; font-size: 12px; color: #92400e; background: #fff7e6; border-radius: 8px; padding: 6px 8px; line-height: 1.5; }
+.bubble-clarify ul { margin: 3px 0 0; padding-left: 17px; }
 
 .agent-props { border: 1px solid #dbe7ff; background: #f5f9ff; border-radius: 13px; padding: 9px 10px; display: flex; flex-direction: column; gap: 8px; max-height: 30vh; overflow-y: auto; }
 .agent-props-title { font-size: 12px; font-weight: 700; color: var(--primary-dark); }

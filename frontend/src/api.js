@@ -4,6 +4,7 @@
 //   - 用户端（/u）：首次使用匿名注册（POST /api/users/register），把 user_id + user_secret
 //     存在 localStorage，之后请求自动带 X-User-Id / X-User-Secret（只看/只操作自己的数据）
 const BASE = '/api'
+import { createSSEParser } from './utils/sse.js'
 
 let adminToken = ''
 let adminTotp = ''
@@ -178,6 +179,63 @@ async function request(path, options = {}, retried = false) {
     throw err
   }
   return data
+}
+
+/** 流式运行智能体（SSE）：返回最终结果；过程中通过 onEvent(event, data) 推送 status/step/meta/delta/done。 */
+export async function streamAgentRun(payload, onEvent) {
+  await ensureUser()
+  const res = await fetch(`${BASE}/agent/run/stream`, {
+    method: 'POST',
+    headers: authHeaders(),
+    body: JSON.stringify(payload),
+  })
+  if (!res.ok) {
+    const text = await res.text()
+    let data = null
+    try {
+      data = text ? JSON.parse(text) : null
+    } catch {
+      data = null
+    }
+    const detail = data && data.detail ? data.detail : res.statusText
+    const err = new Error(typeof detail === 'string' ? detail : JSON.stringify(detail))
+    err.status = res.status
+    throw err
+  }
+  if (!res.body || typeof res.body.getReader !== 'function') {
+    throw new Error('当前浏览器不支持流式响应，请升级浏览器或稍后重试')
+  }
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  let finalResult = null
+  let streamError = null
+  const parser = createSSEParser((event, data) => {
+    if (event === 'done') finalResult = data
+    if (event === 'error') streamError = data
+    if (typeof onEvent === 'function') onEvent(event, data)
+  })
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      parser.push(decoder.decode(value, { stream: true }))
+    }
+    parser.push(decoder.decode())
+    parser.flush()
+  } finally {
+    try {
+      reader.releaseLock()
+    } catch {
+      /* ignore */
+    }
+  }
+  if (streamError) {
+    const err = new Error(streamError.detail || '智能体调用失败')
+    err.status = streamError.status || 500
+    throw err
+  }
+  if (!finalResult) throw new Error('流式响应提前结束，请重试')
+  return finalResult
 }
 
 /** 下载已成交委托单的 .ics 日历（需要带用户凭证，故用 fetch + blob 而不是裸链接）。 */
