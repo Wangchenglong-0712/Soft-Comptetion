@@ -47,6 +47,7 @@ powershell -ExecutionPolicy Bypass -File .\构建APK.ps1 `
 5. 行为说明：
    - 同源页面在 WebView 内打开；飞猪等外部链接、决策卡确认后的官方下单链接交给系统浏览器完成（AI 不代付，需本人操作）。
    - 支持 `<input type=file>` 选择截图（AI 帮填/付款截图核验）；麦克风权限弹窗按需申请（语音仍需 HTTPS 安全上下文）。
+   - **原生系统通知**：页面顶部「开启通知」或首次提交委托时申请通知权限（Android 13+ 为 `POST_NOTIFICATIONS` 运行时权限），决策卡/待付款/出行提醒等触发 `notify()` 时通过 `window.WingWatchAndroid.notify(title, body)` 调用 Android `NotificationManager` 弹出系统通知（通知渠道「望航提醒」，点击通知回到 App）。App 在前台或退到后台但进程存活时生效；App 被系统彻底杀掉后需依赖后端外部通道（飞书/企业微信/钉钉/Webhook）或浏览器 HTTPS PWA 的 Web Push。Android WebView 本身不支持 Web Push，因此「我的数据 → Web Push」关页推送仍需在浏览器 HTTPS 下使用。
    - 「导出 JSON 审计包」「加日历 .ics」通过原生桥接（`window.WingWatchAndroid.saveBase64`）保存到系统「下载/WingWatch」目录（Android 10+ 使用 MediaStore，无需存储权限），并弹出保存位置提示。
    - 使用 `-Https` 自签名证书时，WebView 会提示证书不受信任；仅对私有网段（localhost/10.x/172.16-31.x/192.168.x 等）允许用户确认后继续，公网不受信证书直接阻止。
 

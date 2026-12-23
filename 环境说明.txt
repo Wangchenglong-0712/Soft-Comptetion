@@ -212,7 +212,10 @@ Python   : 3.12.16
 ----------------------------------------------------
 - 形态: android/ 原生 WebView 壳（无 Gradle/AndroidX），首次打开填写后端地址（如 http://电脑IP:8000/u），
   之后直接进入用户端；同源页面在 WebView 内打开，飞猪等外部链接/确认后的官方下单链接交给系统浏览器；
-  支持截图文件选择、麦克风权限、导出 JSON/.ics 经原生桥接保存到系统「下载/WingWatch」。
+  支持截图文件选择、麦克风权限、导出 JSON/.ics 经原生桥接保存到系统「下载/WingWatch」；
+  支持原生系统通知（页面顶部「开启通知」申请 Android 13+ POST_NOTIFICATIONS，notify() 经
+  window.WingWatchAndroid.notify 调用 NotificationManager，渠道「望航提醒」；App 存活/后台时生效，
+  被系统杀掉后需依赖后端外部通道或浏览器 HTTPS PWA Web Push；WebView 本身不支持 Web Push）。
 - 工具链（仅项目内 tools\android-sdk，已 .gitignore，不写全局环境）:
   * commandlinetools-win-11076708_latest.zip（Google 官方命令行工具，解压到 tools\android-sdk\cmdline-tools\latest）
   * platforms;android-34（android.jar）与 build-tools;34.0.0（aapt2/d8/zipalign/apksigner）

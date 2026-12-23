@@ -3,8 +3,13 @@ package com.wingwatch.app;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.content.ActivityNotFoundException;
 import android.content.ContentValues;
+import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
@@ -40,6 +45,8 @@ import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import org.json.JSONObject;
+
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.OutputStream;
@@ -48,6 +55,7 @@ import java.net.URL;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * 望航 WingWatch Android WebView 壳：
@@ -59,9 +67,13 @@ import java.util.Locale;
 public class MainActivity extends Activity {
     private static final String PREFS = "wingwatch";
     private static final String KEY_SERVER_URL = "server_url";
+    private static final String KEY_NOTIFY_ASKED = "notify_permission_asked";
     private static final int REQ_FILE_CHOOSER = 1001;
     private static final int REQ_AUDIO_PERMISSION = 1002;
+    private static final int REQ_NOTIFY_PERMISSION = 1003;
     private static final String UA_TAG = " WingWatchAndroid/1.0";
+    private static final String NOTIFY_CHANNEL_ID = "wingwatch_alerts";
+    private static final AtomicInteger NOTIFY_ID = new AtomicInteger(1000);
 
     private WebView webView;
     private ProgressBar progressBar;
@@ -101,6 +113,7 @@ public class MainActivity extends Activity {
             return true;
         });
 
+        ensureNotificationChannel();
         configureWebView();
 
         if (serverUrl.isEmpty()) {
@@ -541,6 +554,10 @@ public class MainActivity extends Activity {
             }
             return;
         }
+        if (requestCode == REQ_NOTIFY_PERMISSION) {
+            deliverNotificationPermission(currentNotificationPermission());
+            return;
+        }
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
     }
 
@@ -580,7 +597,105 @@ public class MainActivity extends Activity {
         return safe;
     }
 
+    private void ensureNotificationChannel() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
+        NotificationManager manager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+        if (manager == null || manager.getNotificationChannel(NOTIFY_CHANNEL_ID) != null) return;
+        NotificationChannel channel = new NotificationChannel(
+                NOTIFY_CHANNEL_ID, "望航提醒", NotificationManager.IMPORTANCE_HIGH);
+        channel.setDescription("决策卡、待付款变化与出行提醒");
+        channel.enableVibration(true);
+        manager.createNotificationChannel(channel);
+    }
+
+    private boolean notificationsEnabled() {
+        NotificationManager manager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+        return manager != null && manager.areNotificationsEnabled();
+    }
+
+    private String currentNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                    != PackageManager.PERMISSION_GRANTED) {
+                return prefs.getBoolean(KEY_NOTIFY_ASKED, false) ? "denied" : "default";
+            }
+        }
+        return notificationsEnabled() ? "granted" : "denied";
+    }
+
+    private void deliverNotificationPermission(final String status) {
+        runOnUiThread(() -> {
+            if (webView == null || isFinishing() || isDestroyed()) return;
+            String js = "window.__wingwatchNativeNotifyPermission && window.__wingwatchNativeNotifyPermission("
+                    + JSONObject.quote(status) + ");";
+            webView.evaluateJavascript(js, null);
+        });
+    }
+
+    private void showSystemNotification(String title, String body) {
+        if (!"granted".equals(currentNotificationPermission())) return;
+        NotificationManager manager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+        if (manager == null) return;
+        ensureNotificationChannel();
+
+        String safeTitle = title == null ? "" : title.trim();
+        if (safeTitle.isEmpty()) safeTitle = "望航";
+        if (safeTitle.length() > 80) safeTitle = safeTitle.substring(0, 80);
+        String safeBody = body == null ? "" : body.trim();
+        if (safeBody.length() > 500) safeBody = safeBody.substring(0, 500);
+
+        Intent intent = new Intent(this, MainActivity.class);
+        intent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        PendingIntent pendingIntent = PendingIntent.getActivity(
+                this, 0, intent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+
+        Notification.Builder builder;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            builder = new Notification.Builder(this, NOTIFY_CHANNEL_ID);
+        } else {
+            builder = new Notification.Builder(this);
+            builder.setPriority(Notification.PRIORITY_HIGH);
+            builder.setDefaults(Notification.DEFAULT_ALL);
+        }
+        builder.setSmallIcon(R.drawable.ic_stat_notify)
+                .setContentTitle(safeTitle)
+                .setContentText(safeBody)
+                .setStyle(new Notification.BigTextStyle().bigText(safeBody))
+                .setAutoCancel(true)
+                .setShowWhen(true)
+                .setContentIntent(pendingIntent);
+        manager.notify(NOTIFY_ID.incrementAndGet(), builder.build());
+    }
+
     public class AndroidBridge {
+        @JavascriptInterface
+        public String getNotificationPermission() {
+            return currentNotificationPermission();
+        }
+
+        @JavascriptInterface
+        public void requestNotificationPermission() {
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                        && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                        != PackageManager.PERMISSION_GRANTED) {
+                    prefs.edit().putBoolean(KEY_NOTIFY_ASKED, true).apply();
+                    requestPermissions(
+                            new String[]{Manifest.permission.POST_NOTIFICATIONS},
+                            REQ_NOTIFY_PERMISSION);
+                } else {
+                    deliverNotificationPermission(currentNotificationPermission());
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void notify(final String title, final String body) {
+            runOnUiThread(() -> showSystemNotification(title, body));
+        }
+
         @JavascriptInterface
         public void saveBase64(final String fileName, final String mimeType, final String base64) {
             new Thread(() -> {

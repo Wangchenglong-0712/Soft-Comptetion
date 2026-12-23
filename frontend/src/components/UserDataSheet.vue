@@ -6,6 +6,13 @@ const transferClaimInput = defineModel('transferClaimInput', { type: String, def
 const windowSecureContext = computed(
   () => typeof window !== 'undefined' && window.isSecureContext === true
 )
+const androidShell = computed(() => {
+  try {
+    return typeof window !== 'undefined' && !!window.WingWatchAndroid
+  } catch {
+    return false
+  }
+})
 
 defineProps({
   dataBusy: { type: String, default: '' },
@@ -143,7 +150,10 @@ const emit = defineEmits([
           在 HTTPS 安全上下文下订阅浏览器系统通知：决策卡、待付款变化与出行提醒可直达手机通知栏，
           不依赖飞书。当前已订阅 {{ (pushStatus && pushStatus.subscriptions && pushStatus.subscriptions.length) || 0 }} 台设备。
         </p>
-        <p v-if="pushStatus && !pushStatus.enabled" class="push-tip">服务端未启用 Web Push（WEB_PUSH_ENABLED=false）。</p>
+        <p v-if="androidShell" class="push-tip" data-testid="android-native-notify-tip">
+          当前为 Android App：WebView 不支持 Web Push 关页推送；请使用页面顶部「开启通知」启用原生系统通知（App 运行/后台存活时生效）。
+        </p>
+        <p v-else-if="pushStatus && !pushStatus.enabled" class="push-tip">服务端未启用 Web Push（WEB_PUSH_ENABLED=false）。</p>
         <p v-else-if="!windowSecureContext" class="push-tip">
           当前不是 HTTPS 安全上下文：请使用 .\启动服务.ps1 -Https 或受信任反向代理后再开启。
         </p>
@@ -151,7 +161,7 @@ const emit = defineEmits([
           <button
             class="btn ghost grow"
             data-testid="enable-push-btn"
-            :disabled="pushBusy || !pushStatus || !pushStatus.enabled"
+            :disabled="pushBusy || !pushStatus || !pushStatus.enabled || androidShell"
             @click="emit('enable-push')"
           >{{ pushBusy ? '处理中…' : '开启本机系统通知' }}</button>
           <button

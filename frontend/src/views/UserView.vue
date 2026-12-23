@@ -890,12 +890,87 @@ function showToast(text) {
   setTimeout(() => (toast.value = ''), 5000)
 }
 
+function androidNotifyBridge() {
+  try {
+    return typeof window !== 'undefined' && window.WingWatchAndroid
+      ? window.WingWatchAndroid
+      : null
+  } catch {
+    return null
+  }
+}
+
+function androidNotifyPermission() {
+  const bridge = androidNotifyBridge()
+  if (!bridge || typeof bridge.getNotificationPermission !== 'function') return ''
+  try {
+    return String(bridge.getNotificationPermission() || '')
+  } catch {
+    return ''
+  }
+}
+
+function requestAndroidNotifyPermission() {
+  const bridge = androidNotifyBridge()
+  if (!bridge || typeof bridge.requestNotificationPermission !== 'function') {
+    return Promise.resolve('unsupported')
+  }
+  return new Promise((resolve) => {
+    let done = false
+    const finish = (perm) => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      if (window.__wingwatchNativeNotifyPermission === handler) {
+        try {
+          delete window.__wingwatchNativeNotifyPermission
+        } catch {
+          window.__wingwatchNativeNotifyPermission = null
+        }
+      }
+      resolve(String(perm || 'denied'))
+    }
+    const handler = (perm) => finish(perm)
+    const timer = setTimeout(() => {
+      let current = 'denied'
+      try {
+        current = String(bridge.getNotificationPermission() || 'denied')
+      } catch {
+        /* ignore */
+      }
+      finish(current)
+    }, 15000)
+    window.__wingwatchNativeNotifyPermission = handler
+    try {
+      bridge.requestNotificationPermission()
+    } catch {
+      finish('denied')
+    }
+  })
+}
+
 function detectNotifyPerm() {
+  const nativePerm = androidNotifyPermission()
+  if (nativePerm) return nativePerm
   if (typeof window === 'undefined' || !('Notification' in window)) return 'unsupported'
   return window.Notification.permission || 'default'
 }
 
 async function enableNotify() {
+  const bridge = androidNotifyBridge()
+  if (bridge && typeof bridge.requestNotificationPermission === 'function') {
+    try {
+      const perm = await requestAndroidNotifyPermission()
+      notifyPerm.value = perm
+      showToast(
+        perm === 'granted' ? '已开启系统通知，蹲到票会弹通知' : '未授权系统通知，仍会在页面内提醒你'
+      )
+    } catch {
+      notifyPerm.value = 'denied'
+      showToast('未授权系统通知，仍会在页面内提醒你')
+    }
+    return
+  }
   if (notifyPerm.value === 'unsupported' || !('Notification' in window)) {
     showToast('当前访问方式不支持系统通知（HTTPS 下可用），页面打开时仍会提醒你')
     return
@@ -914,7 +989,15 @@ async function enableNotify() {
 
 // 在用户点击的同步阶段请求权限（部分浏览器要求用户手势）
 function requestNotifyOnGesture() {
-  if (notifyPerm.value !== 'default' || !('Notification' in window)) return
+  if (notifyPerm.value !== 'default') return
+  const bridge = androidNotifyBridge()
+  if (bridge && typeof bridge.requestNotificationPermission === 'function') {
+    requestAndroidNotifyPermission().then((perm) => {
+      notifyPerm.value = perm
+    })
+    return
+  }
+  if (!('Notification' in window)) return
   try {
     window.Notification.requestPermission().then((perm) => (notifyPerm.value = perm))
   } catch {
@@ -923,6 +1006,15 @@ function requestNotifyOnGesture() {
 }
 
 function notify(title, body) {
+  const bridge = androidNotifyBridge()
+  if (bridge && typeof bridge.notify === 'function') {
+    try {
+      bridge.notify(String(title || '望航'), String(body || ''))
+      return
+    } catch {
+      /* 原生通知失败时回退浏览器通知/页面内提醒 */
+    }
+  }
   if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
     try {
       new Notification(title, { body })
