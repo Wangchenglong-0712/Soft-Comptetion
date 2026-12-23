@@ -115,6 +115,12 @@ class FeishuAppNotifier:
             return True, None
         return False, str(result.get("reason") or "飞书发送失败")
 
+    def send_test(self, user_id: str) -> tuple[bool, str | None]:
+        open_id = self._open_id_for(user_id)
+        if not open_id:
+            return False, "当前身份未绑定飞书应用"
+        return self.send_text(open_id, "望航 · 通知通道测试：飞书应用消息链路可用。")
+
     def _send(
         self, user_id: str, text: str, *, kind: str, card: dict | None = None
     ) -> bool:

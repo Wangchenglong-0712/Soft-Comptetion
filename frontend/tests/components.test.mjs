@@ -273,7 +273,32 @@ test('UserDataSheet renders accessible dialog, Web Push block, recovery rotation
   assert.match(html, /关闭本机通知/)
   assert.match(html, /重新生成恢复码/)
   assert.match(html, /仅本地 AI/)
+  assert.match(html, /通知通道自检/)
+  assert.match(html, /发送测试通知（逐通道返回结果）/)
   assert.match(html, /删除我的全部数据/)
+})
+
+test('UserDataSheet shows per-channel self-check results and failures', async () => {
+  const html = await renderComponent('UserDataSheet.vue', {
+    notifyStatus: {
+      channels: [
+        { channel: 'web_push', label: 'Web Push 系统通知' },
+        { channel: 'wecom', label: '企业微信群机器人' },
+      ],
+      external_count: 2,
+    },
+    notifyTestResults: {
+      results: [
+        { channel: 'web_push', label: 'Web Push 系统通知', ok: false, error: '当前身份未订阅 Web Push 设备' },
+        { channel: 'wecom', label: '企业微信群机器人', ok: true, error: null },
+      ],
+      channel_count: 2,
+      any_ok: true,
+    },
+  })
+  assert.match(html, /企业微信群机器人/)
+  assert.match(html, /当前身份未订阅 Web Push 设备/)
+  assert.match(html, /notify-selfcheck-results/)
 })
 
 test('NewOrderSheet renders the create-order dialog when mounted', async () => {

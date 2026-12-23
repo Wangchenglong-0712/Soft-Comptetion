@@ -391,6 +391,9 @@ export const api = {
     request('/me/push/subscribe', userOpt({ method: 'POST', body: payload })),
   pushUnsubscribe: (endpoint) =>
     request('/me/push/unsubscribe', userOpt({ method: 'POST', body: { endpoint } })),
+  // 通知通道自检（群机器人 / Web Push / 飞书 / Bark）
+  notificationStatus: () => request('/me/notifications/status', userOpt()),
+  testNotifications: () => request('/me/notifications/test', userOpt({ method: 'POST' })),
   // 出行提醒助手（已成交机票单：乘机必备清单 + 定时提醒）
   getReminders: (id) => request(`/orders/${id}/reminders`, userOpt()),
   addReminderItem: (id, title, note = '') =>

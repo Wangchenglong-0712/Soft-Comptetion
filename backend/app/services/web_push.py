@@ -462,6 +462,27 @@ class WebPushNotifier:
             },
         )
 
+    def send_test(self, user_id: str) -> tuple[bool, str | None]:
+        """向该用户已订阅设备发送一条测试系统通知（不自动重试）。"""
+        stats = self._service.send_to_user(
+            user_id,
+            {
+                "title": "望航 · 通知通道测试",
+                "body": "系统通知链路可用，点击查看。",
+                "tag": "channel-test",
+                "data": {"type": "channel_test", "url": "/u"},
+            },
+        )
+        if stats.get("sent", 0) > 0:
+            return True, None
+        if not stats.get("subscriptions"):
+            return False, "当前身份未订阅 Web Push 设备"
+        return (
+            False,
+            "Web Push 投递失败（sent=%s failed=%s removed=%s）"
+            % (stats.get("sent", 0), stats.get("failed", 0), stats.get("removed", 0)),
+        )
+
 
 __all__ = [
     "WebPushNotifier",

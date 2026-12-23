@@ -134,6 +134,15 @@ class WebhookNotifier:
         except (httpx.HTTPError, ValueError) as exc:
             return False, str(exc)[:500]
 
+    def send_test(self) -> tuple[bool, str | None]:
+        """发送一条测试消息；不写 outbox，直接返回结果供「通知通道自检」展示。"""
+        payload = {
+            "msgtype": "text",
+            "text": {"content": "望航 · 通知通道测试：群机器人链路可用。"},
+            "wingwatch": {"event": "channel_test"},
+        }
+        return self.send_raw(self._url, self._format_payload(payload))
+
     def _post(
         self, payload: dict, *, kind: str = "decision_card", user_id: str | None = None
     ) -> bool:

@@ -18,6 +18,9 @@ defineProps({
   aiPolicyBusy: { type: Boolean, default: false },
   pushStatus: { type: Object, default: null },
   pushBusy: { type: Boolean, default: false },
+  notifyStatus: { type: Object, default: null },
+  notifyTestBusy: { type: Boolean, default: false },
+  notifyTestResults: { type: Object, default: null },
 })
 const emit = defineEmits([
   'close',
@@ -30,6 +33,7 @@ const emit = defineEmits([
   'toggle-ai-policy',
   'enable-push',
   'disable-push',
+  'test-notifications',
   'delete',
 ])
 </script>
@@ -153,6 +157,43 @@ const emit = defineEmits([
           >关闭本机通知</button>
         </div>
       </div>
+      <div class="data-block" data-testid="notify-selfcheck-block">
+        <b>通知通道自检</b>
+        <p>
+          逐通道发送一条真实测试消息，确认手机页面关闭时也能收到决策卡提醒。
+          已配置通道：
+          <template v-if="notifyStatus && notifyStatus.channels && notifyStatus.channels.length">
+            <span
+              v-for="ch in notifyStatus.channels"
+              :key="ch.channel"
+              class="channel-chip"
+              :class="{ on: ch.channel !== 'ws' }"
+            >{{ ch.label }}</span>
+          </template>
+          <template v-else>读取中…</template>
+        </p>
+        <p v-if="notifyStatus && !notifyStatus.external_count" class="push-tip">
+          尚未配置外部通知通道（页面关闭后无法送达）：可在后端 .env 配置企业微信/钉钉群机器人、Bark、Webhook 或开启 Web Push。
+        </p>
+        <button
+          class="btn ghost block"
+          data-testid="notify-selfcheck-btn"
+          :disabled="notifyTestBusy"
+          @click="emit('test-notifications')"
+        >{{ notifyTestBusy ? '正在逐通道发送…' : '发送测试通知（逐通道返回结果）' }}</button>
+        <div
+          v-if="notifyTestResults && notifyTestResults.results && notifyTestResults.results.length"
+          class="channel-results"
+          data-testid="notify-selfcheck-results"
+        >
+          <div v-for="item in notifyTestResults.results" :key="item.channel" class="channel-result">
+            <span class="channel-state" :class="{ ok: item.ok }">{{ item.ok ? '✓' : '✕' }}</span>
+            <span class="channel-name">{{ item.label }}</span>
+            <span v-if="!item.ok" class="channel-error">{{ item.error }}</span>
+          </div>
+        </div>
+        <p v-else-if="notifyTestResults && notifyTestResults.hint" class="push-tip">{{ notifyTestResults.hint }}</p>
+      </div>
       <div class="data-block danger-zone">
         <b>删除我的全部数据</b>
         <p>将清理你的委托、提醒、回执与匿名身份，不可恢复；只保留一条不含原始身份标识的匿名清理审计。</p>
@@ -241,6 +282,22 @@ const emit = defineEmits([
 }
 .ai-policy-toggle input { width: 16px; height: 16px; accent-color: var(--primary); }
 .push-tip { color: var(--text-2); font-size: 12px; line-height: 1.5; }
+.channel-chip {
+  display: inline-block;
+  margin: 2px 4px 2px 0;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  background: var(--line);
+  color: var(--text-3);
+}
+.channel-chip.on { background: var(--primary-soft); color: var(--primary-dark); }
+.channel-results { margin-top: 8px; display: flex; flex-direction: column; gap: 5px; }
+.channel-result { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; font-size: 12px; }
+.channel-state { color: var(--red); font-weight: 700; }
+.channel-state.ok { color: var(--green, #15803d); }
+.channel-name { color: var(--text-2); font-weight: 600; }
+.channel-error { color: var(--red); font-size: 11.5px; word-break: break-word; }
 .data-block.danger-zone { background: var(--red-soft); }
 .data-block.danger-zone b { color: var(--red); }
 .data-confirm { font-size: 13px; color: var(--red); font-weight: 600; line-height: 1.5; }

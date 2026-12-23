@@ -35,6 +35,7 @@ from app.services.audit_chain import AuditChainService, configure_audit_hmac_key
 from app.services.channel_bot import ChannelBotService, FeishuClient
 from app.services.daily_brief import DailyBriefService
 from app.services.event_bus import EventBus
+from app.services.extra_notifiers import BarkNotifier, DingTalkNotifier, WeComNotifier
 from app.services.explain_service import DecisionExplainService
 from app.services.history_memory import HistoryMemoryService
 from app.services.fare_probe_agent import FareProbeAgent
@@ -97,6 +98,7 @@ class Runtime:
     rate_limiter: RateLimiter
     scheduler_lock: SchedulerLock
     notifier: Any  # WSNotifier 或 MultiNotifier（WS + 可选 Webhook）
+    notify_channels: dict[str, Any]  # 已配置的外部通知通道（用于通道自检/状态展示）
     monitor_engine: MonitorEngine
     card_generator: Any  # CardGenerator（避免循环导入用 Any 注解）
     executor: Executor
@@ -207,21 +209,42 @@ def build_runtime(
         quiet_hours = (int(settings.quiet_hours_start), int(settings.quiet_hours_end))
     # Web Push（VAPID）：普通用户无飞书时也能在手机页面关闭后收到系统通知
     web_push = WebPushService(session_factory, settings)
-    # 通知扇出：站内 WebSocket 必选；可选外部通道（Web Push / Webhook 群机器人 / 飞书应用私聊）
+    # 通知扇出：站内 WebSocket 必选；可选外部通道（Web Push / Webhook 群机器人 / 国内补通道 / 飞书应用私聊）
     notifier_channels: list[Any] = [ws_notifier]
+    notify_channels: dict[str, Any] = {"ws": ws_notifier}
     if web_push.enabled:
-        notifier_channels.append(WebPushNotifier(web_push, session_factory))
+        web_push_notifier = WebPushNotifier(web_push, session_factory)
+        notifier_channels.append(web_push_notifier)
+        notify_channels["web_push"] = web_push_notifier
     if settings.notify_webhook_url:
-        notifier_channels.append(
-            WebhookNotifier(
-                settings.notify_webhook_url,
-                outbox=outbox,
-                max_attempts=settings.notification_outbox_max_attempts,
-                retry_base_seconds=settings.notification_outbox_base_backoff_seconds,
-            )
+        webhook_notifier = WebhookNotifier(
+            settings.notify_webhook_url,
+            outbox=outbox,
+            max_attempts=settings.notification_outbox_max_attempts,
+            retry_base_seconds=settings.notification_outbox_base_backoff_seconds,
         )
+        notifier_channels.append(webhook_notifier)
+        notify_channels["webhook"] = webhook_notifier
+    extra_notifiers: dict[str, Any] = {}
+    for channel_name, channel_url, notifier_cls in (
+        ("wecom", settings.notify_wecom_webhook_url, WeComNotifier),
+        ("dingtalk", settings.notify_dingtalk_webhook_url, DingTalkNotifier),
+        ("bark", settings.notify_bark_url, BarkNotifier),
+    ):
+        if not channel_url:
+            continue
+        extra_notifier = notifier_cls(
+            channel_url,
+            outbox=outbox,
+            max_attempts=settings.notification_outbox_max_attempts,
+            retry_base_seconds=settings.notification_outbox_base_backoff_seconds,
+        )
+        extra_notifiers[channel_name] = extra_notifier
+        notifier_channels.append(extra_notifier)
+        notify_channels[channel_name] = extra_notifier
     if feishu_client.configured:
         notifier_channels.append(feishu_notifier)
+        notify_channels["feishu_app"] = feishu_notifier
     notifier: Any = (
         MultiNotifier(notifier_channels) if len(notifier_channels) > 1 else ws_notifier
     )
@@ -325,6 +348,8 @@ def build_runtime(
         settings.notify_webhook_url or "https://outbox.invalid", outbox=None
     )
     outbox_senders = {"webhook": outbox_webhook_sender.send_raw}
+    for channel_name, extra_notifier in extra_notifiers.items():
+        outbox_senders[channel_name] = extra_notifier.send_raw
     if feishu_client.configured:
         outbox_senders["feishu_app"] = feishu_notifier.send_payload
 
@@ -614,6 +639,7 @@ def build_runtime(
         rate_limiter=rate_limiter,
         scheduler_lock=scheduler_lock,
         notifier=notifier,
+        notify_channels=notify_channels,
         monitor_engine=monitor_engine,
         card_generator=card_generator,
         executor=executor,

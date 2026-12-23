@@ -312,6 +312,9 @@ const aiPolicy = ref(null)
 const aiPolicyBusy = ref(false)
 const pushStatus = ref(null)
 const pushBusy = ref(false)
+const notifyStatus = ref(null)
+const notifyTestBusy = ref(false)
+const notifyTestResults = ref(null)
 const agentOpen = ref(false)
 // 顶部「✨ AI 智能体」首次引导提示：点开一次后消失并记住
 const AGENT_ENTRY_SEEN_KEY = 'ww_agent_entry_seen_v1'
@@ -822,6 +825,37 @@ async function loadPushStatus() {
   }
 }
 
+async function loadNotifyStatus() {
+  try {
+    notifyStatus.value = await api.notificationStatus()
+  } catch {
+    notifyStatus.value = null
+  }
+}
+
+async function testNotifications() {
+  if (notifyTestBusy.value) return
+  notifyTestBusy.value = true
+  try {
+    const res = await api.testNotifications()
+    notifyTestResults.value = res
+    if (!res.channel_count) {
+      showToast(res.hint || '尚未配置外部通知通道')
+      return
+    }
+    const okCount = (res.results || []).filter((item) => item.ok).length
+    showToast(
+      res.any_ok
+        ? `测试通知已发送：${okCount} 个通道成功${okCount < res.channel_count ? '，部分通道失败' : ''}`
+        : '测试通知全部失败，请查看各通道错误提示'
+    )
+  } catch (e) {
+    showToast(e.message || '测试通知发送失败')
+  } finally {
+    notifyTestBusy.value = false
+  }
+}
+
 async function enablePushNotify() {
   if (pushBusy.value) return
   const reason = pushSupportReason({
@@ -926,8 +960,10 @@ async function toggleAiPolicy() {
 function openDataSheet() {
   deleteArmed.value = false
   dataSheetOpen.value = true
+  notifyTestResults.value = null
   loadAiPolicy()
   loadPushStatus()
+  loadNotifyStatus()
 }
 
 function closeDataSheet() {
@@ -3243,6 +3279,9 @@ onUnmounted(() => {
         :ai-policy-busy="aiPolicyBusy"
         :push-status="pushStatus"
         :push-busy="pushBusy"
+        :notify-status="notifyStatus"
+        :notify-test-busy="notifyTestBusy"
+        :notify-test-results="notifyTestResults"
         @close="closeDataSheet"
         @export="exportMyData"
         @copy-recovery="copyRecoveryCode"
@@ -3253,6 +3292,7 @@ onUnmounted(() => {
         @toggle-ai-policy="toggleAiPolicy"
         @enable-push="enablePushNotify"
         @disable-push="disablePushNotify"
+        @test-notifications="testNotifications"
         @delete="deleteMyData"
       />
     </Transition>

@@ -275,6 +275,9 @@ class Settings(BaseSettings):
 
     # 可选：真实推送 Webhook（群机器人/自建网关）。为空则只走 WebSocket + 页面内/系统通知
     notify_webhook_url: str | None = None
+    notify_wecom_webhook_url: str | None = None
+    notify_dingtalk_webhook_url: str | None = None
+    notify_bark_url: str | None = None
 
     model_config = SettingsConfigDict(
         env_file=str(_ENV_FILE), env_file_encoding="utf-8", extra="ignore"

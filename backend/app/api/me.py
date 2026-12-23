@@ -123,6 +123,90 @@ def unsubscribe_push(
     return {"removed": removed}
 
 
+# ---------- 通知通道自检（群机器人 / Web Push / 飞书 / Bark） ----------
+
+NOTIFY_CHANNEL_LABELS = {
+    "ws": "站内实时（页面打开时）",
+    "web_push": "Web Push 系统通知",
+    "webhook": "群机器人 Webhook",
+    "wecom": "企业微信群机器人",
+    "dingtalk": "钉钉群机器人",
+    "bark": "Bark（iOS）",
+    "feishu_app": "飞书应用消息",
+}
+
+
+@router.get("/notifications/status")
+def notification_channels_status(
+    auth: AuthContext = Depends(get_auth), rt: Runtime = Depends(get_runtime)
+) -> dict:
+    """列出当前部署已启用的通知通道（不含任何密钥/URL）与当前身份的订阅情况。"""
+    if not auth.authenticated or not auth.user_id:
+        raise HTTPException(status_code=401, detail="需要用户凭证")
+    channels: list[dict] = []
+    for name in rt.notify_channels:
+        item: dict = {
+            "channel": name,
+            "label": NOTIFY_CHANNEL_LABELS.get(name, name),
+            "testable": name != "ws" and hasattr(rt.notify_channels[name], "send_test"),
+        }
+        if name == "web_push":
+            item["subscriptions"] = len(rt.web_push.list_for_user(auth.user_id))
+        channels.append(item)
+    return {
+        "channels": channels,
+        "external_count": sum(1 for item in channels if item["channel"] != "ws"),
+        "rate_limit_per_minute": 6,
+    }
+
+
+@router.post("/notifications/test")
+def test_notification_channels(
+    request: Request,
+    auth: AuthContext = Depends(get_auth),
+    rt: Runtime = Depends(get_runtime),
+) -> dict:
+    """向当前身份逐个外部通道发送测试消息，返回每个通道的真实投递结果（不写 outbox）。"""
+    if not auth.authenticated or not auth.user_id:
+        raise HTTPException(status_code=401, detail="需要用户凭证")
+    enforce_rate_limit(request, rt, "notify_test", limit=6)
+    results: list[dict] = []
+    for name, channel in rt.notify_channels.items():
+        if name == "ws":
+            continue
+        sender = getattr(channel, "send_test", None)
+        if sender is None:
+            continue
+        try:
+            if name in ("web_push", "feishu_app"):
+                ok, error = sender(auth.user_id)
+            else:
+                ok, error = sender()
+        except Exception as exc:  # noqa: BLE001  # 单通道异常不影响其他通道结果
+            ok, error = False, str(exc)[:200]
+        results.append(
+            {
+                "channel": name,
+                "label": NOTIFY_CHANNEL_LABELS.get(name, name),
+                "ok": bool(ok),
+                "error": None if ok else (error or "发送失败"),
+            }
+        )
+    hint = None
+    if not results:
+        hint = (
+            "当前未配置外部通知通道：手机页面关闭时无法送达。"
+            "可在 backend/.env 配置 NOTIFY_WEBHOOK_URL / NOTIFY_WECOM_WEBHOOK_URL / "
+            "NOTIFY_DINGTALK_WEBHOOK_URL / NOTIFY_BARK_URL 或开启 Web Push。"
+        )
+    return {
+        "results": results,
+        "channel_count": len(results),
+        "any_ok": any(item["ok"] for item in results),
+        "hint": hint,
+    }
+
+
 @router.post("/recovery-code/rotate")
 def rotate_recovery_code(
     request: Request,
