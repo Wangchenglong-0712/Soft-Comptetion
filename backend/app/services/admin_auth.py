@@ -105,11 +105,58 @@ def verify_totp(
     return False
 
 
+def parse_admin_operators(raw: str | None) -> dict[str, str]:
+    """解析 `name:token,name2:token2` 具名管理员映射；格式非法的条目忽略。"""
+    result: dict[str, str] = {}
+    for item in str(raw or "").split(","):
+        part = item.strip()
+        if ":" not in part:
+            continue
+        name, token = part.split(":", 1)
+        name = name.strip()[:32]
+        token = token.strip()
+        if not name or len(token) < 8:
+            continue
+        result[name] = token
+    return result
+
+
+def admin_actor_for_token(settings, token: str | None, totp: str | None = None) -> str | None:
+    """校验管理员凭据并返回操作者名称（主管理员返回 `admin`，具名映射返回对应名字）。"""
+    if not token:
+        return None
+    if verify_admin_session_token(settings, token):
+        # 会话令牌由主管理员登录换发；操作归属记为 admin
+        return "admin"
+    actor: str | None = None
+    if hmac.compare_digest(str(token), str(settings.admin_token)):
+        actor = "admin"
+    else:
+        for name, operator_token in parse_admin_operators(
+            getattr(settings, "admin_operator_tokens", None)
+        ).items():
+            if hmac.compare_digest(str(token), operator_token):
+                actor = name
+                break
+    if actor is None:
+        return None
+    if getattr(settings, "admin_totp_configured", False):
+        if not verify_totp(
+            str(settings.admin_totp_secret),
+            totp,
+            window=getattr(settings, "admin_totp_window", 1),
+        ):
+            return None
+    return actor
+
+
 __all__ = [
     "TOTP_DIGITS",
     "TOTP_PERIOD_SECONDS",
+    "admin_actor_for_token",
     "create_admin_session_token",
     "generate_totp_secret",
+    "parse_admin_operators",
     "totp_code",
     "verify_admin_session_token",
     "verify_totp",

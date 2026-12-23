@@ -8,7 +8,6 @@
 
 from __future__ import annotations
 
-import hmac
 import logging
 from dataclasses import dataclass
 
@@ -17,7 +16,7 @@ from fastapi import Depends, Header, HTTPException, Request
 from app.enums import OrderCategory, OrderStatus
 from app.models import DelegationOrder
 from app.runtime import Runtime
-from app.services.admin_auth import verify_admin_session_token, verify_totp
+from app.services.admin_auth import admin_actor_for_token
 from app.services.client_ip import resolve_client_ip
 
 logger = logging.getLogger(__name__)
@@ -34,23 +33,12 @@ class AuthContext:
     is_admin: bool = False
     user_id: str | None = None
     authenticated: bool = False
+    actor: str | None = None
 
 
 def token_is_admin(rt: Runtime, token: str | None, totp: str | None = None) -> bool:
-    """管理员凭证校验：支持会话令牌，或管理员口令（配置 TOTP 后需同时提供动态码）。"""
-    if not token:
-        return False
-    if verify_admin_session_token(rt.settings, token):
-        return True
-    if not hmac.compare_digest(str(token), str(rt.settings.admin_token)):
-        return False
-    if rt.settings.admin_totp_configured:
-        return verify_totp(
-            str(rt.settings.admin_totp_secret),
-            totp,
-            window=rt.settings.admin_totp_window,
-        )
-    return True
+    """管理员凭证校验：支持会话令牌、主管理员口令或具名管理员令牌（配置 TOTP 后需动态码）。"""
+    return admin_actor_for_token(rt.settings, token, totp) is not None
 
 
 def register_auth_failure(
@@ -103,8 +91,10 @@ def get_auth(
 ) -> AuthContext:
     """解析调用方身份：管理员口令（+可选 TOTP）优先，其次用户 ID+口令；失败尝试独立限流。"""
     if x_admin_token:
-        if token_is_admin(rt, x_admin_token, x_admin_totp):
-            return AuthContext(is_admin=True, authenticated=True)
+        actor = admin_actor_for_token(rt.settings, x_admin_token, x_admin_totp)
+        if actor is not None:
+            request.state.admin_actor = actor
+            return AuthContext(is_admin=True, authenticated=True, actor=actor)
         _raise_if_auth_locked(rt, request, admin=True)
     uid = (x_user_id or "").strip()
     if uid and x_user_secret:
@@ -156,10 +146,12 @@ def require_admin(
     x_admin_totp: str | None = Header(default=None, alias="X-Admin-TOTP"),
 ) -> None:
     """管理员专用接口的依赖：口令/TOTP 不对直接 401；连续失败按 IP + 全局双限流 429。"""
-    if not token_is_admin(rt, x_admin_token, x_admin_totp):
+    actor = admin_actor_for_token(rt.settings, x_admin_token, x_admin_totp)
+    if actor is None:
         if x_admin_token:
             _raise_if_auth_locked(rt, request, admin=True)
         raise HTTPException(status_code=401, detail="需要管理员口令（X-Admin-Token）")
+    request.state.admin_actor = actor
 
 
 def require_admin_or_scoped(

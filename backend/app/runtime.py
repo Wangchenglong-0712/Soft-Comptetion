@@ -31,6 +31,7 @@ from app.services.agent_tools import AgentToolDeps
 from app.services.ai_assistant import AIAssistantService
 from app.services.ai_audit import AIAuditService
 from app.services.ai_policy import AIPolicyService
+from app.services.admin_audit import AdminAuditService
 from app.services.audit_chain import AuditChainService, configure_audit_hmac_key
 from app.services.calendar_subscription import CalendarSubscriptionService
 from app.services.channel_bot import ChannelBotService, FeishuClient
@@ -142,6 +143,7 @@ class Runtime:
     intel: TravelIntelService
     local_speech: LocalSpeechService
     calendar_subscriptions: CalendarSubscriptionService
+    admin_audit: AdminAuditService
 
 
 def build_runtime(
@@ -627,6 +629,7 @@ def build_runtime(
     )
     local_speech = LocalSpeechService(settings)
     calendar_subscriptions = CalendarSubscriptionService(session_factory)
+    admin_audit = AdminAuditService(session_factory)
 
     return Runtime(
         settings=settings,
@@ -684,4 +687,5 @@ def build_runtime(
         intel=intel,
         local_speech=local_speech,
         calendar_subscriptions=calendar_subscriptions,
+        admin_audit=admin_audit,
     )

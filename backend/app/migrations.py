@@ -448,6 +448,34 @@ def _revert_calendar_subscriptions(conn: Connection) -> None:
     _drop_table_if_exists(conn, "calendar_subscriptions")
 
 
+def _migrate_admin_action_logs(conn: Connection) -> None:
+    """0020：具名管理员写操作归属审计表（新库已由模型建表，幂等）。"""
+    conn.execute(
+        text(
+            "CREATE TABLE IF NOT EXISTS admin_action_logs ("
+            "id INTEGER PRIMARY KEY, "
+            "actor VARCHAR(32) NOT NULL, "
+            "method VARCHAR(8) NOT NULL, "
+            "path VARCHAR(256) NOT NULL, "
+            "status_code INTEGER NOT NULL, "
+            "created_at DATETIME)"
+        )
+    )
+    conn.execute(
+        text("CREATE INDEX IF NOT EXISTS ix_admin_action_logs_actor ON admin_action_logs (actor)")
+    )
+    conn.execute(
+        text(
+            "CREATE INDEX IF NOT EXISTS ix_admin_action_logs_created_at "
+            "ON admin_action_logs (created_at)"
+        )
+    )
+
+
+def _revert_admin_action_logs(conn: Connection) -> None:
+    _drop_table_if_exists(conn, "admin_action_logs")
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(version=BASELINE_VERSION, name="baseline schema managed by SQLAlchemy models"),
     Migration(
@@ -557,6 +585,12 @@ MIGRATIONS: tuple[Migration, ...] = (
         name="read-only webcal subscription tokens",
         apply=_migrate_calendar_subscriptions,
         revert=_revert_calendar_subscriptions,
+    ),
+    Migration(
+        version="0020_admin_action_logs",
+        name="named admin write-action attribution logs",
+        apply=_migrate_admin_action_logs,
+        revert=_revert_admin_action_logs,
     ),
 )
 

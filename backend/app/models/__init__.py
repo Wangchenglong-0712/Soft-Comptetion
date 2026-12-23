@@ -1,5 +1,6 @@
 """数据模型包：import 本包即完成全部模型注册。"""
 
+from .admin_audit import AdminActionLog
 from .agent import AgentRun, AgentSession
 from .ai_invocation import AIInvocation
 from .audit_chain import ReceiptAuditChain, ReceiptAuditState
@@ -32,6 +33,7 @@ from .web_push import WebPushKey, WebPushSubscription
 
 __all__ = [
     "Base",
+    "AdminActionLog",
     "AgentRun",
     "AgentSession",
     "AIInvocation",

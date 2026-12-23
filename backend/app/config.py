@@ -223,6 +223,8 @@ class Settings(BaseSettings):
 
     # 管理员端口令（管理员端接口与 WebSocket 凭此鉴权；用户端凭匿名用户口令）
     admin_token: str = Field(default="wingwatch-admin", min_length=1, max_length=200)
+    # 可选具名管理员令牌映射："alice:token1,bob:token2"（仅用于操作归属审计；建议同时启用 TOTP）
+    admin_operator_tokens: str | None = None
     # 可选管理员 TOTP 动态口令（Base32 密钥，RFC 6238；配置后登录/WS 需附 6 位动态码）
     admin_totp_secret: str | None = None
     admin_totp_window: int = Field(default=1, ge=0, le=5)

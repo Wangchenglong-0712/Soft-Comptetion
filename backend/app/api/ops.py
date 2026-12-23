@@ -54,3 +54,12 @@ def retry_outbox(
     """管理员手动触发一次到期通知重试（不清空退避时间，只处理已到期记录）。"""
     stats = rt.outbox.retry_due(rt.outbox_senders, limit=limit)
     return {"stats": stats, "outbox": rt.outbox.stats()}
+
+
+@router.get("/admin-actions")
+def list_admin_actions(
+    limit: int = Query(default=50, ge=1, le=200),
+    rt: Runtime = Depends(get_runtime),
+) -> dict:
+    """具名管理员写操作归属审计（只记录方法与路径，不含请求体/密钥）。"""
+    return {"actions": rt.admin_audit.list_recent(limit=limit)}

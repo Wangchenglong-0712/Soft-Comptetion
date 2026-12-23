@@ -32,6 +32,12 @@ import {
   urlBase64ToUint8Array,
 } from '../utils/push'
 import {
+  buildWebcalUrl,
+  decodeRecoveryCode,
+  encodeRecoveryCode,
+  summarizeNotifyTest,
+} from '../utils/dataCenter'
+import {
   AIRLINE_OPTIONS,
   CABIN_OPTIONS,
   CITY_OPTIONS,
@@ -888,8 +894,7 @@ async function createCalendarSubscription() {
     calendarStatus.value = res.subscription || null
     const path = res.subscription && res.subscription.path
     if (path) {
-      const absolute = new URL(path, window.location.href).href.replace(/^https?:/, 'webcal:')
-      calendarUrl.value = absolute
+      calendarUrl.value = buildWebcalUrl(path, window.location.href)
     }
     showToast('日历订阅链接已生成：请复制后在系统日历中添加只读订阅')
   } catch (e) {
@@ -931,16 +936,7 @@ async function testNotifications() {
   try {
     const res = await api.testNotifications()
     notifyTestResults.value = res
-    if (!res.channel_count) {
-      showToast(res.hint || '尚未配置外部通知通道')
-      return
-    }
-    const okCount = (res.results || []).filter((item) => item.ok).length
-    showToast(
-      res.any_ok
-        ? `测试通知已发送：${okCount} 个通道成功${okCount < res.channel_count ? '，部分通道失败' : ''}`
-        : '测试通知全部失败，请查看各通道错误提示'
-    )
+    showToast(summarizeNotifyTest(res).message)
   } catch (e) {
     showToast(e.message || '测试通知发送失败')
   } finally {
@@ -1077,25 +1073,6 @@ async function exportMyData() {
   } finally {
     dataBusy.value = ''
   }
-}
-
-function encodeRecoveryCode(creds) {
-  return 'WW1:' + btoa(JSON.stringify({ u: creds.userId, s: creds.userSecret }))
-}
-
-function decodeRecoveryCode(raw) {
-  const text = String(raw || '').trim()
-  if (!text.startsWith('WW1:')) throw new Error('恢复码格式不正确（应以 WW1: 开头）')
-  let data
-  try {
-    data = JSON.parse(atob(text.slice(4)))
-  } catch {
-    throw new Error('恢复码内容损坏或不是合法编码')
-  }
-  const userId = String((data && data.u) || '').trim()
-  const userSecret = String((data && data.s) || '').trim()
-  if (!userId || !userSecret) throw new Error('恢复码缺少身份信息')
-  return { userId, userSecret }
 }
 
 async function copyRecoveryCode() {

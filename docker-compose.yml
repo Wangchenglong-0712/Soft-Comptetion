@@ -1,0 +1,24 @@
+services:
+  wingwatch:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: wingwatch:local
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      # 通过宿主机环境变量或同目录 .env 传入：ADMIN_TOKEN / DEEPSEEK_API_KEY / GAODE_API_KEY 等
+      ENV: ${ENV:-dev}
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-wingwatch-admin}
+      DATABASE_URL: sqlite:///data/wait4you.db
+      REAL_FLIGHT_ENABLED: ${REAL_FLIGHT_ENABLED:-false}
+      REQUIRE_HTTPS: ${REQUIRE_HTTPS:-false}
+      RETENTION_DAYS: ${RETENTION_DAYS:-90}
+      # 非 Windows 容器内本地 System.Speech 不可用，语音输入回退浏览器 Web Speech API
+      VOICE_LOCAL_ASR_ENABLED: "false"
+    volumes:
+      - wingwatch-data:/app/backend/data
+
+volumes:
+  wingwatch-data:

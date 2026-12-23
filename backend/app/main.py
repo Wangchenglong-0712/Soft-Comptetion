@@ -127,6 +127,25 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
     register_error_handlers(app)
 
     @app.middleware("http")
+    async def audit_admin_writes(request, call_next):
+        """具名管理员写操作归属审计（仅记录认证通过的写请求；不记录请求体/查询串）。"""
+        response = await call_next(request)
+        actor = getattr(request.state, "admin_actor", None)
+        if actor and request.method in ("POST", "PUT", "PATCH", "DELETE"):
+            rt_now = getattr(app.state, "runtime", None)
+            if rt_now is not None:
+                try:
+                    rt_now.admin_audit.log(
+                        actor=actor,
+                        method=request.method,
+                        path=request.url.path,
+                        status_code=response.status_code,
+                    )
+                except Exception:  # noqa: BLE001  # 审计写失败不影响响应
+                    logger.exception("admin action audit log failed")
+        return response
+
+    @app.middleware("http")
     async def enforce_https(request, call_next):
         """REQUIRE_HTTPS=true 时拒绝明文 HTTP 请求（可信代理的 X-Forwarded-Proto=https 放行）。"""
         rt_now = getattr(app.state, "runtime", None)
