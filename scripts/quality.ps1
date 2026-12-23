@@ -87,7 +87,7 @@ if (-not $SkipFrontend) {
         Write-Host "[10/11] Frontend production build"
         & $npm run build
         Assert-LastExit "frontend build"
-        Write-Host "[11/11] Browser E2E smoke (desktop admin + user + mobile /demo, headless Chrome/Edge)"
+        Write-Host "[11/11] Browser E2E smoke (desktop admin + user + mobile real mode, headless Chrome/Edge)"
         & $npm run e2e
         Assert-LastExit "frontend e2e"
     }

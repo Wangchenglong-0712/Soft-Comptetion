@@ -1,4 +1,4 @@
-"""手机端演示沙箱：独立 demo_ 身份 + Mock 事件，与真实 live_only 用户数据完全隔离。"""
+"""测试专用沙箱路由：独立 demo_ 身份 + Mock 事件，仅供自动化测试运行时挂载。"""
 
 from __future__ import annotations
 

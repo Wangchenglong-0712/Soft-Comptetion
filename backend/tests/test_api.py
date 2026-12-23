@@ -26,6 +26,14 @@ def test_openapi_docs_available(client):
     assert "/api/demo/inject/{scenario}" in paths
     assert "/api/receipts" in paths
     assert "/api/demo/seed" in paths
+    assert "/api/flight/poll" in paths
+    # 生产入口（无测试运行时注入）不挂载演示沙箱/Mock 控制路由
+    production_paths = create_app().openapi()["paths"]
+    assert "/api/orders" in production_paths
+    assert "/api/flight/poll" in production_paths
+    assert "/api/demo/inject/{scenario}" not in production_paths
+    assert "/api/demo/seed" not in production_paths
+    assert "/api/sandbox/session" not in production_paths
 
 
 def test_spa_fallback_only_active_with_dist(db_engine, monkeypatch, tmp_path):

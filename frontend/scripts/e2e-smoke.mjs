@@ -264,13 +264,36 @@ async function main() {
       log(`temporary backend ready at ${baseUrl}`)
     }
 
-    // 预置演示任务（管理员接口）
-    const seed = await fetch(`${baseUrl}/api/demo/seed`, {
+    // 创建一个真实用户委托，供管理员看板列表/详情用例使用
+    const fixtureRegRes = await fetch(`${baseUrl}/api/users/register`, { method: 'POST' })
+    if (!fixtureRegRes.ok) throw new Error(`fixture user register failed: HTTP ${fixtureRegRes.status}`)
+    const fixtureUser = await fixtureRegRes.json()
+    const fixtureOrderRes = await fetch(`${baseUrl}/api/orders`, {
       method: 'POST',
-      headers: { 'X-Admin-Token': ADMIN_TOKEN, 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'X-User-Id': fixtureUser.user_id,
+        'X-User-Secret': fixtureUser.user_secret,
+      },
+      body: JSON.stringify({
+        user_id: fixtureUser.user_id,
+        target: '看板验收-福州-成都',
+        category: 'flight',
+        conditions: { route: '福州-成都', date: '2027-02-14', live_only: 'true' },
+        quantity: 1,
+        budget_max: 900,
+        raw_text: '看板验收',
+      }),
     })
-    if (!seed.ok) throw new Error(`seed failed: HTTP ${seed.status}`)
-    log('demo data seeded')
+    if (!fixtureOrderRes.ok) throw new Error(`fixture order create failed: HTTP ${fixtureOrderRes.status}`)
+    await fetch(`${baseUrl}/api/orders/${(await fixtureOrderRes.json()).order.id}/activate`, {
+      method: 'POST',
+      headers: {
+        'X-User-Id': fixtureUser.user_id,
+        'X-User-Secret': fixtureUser.user_secret,
+      },
+    })
+    log('real order fixture ready')
 
     const cdpPort = await freePort()
     browserProc = spawn(
@@ -321,13 +344,10 @@ async function main() {
       { timeout: 15000, label: 'admin task list' }
     )
     log('admin login + task list OK')
-    // 跨品类 Mock 演示入口：预置 5 条（机票 3 + 展览/餐厅各 1）
-    await cdp.evaluate(`document.querySelector('[data-testid="seed-multicategory"]').click()`)
-    await cdp.waitFor(`document.body.innerText.includes('已预置多品类 Mock 演示')`, {
-      timeout: 10000,
-      label: 'admin multi-category seed',
-    })
-    log('admin multi-category mock seed OK')
+    await cdp.waitFor(
+      `!document.body.innerText.includes('演示工具') && !document.body.innerText.includes('预置示例')`,
+      { timeout: 5000, label: 'admin demo tools removed' }
+    )
     await cdp.clickText('详情', '.o-item button')
     await cdp.waitFor(
       `document.body.innerText.includes('执行记录') && document.body.innerText.includes('蹲守条件')`,
@@ -447,7 +467,7 @@ async function main() {
     )
     log('AI agent sheet local planner roundtrip OK')
 
-    // 4) 手机视口演示沙箱：/demo 独立身份 → 管理员 Mock 注入 → 手机决策卡一键确认 → 重置演示
+    // 4) 手机视口：真实用户端（/demo 已移除，旧链接回退 /u）→ Pareto 备选 → 仅本地 AI → 恢复码轮换
     await cdp.send('Emulation.setDeviceMetricsOverride', {
       width: 390,
       height: 844,
@@ -456,37 +476,11 @@ async function main() {
     })
     await cdp.navigate(`${baseUrl}/demo`)
     await cdp.waitFor(
-      `document.querySelector('[data-testid="demo-banner"]') !== null && document.body.innerText.includes('MU5108 福州-成都') && localStorage.getItem('ww_demo_uid') && localStorage.getItem('ww_demo_uid').startsWith('demo_')`,
-      { timeout: 15000, label: 'demo sandbox page + seeded orders' }
+      `location.pathname === '/u' && document.querySelector('[data-testid="demo-banner"]') === null && !localStorage.getItem('ww_demo_uid') && document.body.innerText.includes('迁移测试-福州-成都')`,
+      { timeout: 15000, label: 'mobile real user page + legacy /demo redirect' }
     )
-    const realUidBefore = await cdp.evaluate(`localStorage.getItem('ww_uid')`)
-    if (realUidBefore !== creds.uid) throw new Error('demo mode must not overwrite real user identity')
-    log('mobile /demo sandbox identity + seeded mock orders OK')
+    log('mobile real-only user page + legacy /demo redirect OK')
 
-    const injectRes = await fetch(`${baseUrl}/api/demo/inject/flight_price_drop`, {
-      method: 'POST',
-      headers: { 'X-Admin-Token': ADMIN_TOKEN, 'Content-Type': 'application/json' },
-    })
-    if (!injectRes.ok) throw new Error(`demo inject failed: HTTP ${injectRes.status}`)
-    await cdp.waitFor(
-      `(() => [...document.querySelectorAll('.d-actions button')].some((b) => (b.innerText || '').includes('同意购买')))()`,
-      { timeout: 12000, label: 'mobile demo decision card rendered' }
-    )
-    await cdp.clickText('同意购买', '.d-actions button')
-    await cdp.waitFor(`document.body.innerText.includes('已订好')`, {
-      timeout: 12000,
-      label: 'mobile demo card confirmed and executed',
-    })
-    log('mobile demo decision card confirm OK')
-
-    await cdp.evaluate(`document.querySelector('[data-testid="reset-demo-sandbox"]').click()`)
-    await cdp.waitFor(
-      `document.body.innerText.includes('演示数据已重置') && document.querySelectorAll('.d-actions button').length === 0`,
-      { timeout: 10000, label: 'demo sandbox reset' }
-    )
-    log('demo sandbox reset (isolated from real data) OK')
-
-    // 手机视口：Pareto 备选弹层 + 我的数据中的仅本地 AI 开关
     await cdp.clickText('Pareto 备选', '.o-foot button')
     await cdp.waitFor(
       `document.body.innerText.includes('Pareto 前沿') && document.body.innerText.includes('邻近日期价差')`,
@@ -511,11 +505,11 @@ async function main() {
       label: 'web push block rendered',
     })
     // 重新生成恢复码：旧恢复码/迁移设备令牌立即失效，本地凭证同步更新
-    const oldDemoSecret = await cdp.evaluate(`localStorage.getItem('ww_demo_secret')`)
+    const oldUserSecret = await cdp.evaluate(`localStorage.getItem('ww_secret')`)
     await cdp.evaluate(`window.confirm = () => true; true`)
     await cdp.evaluate(`document.querySelector('[data-testid="rotate-recovery-btn"]').click()`)
     await cdp.waitFor(
-      `(() => { const s = localStorage.getItem('ww_demo_secret'); return Boolean(s) && s !== ${JSON.stringify(oldDemoSecret)} })()`,
+      `(() => { const s = localStorage.getItem('ww_secret'); return Boolean(s) && s !== ${JSON.stringify(oldUserSecret)} })()`,
       { timeout: 10000, label: 'recovery code rotated and stored' }
     )
     await cdp.evaluate(`document.querySelector('.sheet-head .x').click(); true`)

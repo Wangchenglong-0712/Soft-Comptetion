@@ -1,6 +1,6 @@
-﻿# 启动演示.ps1 —— 「望航」一键启动（局域网可访问）
-# 用法：PowerShell 中执行  .\启动演示.ps1
-#       HTTPS（手机 PWA/系统通知/分享目标需要安全上下文）：.\启动演示.ps1 -Https
+﻿# 启动服务.ps1 —— 「望航」一键启动（局域网可访问）
+# 用法：PowerShell 中执行  .\启动服务.ps1
+#       HTTPS（手机 PWA/系统通知/分享目标需要安全上下文）：.\启动服务.ps1 -Https
 # 前端源码有更新会自动重新构建；删除 frontend\dist 可强制重建。
 # Python/NPM 路径可用环境变量 WINGWATCH_PYTHON / WINGWATCH_NPM 覆盖。
 param(
@@ -90,7 +90,7 @@ if (-not (Test-Path $envFile)) {
         $h = (Get-Date).Hour
         $inQuiet = if ($s -lt $e) { $h -ge $s -and $h -lt $e } else { $h -ge $s -or $h -lt $e }
         if ($inQuiet) {
-            Write-Host "[提醒] 当前 ${h} 点处于 backend\.env 的免打扰时段（$s-$e）：决策卡会暂存到时段结束后补发；现场演示建议先注释 QUIET_HOURS_*" -ForegroundColor Yellow
+            Write-Host "[提醒] 当前 ${h} 点处于 backend\.env 的免打扰时段（$s-$e）：决策卡会暂存到时段结束后补发；如测试接收可先注释 QUIET_HOURS_*" -ForegroundColor Yellow
         }
     }
 }
@@ -110,11 +110,10 @@ if ($Https) {
 
 Write-Host ""
 Write-Host "============================================================"
-Write-Host "  服务启动中... 看到下方访问地址即可开始演示"
+Write-Host "  服务启动中... 看到下方访问地址即可开始使用"
 Write-Host ""
 Write-Host "  管理员端（PC）:    ${scheme}://$ip`:8000/admin   口令见 backend\.env 的 ADMIN_TOKEN"
 Write-Host "  用户端（手机）:    ${scheme}://$ip`:8000/u       手机连同一 Wi-Fi 打开（首次自动获得匿名身份）"
-Write-Host "  手机演示沙箱:      ${scheme}://$ip`:8000/demo     Mock 演示数据（与真实委托隔离）"
 Write-Host "  本机自检:          ${scheme}://127.0.0.1:8000/u"
 if ($Https) {
     Write-Host ""
@@ -122,8 +121,8 @@ if ($Https) {
     Write-Host "  浏览器才会启用 Service Worker、Web Push 系统通知与 PWA 分享目标；不信任证书时仅能普通浏览。"
 } else {
     Write-Host ""
-    Write-Host "  [安全提示] 当前为局域网明文 HTTP：仅适合可信局域网演示，可能被同网段嗅探；" -ForegroundColor Yellow
-    Write-Host "  Web Push/Service Worker/PWA 分享目标需要安全上下文，请改用 .\启动演示.ps1 -Https。" -ForegroundColor Yellow
+    Write-Host "  [安全提示] 当前为局域网明文 HTTP：仅适合可信局域网使用，可能被同网段嗅探；" -ForegroundColor Yellow
+    Write-Host "  Web Push/Service Worker/PWA 分享目标需要安全上下文，请改用 .\启动服务.ps1 -Https。" -ForegroundColor Yellow
     Write-Host "  公网部署请置于 HTTPS 反向代理之后并设置 REQUIRE_HTTPS=true。" -ForegroundColor Yellow
 }
 Write-Host ""

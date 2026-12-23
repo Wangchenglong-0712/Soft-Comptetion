@@ -54,14 +54,14 @@ jobs:
       - name: Run pytest + line coverage gate (zero network, in-memory SQLite)
         run: python -X utf8 scripts/coverage_check.py --min 80 --show 10 -q -p no:cacheprovider
 
-      - name: Smoke test against live server (rules fallback, Mock data)
+      - name: Smoke test against live server (real mode, rules fallback)
         run: |
           python -X utf8 -m uvicorn app.main:app --host 127.0.0.1 --port 8000 > uvicorn.log 2>&1 &
           for i in $(seq 1 30); do
             curl -fsS http://127.0.0.1:8000/health >/dev/null && break
             sleep 1
           done
-          python -X utf8 scripts/smoke_demo.py
+          python -X utf8 scripts/smoke_real.py
           status=$?
           kill %1 || true
           exit $status
@@ -78,7 +78,7 @@ jobs:
           npm ci
           npm run build
 
-      - name: Browser E2E smoke (desktop admin + user + mobile /demo; browser required)
+      - name: Browser E2E smoke (desktop admin + user + mobile real mode; browser required)
         working-directory: frontend
         env:
           WINGWATCH_E2E_REQUIRE_BROWSER: "1"

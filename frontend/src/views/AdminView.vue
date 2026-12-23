@@ -44,18 +44,6 @@ const loginBusy = ref(false)
 const loginError = ref('')
 const rememberToken = ref(false)
 
-// 演示工具：现场注入事件（讲故事用）
-const SCENARIOS = [
-  ['flight_price_drop', '主航班降价'],
-  ['flight_one_left', '只剩一张'],
-  ['flight_price_up', '涨价超预算'],
-  ['flight_wrong_time', '早班时段不符'],
-  ['flight_soon', '后天航班·带天气'],
-  ['scalper_flight', '黄牛低价票'],
-  ['refund_exhibition', '跨品类·展览退票'],
-  ['hotpot_vacancy', '跨品类·餐厅空位'],
-]
-
 async function refreshOrders() {
   const res = await api.adminListOrders({ limit: ORDER_PAGE_SIZE, offset: 0 })
   orders.value = res.orders || []
@@ -246,15 +234,6 @@ function eventToFeed(event) {
   }
 }
 
-async function inject(scenario) {
-  try {
-    const { event } = await api.inject(scenario)
-    pushFeed(eventToFeed(event))
-  } catch (e) {
-    pushFeed({ kind: 'error', title: `注入失败：${e.message}`, meta: '' })
-  }
-}
-
 async function pollRealFlights() {
   pushFeed({ kind: 'info', title: '真实巡检中：正在查询飞猪现价…', meta: '' })
   try {
@@ -264,7 +243,7 @@ async function pollRealFlights() {
       pushFeed({
         kind: 'error',
         title: '真实巡检失败：数据源暂时不可用（已自动重试）',
-        meta: '不影响演示，稍后再点或等后台自动巡检',
+        meta: '稍后再点或等后台自动巡检',
       })
     } else {
       pushFeed({
@@ -281,27 +260,6 @@ async function pollRealFlights() {
   } catch (e) {
     pushFeed({ kind: 'error', title: `真实巡检不可用：${e.message}`, meta: '' })
   }
-}
-
-async function resetDemo() {
-  await api.resetDemo()
-  feed.splice(0)
-  auditResult.value = null
-  clearOrderDetails()
-  await Promise.all([refreshOrders(), refreshReceipts(), refreshPolls(), refreshHealth()])
-}
-
-async function seedDemo() {
-  const res = await api.seedDemo()
-  feed.splice(0)
-  auditResult.value = null
-  clearOrderDetails()
-  pushFeed({
-    kind: 'info',
-    title: `已预置 ${res.orders.length} 条示例任务`,
-    meta: '手机端再说一句，演示你自己的委托',
-  })
-  await Promise.all([refreshOrders(), refreshReceipts(), refreshPolls(), refreshHealth()])
 }
 
 async function cancelOrder(id) {
@@ -438,20 +396,6 @@ async function submitLogin() {
   }
 }
 
-async function seedDemoMulticategory() {
-  try {
-    const res = await api.seedDemoMulticategory()
-    pushFeed({
-      kind: 'ok',
-      title: `已预置多品类 Mock 演示（${res.orders.length} 条委托）`,
-      meta: '机票 3 条 + 展览退票 / 餐厅空位各 1 条，可注入跨品类事件',
-    })
-    await refreshOrders()
-  } catch (e) {
-    pushFeed({ kind: 'error', title: `预置多品类演示失败：${e.message}`, meta: '' })
-  }
-}
-
 function logout() {
   closeWS()
   setAdminToken('')
@@ -571,14 +515,10 @@ onUnmounted(() => {
       </div>
     </header>
 
-    <section class="demo-bar">
-      <span class="demo-label">演示工具</span>
-      <div class="demo-btns">
-        <button v-for="[s, text] in SCENARIOS" :key="s" class="chip-btn" @click="inject(s)">{{ text }}</button>
+    <section class="ops-bar">
+      <span class="ops-label">运维工具</span>
+      <div class="ops-btns">
         <button class="chip-btn accent" @click="pollRealFlights">真实巡检（飞猪）</button>
-        <button class="chip-btn" @click="seedDemo">预置示例</button>
-        <button class="chip-btn" data-testid="seed-multicategory" @click="seedDemoMulticategory">预置多品类 Mock</button>
-        <button class="chip-btn" @click="resetDemo">清空</button>
       </div>
     </section>
 
@@ -607,7 +547,7 @@ onUnmounted(() => {
             <option value="expired">已到期</option>
           </select>
         </div>
-        <div v-if="!orders.length" class="empty">还没有任务。点上面「预置示例」开场，或到手机端说一句。</div>
+        <div v-if="!orders.length" class="empty">还没有任务。请用户到手机端说一句或点「选条件，盯真实机票」创建委托。</div>
         <div v-else-if="!filteredOrders.length" class="empty">没有匹配当前搜索/状态的任务</div>
         <AdminOrderCard
           v-for="o in filteredOrders"
@@ -749,7 +689,7 @@ onUnmounted(() => {
           <div class="health-meta">
             <span v-if="health && !health.enabled">健康度开关已关闭（仅展示，不参与熔断）</span>
             <span v-else-if="health && !health.real_flight_enabled">真实盯票未启用（配置 REAL_FLIGHT_ENABLED=true 后生效）</span>
-            <span v-else>真实巡检按周期自动记录成功/失败/耗时；异常自动熔断降级，不影响 Mock 演示与站内通知。</span>
+            <span v-else>真实巡检按周期自动记录成功/失败/耗时；异常自动熔断降级，不影响已盯守任务与站内通知。</span>
           </div>
           <div v-if="!health || !health.sources || !health.sources.length" class="empty">暂无数据源健康记录</div>
           <div v-for="s in (health && health.sources) || []" :key="s.source" class="health-card" :class="healthStateTone(s)">
@@ -860,7 +800,7 @@ onUnmounted(() => {
 .b-head-right { display: flex; align-items: center; gap: 16px; font-size: 13px; }
 .conn { color: var(--text-3); }
 
-.demo-bar {
+.ops-bar {
   display: flex;
   align-items: center;
   gap: 12px;
@@ -871,8 +811,8 @@ onUnmounted(() => {
   margin-bottom: 16px;
   flex-wrap: wrap;
 }
-.demo-label { font-size: 12.5px; color: var(--text-3); font-weight: 600; flex: none; }
-.demo-btns { display: flex; flex-wrap: wrap; gap: 8px; flex: 1; }
+.ops-label { font-size: 12.5px; color: var(--text-3); font-weight: 600; flex: none; }
+.ops-btns { display: flex; flex-wrap: wrap; gap: 8px; flex: 1; }
 .chip-btn {
   font-size: 13px;
   padding: 7px 13px;

@@ -1,6 +1,6 @@
 """轻量压测脚本：对已启动的本地服务并发读取核心接口，输出延迟分位与成功率。
 
-用法（先启动服务并 seed 演示数据）：
+用法（先启动服务并准备测试数据）：
     python -X utf8 scripts/load_probe.py --base-url http://127.0.0.1:8000 --requests 300 --concurrency 12
 可选管理口令：--admin-token 或环境变量 WINGWATCH_ADMIN_TOKEN。
 """

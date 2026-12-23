@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 
 from app.api.deps import get_runtime
@@ -26,6 +26,18 @@ def source_health(rt: Runtime = Depends(get_runtime)) -> dict:
         and hasattr(getattr(rt.real_flight_poller, "_source", None), "stats")
         else None,
     }
+
+
+@router.post("/poll")
+def poll_real_flights(rt: Runtime = Depends(get_runtime)) -> dict:
+    """管理员手动触发一轮真实盯票巡检（同步路由走线程池，子进程查询不阻塞事件循环）。"""
+    if rt.real_flight_poller is None:
+        raise HTTPException(
+            status_code=409,
+            detail="真实盯票未启用：在 backend/.env 中设置 REAL_FLIGHT_ENABLED=true 并重启服务",
+        )
+    stats = rt.real_flight_poller.poll_once()
+    return {"stats": stats, "source_health": rt.source_health.status()}
 
 
 @router.get("/polls")

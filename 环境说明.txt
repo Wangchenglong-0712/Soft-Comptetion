@@ -1,8 +1,8 @@
 「望航」(WingWatch) 项目环境说明
 ====================================================
-更新日期: 2026-12-22（v4.2 全部改进项：Web Push 系统通知/管理员 TOTP 与会话令牌/强制 HTTPS/恢复码轮换/
+更新日期: 2026-12-22（v4.2 全部改进项 + 小范围真实使用收口：Web Push 系统通知/管理员 TOTP 与会话令牌/强制 HTTPS/恢复码轮换/
           支付可核验回执/审计链离线锚点与 HMAC 轮换/备份恢复演练/迁移回滚/单 worker 校验/AI 离线评测与每日配额/
-          跨品类 Mock 演示/多品类预置/文档一致性门禁；无新增 pip/npm 下载）
+          移除演示沙箱、/demo 与管理员演示工具，生产入口不挂载 Mock/沙箱接口/文档一致性门禁；无新增 pip/npm 下载）
 操作系统: Windows (用户终端为 PowerShell 环境)
 品牌说明: 产品名称为「望航」WingWatch；历史 SQLite 文件名 data\wait4you.db 与旧 localStorage 键保留向后兼容
 
@@ -21,7 +21,7 @@ Python   : 3.12.16
   - pydantic-settings 2.16.4 配置管理
   - sqlalchemy 2.1.10        ORM (SQLite 存储)
   - httpx 0.29.0             HTTP 客户端 (DeepSeek / 高德 / Webhook / 核价 / 压测脚本)
-  - pytest 9.2.0             单元测试 (当前 553 项后端 / 64 个测试文件 + 17 项前端 node:test（含组件 SSR 渲染）+ 浏览器 E2E，零网络)
+  - pytest 9.2.0             单元测试 (当前 553 项后端 / 64 个测试文件 + 18 项前端 node:test（含组件 SSR 渲染）+ 浏览器 E2E，零网络)
   - cryptography 51.0.1      飞书加密事件 AES-256-CBC 解密 + 本地 HTTPS 自签名证书生成 + Web Push VAPID/内容加密
   - python-dotenv 1.2.4       .env 密钥管理 (API Key 不入库)
   - nodejs 22.24.0 (conda-forge)  前端构建工具链
@@ -45,17 +45,16 @@ Python   : 3.12.16
 
 三、常用命令 (均在 conda dasai 环境下, PowerShell)
 ----------------------------------------------------
-一键演示（推荐, 局域网手机可访问, 前端源码有更新会自动重建; 路径可用 WINGWATCH_PYTHON/WINGWATCH_NPM 覆盖）:
-  D:\软件大赛\启动演示.ps1              # 普通 HTTP 局域网
-  D:\软件大赛\启动演示.ps1 -Https       # 本地 HTTPS（自签名证书 backend\data\certs\dev.crt，手机需信任）
+一键启动（推荐, 局域网手机可访问, 前端源码有更新会自动重建; 路径可用 WINGWATCH_PYTHON/WINGWATCH_NPM 覆盖）:
+  D:\软件大赛\启动服务.ps1              # 普通 HTTP 局域网
+  D:\软件大赛\启动服务.ps1 -Https       # 本地 HTTPS（自签名证书 backend\data\certs\dev.crt，手机需信任）
   → PC 管理员端 http://<本机IP>:8000/admin  （需管理员口令，见 backend/.env 的 ADMIN_TOKEN）
   → 手机真实用户端 http://<本机IP>:8000/u   （同一 Wi-Fi，首次自动获得匿名身份）
-  → 手机演示沙箱   http://<本机IP>:8000/demo（Mock 数据，与真实模式完全隔离）
   旧链接 /board、/m 会自动跳转到新入口
 后端单独启动 (backend/ 目录):
   C:\miniconda3\envs\dasai\python.exe -X utf8 -m uvicorn app.main:app --host 0.0.0.0 --port 8000
 前端开发模式 (frontend/ 目录, 另开终端, 热更新):
-  C:\miniconda3\envs\dasai\npm.cmd run dev   # http://localhost:5173  (管理员端 /admin, 用户端 /u, 沙箱 /demo)
+  C:\miniconda3\envs\dasai\npm.cmd run dev   # http://localhost:5173  (管理员端 /admin, 用户端 /u)
 测试 (backend/ 目录):
   C:\miniconda3\envs\dasai\python.exe -X utf8 -m pytest
 后端 lint / 覆盖率门禁 (backend/ 目录, 零新增依赖):
@@ -66,7 +65,7 @@ Python   : 3.12.16
   C:\miniconda3\envs\dasai\npm.cmd run test:coverage
   C:\miniconda3\envs\dasai\npm.cmd run test
   C:\miniconda3\envs\dasai\npm.cmd run build
-浏览器 E2E 冒烟 (frontend/ 目录; 自动启动临时后端与无头 Chrome/Edge, 含手机视口 /demo; 无浏览器时 SKIP):
+浏览器 E2E 冒烟 (frontend/ 目录; 自动启动临时后端与无头 Chrome/Edge, 含手机视口真实模式; 无浏览器时 SKIP):
   C:\miniconda3\envs\dasai\npm.cmd run e2e
 本地质量门禁 (项目根目录; 11 步: 编译 + 临时库迁移 + 后端 lint + AI 离线评测 + 备份恢复演练 + 文档一致性 + pytest/覆盖率 + 前端 lint + 单测覆盖率 + 构建 + E2E):
   powershell -ExecutionPolicy Bypass -File scripts\quality.ps1
@@ -94,8 +93,8 @@ Python   : 3.12.16
   C:\miniconda3\envs\dasai\python.exe -X utf8 -m app.migrate status|upgrade|check
   C:\miniconda3\envs\dasai\python.exe -X utf8 -m app.migrate rollback --to 0015_offer_duration_columns --yes
   (回滚会删除后续迁移新增的表/列，执行前先用 backup_db.py 备份)
-演示自检 (需先启动后端, 彩排前跑一遍; 默认连 127.0.0.1:8000):
-  C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\smoke_demo.py
+真实模式自检 (需先启动后端; 自动创建并清理临时匿名用户, 默认连 127.0.0.1:8000):
+  C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\smoke_real.py
   可选环境变量: WINGWATCH_BASE_URL / WINGWATCH_ADMIN_TOKEN
 注意: Node 22 在 Windows 下 vite 默认监听 IPv6 (localhost), 请用 http://localhost:5173 访问
 
@@ -117,8 +116,8 @@ Python   : 3.12.16
 - REFRESH_WAIT_SECONDS / REFRESH_DEBOUNCE_SECONDS : 定向单订单刷新等待上限（默认 12s）与去抖（默认 5s）
 - RETENTION_AUTO_ENABLED / RETENTION_DAYS / RETENTION_INTERVAL_SECONDS / RETENTION_DB_WARN_MB :
   自动保留期清理与 SQLite 容量告警（默认开启/90 天/24h/512MB）
-- DEMO_BACKUP_ENABLED / DEMO_BACKUP_KEEP : 演示重置前自动备份与保留份数（默认开启/5 份）
-- ADMIN_TOKEN : 管理员端口令（默认 wingwatch-admin，部署/公网演示前请修改；ENV=prod/production 时默认值拒绝启动）
+- DEMO_BACKUP_ENABLED / DEMO_BACKUP_KEEP : 仅测试运行时重置夹具前自动备份与保留份数（生产入口无演示路由）
+- ADMIN_TOKEN : 管理员端口令（默认 wingwatch-admin，部署前请修改；ENV=prod/production 时默认值拒绝启动）
 - CARD_CONFIRM_WINDOW_MINUTES / PAYMENT_TIMEOUT_MINUTES / PAYMENT_WARN_MINUTES : 决策卡确认窗口/待付款时限/催办
 - AUDIT_CHAIN_HMAC_KEY : 可选回执审计链 HMAC-SHA256 签名密钥（生产建议配置）
 - NOTIFICATION_OUTBOX_MAX_ATTEMPTS / NOTIFICATION_OUTBOX_BASE_BACKOFF_SECONDS : 外部通知失败重试 outbox
@@ -135,7 +134,7 @@ Python   : 3.12.16
 - 真实模式（日常使用）：/u 只创建 live_only 真实机票委托，只接受真实巡检事件与官方链接，Mock 注入不影响真实委托；
   手机离开页面接收提醒可启用 Web Push（默认开启，需 HTTPS 安全上下文与浏览器通知权限）或配置 NOTIFY_WEBHOOK_URL/飞书；
   手机端 PWA/系统通知/分享目标需 HTTPS 安全上下文；管理员端登录颁发 12 小时会话令牌（口令/TOTP 变更即失效）
-- 跨品类演示：/demo 默认 3 条机票 Mock 委托；POST /api/sandbox/session?mock_categories=true 或管理员「预置多品类 Mock」/POST /api/demo/seed-multicategory 额外预置展览退票/餐厅空位各 1 条（统一委托/规则/执行引擎，不接真实第三方品类）
+- 多品类统一引擎：展览退票/餐厅空位仅作为自动化测试中的 Mock 夹具验证统一委托/规则/执行引擎；/demo、/api/sandbox/*、/api/demo/* 不挂载到生产入口，真实品类仅机票
 - AI+ 能力 (P1/P2，默认开启，均可关闭；详见 backend/.env.example):
   * AI_ASSISTANT_ENABLED / AI_AUDIT_ENABLED / AI_FORECAST_ENABLED / AI_PREFERENCE_ENABLED /
     AI_TRIP_PLAN_ENABLED / AI_SHARED_DELEGATION_ENABLED / LOCAL_AI_ENABLED / AI_AGENT_* 等

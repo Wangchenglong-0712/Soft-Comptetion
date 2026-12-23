@@ -9,21 +9,12 @@ let adminToken = ''
 let adminTotp = ''
 let userCreds = null
 let userPromise = null
-// 演示沙箱模式（/demo）：独立 localStorage 键与 demo_ 身份，不覆盖真实用户身份
-let demoMode = false
-
-function storageKeys() {
-  return demoMode ? ['ww_demo_uid', 'ww_demo_secret'] : ['ww_uid', 'ww_secret']
-}
 
 function readStoredCreds() {
   try {
-    const [uidKey, secretKey] = storageKeys()
-    // 新品牌键优先；兼容品牌更名前存下的旧键（仅真实模式）
-    const userId =
-      localStorage.getItem(uidKey) || (!demoMode ? localStorage.getItem('w4u_uid') : null)
-    const userSecret =
-      localStorage.getItem(secretKey) || (!demoMode ? localStorage.getItem('w4u_secret') : null)
+    // 新品牌键优先；兼容品牌更名前存下的旧键
+    const userId = localStorage.getItem('ww_uid') || localStorage.getItem('w4u_uid')
+    const userSecret = localStorage.getItem('ww_secret') || localStorage.getItem('w4u_secret')
     if (userId && userSecret) return { userId, userSecret }
   } catch {
     /* 隐私模式可能不可读，忽略 */
@@ -34,13 +25,10 @@ function readStoredCreds() {
 function storeCreds(creds) {
   userCreds = creds
   try {
-    const [uidKey, secretKey] = storageKeys()
-    localStorage.setItem(uidKey, creds.userId)
-    localStorage.setItem(secretKey, creds.userSecret)
-    if (!demoMode) {
-      localStorage.removeItem('w4u_uid')
-      localStorage.removeItem('w4u_secret')
-    }
+    localStorage.setItem('ww_uid', creds.userId)
+    localStorage.setItem('ww_secret', creds.userSecret)
+    localStorage.removeItem('w4u_uid')
+    localStorage.removeItem('w4u_secret')
   } catch {
     /* ignore */
   }
@@ -49,23 +37,13 @@ function storeCreds(creds) {
 function clearUserCreds() {
   userCreds = null
   try {
-    const [uidKey, secretKey] = storageKeys()
-    localStorage.removeItem(uidKey)
-    localStorage.removeItem(secretKey)
-    if (!demoMode) {
-      localStorage.removeItem('w4u_uid')
-      localStorage.removeItem('w4u_secret')
-    }
+    localStorage.removeItem('ww_uid')
+    localStorage.removeItem('ww_secret')
+    localStorage.removeItem('w4u_uid')
+    localStorage.removeItem('w4u_secret')
   } catch {
     /* ignore */
   }
-}
-
-/** 切换真实用户模式 / 演示沙箱模式（演示模式使用独立身份与数据结构）。 */
-export function setDemoMode(enabled) {
-  demoMode = !!enabled
-  userCreds = null
-  userPromise = null
 }
 
 export function setAdminToken(token, totp = '') {
@@ -141,14 +119,13 @@ export function resetUserIdentity() {
   clearUserCreds()
 }
 
-/** 确保已有匿名用户身份（没有则注册一个并落 localStorage）；演示模式创建演示沙箱身份。 */
+/** 确保已有匿名用户身份（没有则注册一个并落 localStorage）。 */
 export async function ensureUser() {
   const existing = getUserCreds()
   if (existing) return existing
   if (!userPromise) {
     userPromise = (async () => {
-      const url = demoMode ? `${BASE}/sandbox/session` : `${BASE}/users/register`
-      const res = await fetch(url, { method: 'POST' })
+      const res = await fetch(`${BASE}/users/register`, { method: 'POST' })
       if (!res.ok) throw new Error('初始化用户身份失败，请刷新重试')
       const data = await res.json()
       const creds = { userId: data.user_id, userSecret: data.user_secret }
@@ -348,16 +325,11 @@ export const api = {
     request(`/ops/outbox?limit=${limit}${status ? `&status=${q(status)}` : ''}`),
   adminOutboxRetry: () => request('/ops/outbox/retry', { method: 'POST' }),
   serviceStatus: () => request('/status'),
-  resetSandbox: () => request('/sandbox/reset', userOpt({ method: 'POST' })),
   listPolls: (limit = 20) => request(`/flight/polls?limit=${limit}`),
   flightHealth: () => request('/flight/health'),
   verifyAllReceipts: () => request('/receipts/verify'),
-  // 管理员端：演示工具（需口令）
-  inject: (scenario) => request(`/demo/inject/${scenario}`, { method: 'POST' }),
-  resetDemo: () => request('/demo/reset', { method: 'POST' }),
-  seedDemo: () => request('/demo/seed', { method: 'POST' }),
-  seedDemoMulticategory: () => request('/demo/seed-multicategory', { method: 'POST' }),
-  pollRealFlights: () => request('/demo/poll', { method: 'POST' }),
+  // 管理员端：手动触发真实巡检（需口令）
+  pollRealFlights: () => request('/flight/poll', { method: 'POST' }),
   // ---- AI+ 能力（P1/P2） ----
   aiStatus: () => request('/ai/status'),
   aiDraft: (payload) => request('/ai/draft', userOpt({ method: 'POST', body: payload })),

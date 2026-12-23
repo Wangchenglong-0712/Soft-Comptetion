@@ -31,7 +31,7 @@ export function subscriptionToPayload(subscription) {
 
 /** 判断当前环境是否具备 Web Push 条件，返回不可用原因（可用时返回空字符串）。 */
 export function pushSupportReason({ isSecureContext, hasServiceWorker, hasPushManager, hasNotification }) {
-  if (!isSecureContext) return 'Web Push 需要 HTTPS 安全上下文（请使用 .\\启动演示.ps1 -Https 或受信任反向代理）'
+  if (!isSecureContext) return 'Web Push 需要 HTTPS 安全上下文（请使用 .\\启动服务.ps1 -Https 或受信任反向代理）'
   if (!hasServiceWorker) return '当前浏览器不支持 Service Worker'
   if (!hasPushManager) return '当前浏览器不支持 Web Push（iOS 需 16.4+ 并添加到主屏幕）'
   if (!hasNotification) return '当前浏览器不支持系统通知'

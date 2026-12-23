@@ -135,7 +135,7 @@ const emit = defineEmits([
         </p>
         <p v-if="pushStatus && !pushStatus.enabled" class="push-tip">服务端未启用 Web Push（WEB_PUSH_ENABLED=false）。</p>
         <p v-else-if="!windowSecureContext" class="push-tip">
-          当前不是 HTTPS 安全上下文：请使用 .\启动演示.ps1 -Https 或受信任反向代理后再开启。
+          当前不是 HTTPS 安全上下文：请使用 .\启动服务.ps1 -Https 或受信任反向代理后再开启。
         </p>
         <div class="sheet-actions">
           <button

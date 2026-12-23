@@ -20,7 +20,7 @@ def test_admin_endpoints_require_token(runtime):
         assert anon.get("/api/cards").status_code == 401
         assert anon.get("/api/receipts").status_code == 401
         assert anon.post("/api/demo/reset").status_code == 401
-        assert anon.post("/api/demo/poll").status_code == 401
+        assert anon.post("/api/flight/poll").status_code == 401
         assert anon.post("/api/demo/seed").status_code == 401
         assert anon.get("/api/flight/polls").status_code == 401
         # 错误口令仍然 401

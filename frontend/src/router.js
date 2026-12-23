@@ -8,7 +8,6 @@ export const router = createRouter({
   routes: [
     { path: '/', redirect: '/u' },
     { path: '/u', component: UserView }, // 用户端（真实模式）
-    { path: '/demo', component: UserView }, // 演示沙箱（Mock 数据隔离）
     { path: '/admin', component: AdminView }, // 管理员端
     // 旧链接兼容
     { path: '/m', redirect: '/u' },

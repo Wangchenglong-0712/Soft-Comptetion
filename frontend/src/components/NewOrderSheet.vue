@@ -58,7 +58,7 @@ const createForm = computed(() => props.form)
         <template v-else-if="serviceStatus.source_state === 'half_open'">（数据源试探恢复中）</template>
       </template>
       <template v-else>
-        ⚠ 真实价格源未启用：请联系管理员在 backend/.env 开启 REAL_FLIGHT_ENABLED=true 并安装 FlyAI CLI 后重启；未启用时不会产生真实提醒，也不会生成演示订单。
+        ⚠ 真实价格源未启用：请联系管理员在 backend/.env 开启 REAL_FLIGHT_ENABLED=true 并安装 FlyAI CLI 后重启；未启用时不会产生真实提醒，也不会生成模拟委托。
       </template>
     </div>
 

@@ -1,4 +1,7 @@
-"""演示控制台路由：一键注入事件 / 重置演示数据 / 预置演示数据（仅管理员）。"""
+"""测试专用 Mock 控制路由：一键注入事件 / 重置与预置测试数据。
+
+仅供自动化测试运行时（create_app(runtime=...)）挂载，生产入口不注册这些路由。
+"""
 
 from __future__ import annotations
 
@@ -54,18 +57,6 @@ def inject_event(
 def sweep_now(rt: Runtime = Depends(get_runtime)) -> dict:
     """手动触发一轮清扫（演示超时释放不必等 30 秒调度）。"""
     return {"stats": rt.sweeper.sweep_once()}
-
-
-@router.post("/poll")
-def poll_real_flights(rt: Runtime = Depends(get_runtime)) -> dict:
-    """手动触发一轮真实盯票巡检（同步路由走线程池，子进程查询不阻塞事件循环）。"""
-    if rt.real_flight_poller is None:
-        raise HTTPException(
-            status_code=409,
-            detail="真实盯票未启用：在 backend/.env 中设置 REAL_FLIGHT_ENABLED=true 并重启服务",
-        )
-    stats = rt.real_flight_poller.poll_once()
-    return {"stats": stats, "source_health": rt.source_health.status()}
 
 
 @contextmanager

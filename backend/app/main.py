@@ -1,6 +1,6 @@
 """FastAPI 应用入口。
 
-本地演示（backend/ 目录）：
+本地运行（backend/ 目录）：
     conda activate dasai
     uvicorn app.main:app --reload --port 8000
 
@@ -67,7 +67,7 @@ FRONTEND_DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 
 
 def create_app(runtime: Runtime | None = None) -> FastAPI:
-    """应用工厂；runtime 为空时按配置构建演示运行时（文件库 + LLM）。"""
+    """应用工厂；runtime 为空时按配置构建真实运行时（文件库 + LLM）。"""
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -78,7 +78,7 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
             env_settings = get_settings()
         # 单进程约束：WS/事件总线/后台任务为进程内状态，多 worker 默认直接拒绝启动
         enforce_single_worker(env_settings)
-        rt = runtime or _build_demo_runtime()
+        rt = runtime or _build_runtime()
         app.state.runtime = rt
         configure_logging(rt.settings)
         logger.info(
@@ -155,10 +155,12 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
     app.include_router(shares.router, prefix="/api")
     app.include_router(bots.router, prefix="/api")
     app.include_router(adapters.router, prefix="/api")
-    app.include_router(sandbox.router, prefix="/api")
     app.include_router(status.router, prefix="/api")
-    # 管理员端专用：演示工具、真实巡检查询（需 X-Admin-Token）
-    app.include_router(demo.router, prefix="/api", dependencies=[Depends(require_admin)])
+    # 测试运行时专用：演示沙箱/Mock 注入路由仅注入测试夹具，生产入口不挂载
+    if runtime is not None:
+        app.include_router(sandbox.router, prefix="/api")
+        app.include_router(demo.router, prefix="/api", dependencies=[Depends(require_admin)])
+    # 管理员端专用：真实巡检查询（需 X-Admin-Token）
     app.include_router(flight.router, prefix="/api", dependencies=[Depends(require_admin)])
     app.include_router(ops.router, prefix="/api", dependencies=[Depends(require_admin)])
     app.include_router(ws.router)
@@ -209,12 +211,12 @@ def _mount_spa(app: FastAPI) -> None:
         return FileResponse(index_html)
 
 
-def _build_demo_runtime() -> Runtime:
+def _build_runtime() -> Runtime:
     from app.config import get_settings
 
     settings = get_settings()
     engine = build_engine(settings.database_url)
-    init_db(engine)  # 演示库不存在时自动建表
+    init_db(engine)  # 数据库不存在时自动建表
     return build_runtime(
         make_session_factory(engine), settings=settings, with_llm=True
     )
