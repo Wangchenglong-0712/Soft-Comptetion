@@ -7,10 +7,13 @@ const props = defineProps({
   shareError: { type: String, default: '' },
   shareJoining: { type: Boolean, default: false },
   shareJoinPrefs: { type: Object, required: true },
+  shareMediation: { type: Object, default: null },
+  shareMediating: { type: Boolean, default: false },
   joinShareFlow: { type: Function, required: true },
   loadShareByCode: { type: Function, required: true },
   createShareForOrder: { type: Function, required: true },
   applyShareConsensus: { type: Function, required: true },
+  mediateShare: { type: Function, required: true },
   leaveShare: { type: Function, required: true },
   saveShareMemberPrefs: { type: Function, required: true },
   voteShareCard: { type: Function, required: true },
@@ -119,6 +122,29 @@ const emit = defineEmits(['close'])
           <p class="ins-summary">{{ shareData.consensus.advice }}</p>
           <button v-if="shareData.can_apply" class="btn primary small" @click="applyShareConsensus">按共识更新我的委托</button>
           <p v-if="!shareData.consensus.needs_update" class="form-hint">当前委托条件已符合共识，无需更新。</p>
+        </div>
+        <div class="ins-block">
+          <div class="ins-block-title">✨ AI 搭子协调员</div>
+          <p class="form-hint">读取成员偏好、冲突与投票，给出折中建议和各自让步影响；不会自动改单。</p>
+          <button class="btn ghost small" :disabled="shareMediating" @click="mediateShare">
+            {{ shareMediating ? '协调分析中…' : (shareMediation ? '重新生成协调建议' : '生成 AI 协调建议') }}
+          </button>
+          <template v-if="shareMediation">
+            <p class="ins-summary"><b>{{ shareMediation.headline }}</b></p>
+            <p class="ins-summary">{{ shareMediation.summary }}</p>
+            <div v-for="(m, idx) in shareMediation.member_impacts || []" :key="idx" class="ai-factor">
+              <b>{{ m.display_name }}</b>
+              <span>{{ m.impact }}</span>
+            </div>
+            <div v-for="(s, idx) in shareMediation.suggestions || []" :key="'s' + idx" class="ai-factor">
+              <span>建议 {{ idx + 1 }}：{{ s }}</span>
+            </div>
+            <p class="ins-tip">
+              来源：{{ shareMediation.source === 'cloud_llm' ? '云端 AI 叙述（数字事实已校验）' : '本地协调模板' }}
+              <template v-if="shareMediation.fallback_reason"> · {{ shareMediation.fallback_reason }}</template>
+              · {{ shareMediation.disclaimer }}
+            </p>
+          </template>
         </div>
         <div v-if="shareData.viewer_role === 'member'" class="ins-block">
           <div class="ins-block-title">我的偏好</div>

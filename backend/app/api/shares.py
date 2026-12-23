@@ -2,12 +2,20 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from app.api.deps import AuthContext, get_auth, get_runtime, load_owned_order
+from app.api.deps import (
+    AuthContext,
+    enforce_ai_quota,
+    enforce_rate_limit,
+    get_auth,
+    get_runtime,
+    load_owned_order,
+)
 from app.runtime import Runtime
 from app.services.shared_delegation import ShareError, SharePermissionError
+from app.services.share_mediator import ShareMediatorError
 
 router = APIRouter(tags=["shares"])
 
@@ -38,7 +46,7 @@ def _raise_share(exc: Exception) -> None:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
     if isinstance(exc, LookupError):
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    if isinstance(exc, ShareError):
+    if isinstance(exc, ShareError) or isinstance(exc, ShareMediatorError):
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     raise exc
 
@@ -75,6 +83,47 @@ def get_order_share(
         return {"share": rt.shared_delegation.get_share_for_order(order_id, viewer, is_admin=auth.is_admin)}
     except Exception as exc:  # noqa: BLE001
         _raise_share(exc)
+
+
+@router.post("/orders/{order_id}/share/mediate")
+def mediate_order_share(
+    order_id: int,
+    request: Request,
+    auth: AuthContext = Depends(get_auth),
+    rt: Runtime = Depends(get_runtime),
+) -> dict:
+    """AI 搭子协调员（发起人/管理员）：解释冲突、让步影响与协调建议；只读不改单。"""
+    order = load_owned_order(rt, order_id, auth)
+    viewer = None if auth.is_admin else _require_user(auth)
+    enforce_rate_limit(request, rt, "llm", limit=rt.settings.llm_rate_limit_per_minute)
+    enforce_ai_quota(rt, order.user_id)
+    try:
+        mediation = rt.share_mediator.mediate(
+            order_id=order_id, viewer_user_id=viewer, is_admin=auth.is_admin
+        )
+    except Exception as exc:  # noqa: BLE001
+        _raise_share(exc)
+    return {"mediation": mediation}
+
+
+@router.post("/shares/{code}/mediate")
+def mediate_share(
+    code: str,
+    request: Request,
+    auth: AuthContext = Depends(get_auth),
+    rt: Runtime = Depends(get_runtime),
+) -> dict:
+    """AI 搭子协调员（共享成员/发起人/管理员均可）：基于成员偏好与投票给出协调建议。"""
+    viewer = None if auth.is_admin else _require_user(auth)
+    enforce_rate_limit(request, rt, "llm", limit=rt.settings.llm_rate_limit_per_minute)
+    enforce_ai_quota(rt, viewer)
+    try:
+        mediation = rt.share_mediator.mediate(
+            code=code, viewer_user_id=viewer, is_admin=auth.is_admin
+        )
+    except Exception as exc:  # noqa: BLE001
+        _raise_share(exc)
+    return {"mediation": mediation}
 
 
 @router.post("/orders/{order_id}/share/apply")

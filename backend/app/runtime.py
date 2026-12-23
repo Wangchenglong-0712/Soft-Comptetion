@@ -64,6 +64,7 @@ from app.services.real_flight import (
 )
 from app.services.reminder_assistant import ReminderAssistant
 from app.services.shared_delegation import SharedDelegationService
+from app.services.share_mediator import ShareMediatorService
 from app.services.source_health import SourceHealthTracker
 from app.services.sweeper import Sweeper
 from app.services.trip_alternatives import TripAlternativesService
@@ -115,6 +116,7 @@ class Runtime:
     agent: AgentService
     trip_planning: TripPlanningService
     shared_delegation: SharedDelegationService
+    share_mediator: ShareMediatorService
     fare_probe: FareProbeAgent
     payment_proof: PaymentProofService
     daily_brief: DailyBriefService
@@ -528,6 +530,14 @@ def build_runtime(
         enabled=settings.ai_shared_delegation_enabled,
         code_ttl_hours=settings.share_code_ttl_hours,
     )
+    share_mediator = ShareMediatorService(
+        settings,
+        shared_delegation=shared_delegation,
+        forecast=forecast,
+        llm=llm,
+        audit=ai_audit,
+        ai_policy=ai_policy,
+    )
     alternatives = TripAlternativesService(
         session_factory,
         price_basis=price_basis,
@@ -545,6 +555,7 @@ def build_runtime(
         reminder_assistant=reminder_assistant,
         preferences=preferences,
         shared_delegation=shared_delegation,
+        share_mediator=share_mediator,
         audit=ai_audit,
         fare_probe=fare_probe,
     )
@@ -610,6 +621,7 @@ def build_runtime(
         agent=agent_service,
         trip_planning=trip_planning,
         shared_delegation=shared_delegation,
+        share_mediator=share_mediator,
         fare_probe=fare_probe,
         payment_proof=payment_proof,
         daily_brief=daily_brief,

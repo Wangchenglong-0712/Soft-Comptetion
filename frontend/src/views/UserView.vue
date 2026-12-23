@@ -395,6 +395,8 @@ const shareJoinCode = ref('')
 const shareJoinName = ref('')
 const shareJoinPrefs = reactive({ budget_max: '', time_pref: '', direct_only: false, airline: '' })
 const shareJoining = ref(false)
+const shareMediation = ref(null)
+const shareMediating = ref(false)
 
 // AI 模拟下单核价智能体（只读打开官方下单页观察费用；登录/验证码不绕过）
 const fareProbeOrder = ref(null)
@@ -2223,6 +2225,7 @@ async function openShareHub() {
   shareOrder.value = null
   shareData.value = null
   shareError.value = ''
+  shareMediation.value = null
   shareOpen.value = true
   shareLoading.value = true
   try {
@@ -2239,6 +2242,7 @@ async function openShare(order) {
   shareOrder.value = order
   shareData.value = null
   shareError.value = ''
+  shareMediation.value = null
   shareOpen.value = true
   shareLoading.value = true
   try {
@@ -2261,6 +2265,7 @@ async function loadShareByCode(code) {
   shareOrder.value = null
   shareData.value = null
   shareError.value = ''
+  shareMediation.value = null
   shareOpen.value = true
   shareLoading.value = true
   try {
@@ -2293,12 +2298,28 @@ async function createShareForOrder() {
   }
 }
 
+async function mediateShareFlow() {
+  if (!shareData.value || shareMediating.value) return
+  shareMediating.value = true
+  shareError.value = ''
+  try {
+    const res = await api.mediateShare(shareData.value.code)
+    shareMediation.value = (res && res.mediation) || null
+    if (shareMediation.value) showToast('AI 搭子协调建议已生成')
+  } catch (e) {
+    shareError.value = e.message || 'AI 协调分析失败'
+  } finally {
+    shareMediating.value = false
+  }
+}
+
 async function applyShareConsensus() {
   if (!shareData.value) return
   if (!window.confirm('确定按当前成员共识更新你的委托条件吗？')) return
   try {
     const res = await api.applyShare(shareData.value.order_id)
     shareData.value = res.share
+    shareMediation.value = null
     showToast('已按共识更新委托条件')
     await refresh()
   } catch (e) {
@@ -3263,10 +3284,13 @@ onUnmounted(() => {
       :share-error="shareError"
       :share-joining="shareJoining"
       :share-join-prefs="shareJoinPrefs"
+      :share-mediation="shareMediation"
+      :share-mediating="shareMediating"
       :join-share-flow="joinShareFlow"
       :load-share-by-code="loadShareByCode"
       :create-share-for-order="createShareForOrder"
       :apply-share-consensus="applyShareConsensus"
+      :mediate-share="mediateShareFlow"
       :leave-share="leaveShare"
       :save-share-member-prefs="saveShareMemberPrefs"
       :vote-share-card="voteShareCard"

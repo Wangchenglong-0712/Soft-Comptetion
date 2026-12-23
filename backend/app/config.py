@@ -94,6 +94,7 @@ class Settings(BaseSettings):
     ai_max_image_bytes: int = Field(default=2_000_000, ge=1024, le=10_000_000)
     # 共享委托/搭子偏好协调
     ai_shared_delegation_enabled: bool = True
+    ai_share_mediator_enabled: bool = True
     share_code_ttl_hours: int = Field(default=72, ge=1, le=720)
     # 飞书应用机器人入站回调（可选；配置 token 后校验，未配置时按开发模式放行）
     feishu_verification_token: str | None = None

@@ -84,6 +84,58 @@ test('DecisionCardItem renders price breakdown, reasons and confirm controls', a
   assert.match(html, /不要了/)
 })
 
+test('ShareSheet renders AI mediator impacts and suggestions', async () => {
+  const noop = () => {}
+  const html = await renderComponent('ShareSheet.vue', {
+    shareJoinPrefs: {},
+    shareData: {
+      order_id: 3,
+      order_target: '福州-成都',
+      viewer_role: 'owner',
+      code: 'ABCD1234',
+      order_status: 'watching',
+      members: [
+        { id: 1, display_name: '我', role: 'owner', budget_max: 800, time_pref: '晚', direct_only: true },
+        { id: 2, display_name: '小王', role: 'member', budget_max: 650, time_pref: '早' },
+      ],
+      consensus: {
+        budget_max: 650,
+        time_pref: null,
+        direct_only: true,
+        conflicts: ['预算不同，已按最严格成员取最低值', '时段偏好不一致（早班 / 晚班）'],
+        advice: '已按最严格成员生成共识',
+        needs_update: true,
+      },
+      cards: [],
+      can_apply: true,
+      disclaimer: '多人共识仅作为改单建议',
+    },
+    shareMediation: {
+      headline: '2 人里有 2 项偏好冲突，建议这样协调',
+      summary: '预算 ¥650，时段需要投票。',
+      source: 'cloud_llm',
+      fallback_reason: null,
+      member_impacts: [{ display_name: '小王', impact: '预算 ¥650 与最严格共识一致' }],
+      suggestions: ['时段冲突：发起投票选定一个时段'],
+      disclaimer: 'AI 协调建议仅作参考，不自动改单',
+    },
+    joinShareFlow: noop,
+    loadShareByCode: noop,
+    createShareForOrder: noop,
+    applyShareConsensus: noop,
+    mediateShare: noop,
+    leaveShare: noop,
+    saveShareMemberPrefs: noop,
+    voteShareCard: noop,
+    closeShareForOrder: noop,
+  })
+  assert.match(html, /AI 搭子协调员/)
+  assert.match(html, /偏好冲突/)
+  assert.match(html, /小王/)
+  assert.match(html, /时段冲突/)
+  assert.match(html, /云端 AI 叙述/)
+})
+
 test('ForecastSheet renders calibrated probability and AI decision explanation', async () => {
   const html = await renderComponent('ForecastSheet.vue', {
     order: { id: 1, target: '福州-成都' },

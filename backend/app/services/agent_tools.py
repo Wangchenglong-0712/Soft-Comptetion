@@ -75,6 +75,7 @@ class AgentToolDeps:
     reminder_assistant: ReminderAssistant
     preferences: PreferenceMemoryService
     shared_delegation: SharedDelegationService
+    share_mediator: Any = None
     audit: Any = None
     fare_probe: Any = None
 
@@ -609,6 +610,45 @@ def build_agent_tools(deps: AgentToolDeps, *, user_id: str, channel: str = "api"
         }
         return {"share": compact, "summary": f"共享委托 {compact.get('code')} 当前 {len(compact['members'])} 位成员"}
 
+    def mediate_share_consensus(args: dict) -> dict:
+        """AI 搭子协调员（只读）：解释冲突、成员让步影响与可执行协调建议。"""
+        order_id = _int_arg(args, "order_id", required=True, minimum=1)
+        if deps.share_mediator is None:
+            raise AgentToolError("AI 搭子协调员未启用")
+        try:
+            result = deps.share_mediator.mediate(order_id=order_id, viewer_user_id=user_id)
+        except Exception as exc:  # noqa: BLE001
+            raise AgentToolError(str(exc)) from exc
+        keys = (
+            "order_id",
+            "code",
+            "stance",
+            "stance_label",
+            "headline",
+            "summary",
+            "member_count",
+            "conflicts",
+            "consensus",
+            "suggested_patch",
+            "member_impacts",
+            "suggestions",
+            "talking_points",
+            "vote_status",
+            "source",
+            "provider",
+            "model",
+            "mode",
+            "fallback_reason",
+            "invocation_id",
+            "generated_at_local",
+            "disclaimer",
+        )
+        compact = {key: result.get(key) for key in keys}
+        return {
+            "mediation": compact,
+            "summary": f"搭子协调：{result.get('headline') or ''}",
+        }
+
     def probe_fare_total(args: dict) -> dict:
         """AI 模拟下单核价（只读）：打开官方下单页观察费用，登录/验证码不绕过。"""
         order_id = _int_arg(args, "order_id", required=True, minimum=1)
@@ -1128,6 +1168,20 @@ def build_agent_tools(deps: AgentToolDeps, *, user_id: str, channel: str = "api"
                 "required": ["order_id"],
             },
             handler=get_share_consensus,
+            kind="read",
+        ),
+        "mediate_share_consensus": AgentTool(
+            name="mediate_share_consensus",
+            description=(
+                "AI 搭子协调员（只读）：读取共享委托成员偏好、最严格共识与决策卡投票，"
+                "给出冲突解释、各成员需要让步的影响与可执行协调建议；不自动改单，改单仍需发起人确认。"
+            ),
+            parameters={
+                "type": "object",
+                "properties": {"order_id": {"type": "integer", "minimum": 1}},
+                "required": ["order_id"],
+            },
+            handler=mediate_share_consensus,
             kind="read",
         ),
         "parse_order_request": AgentTool(

@@ -67,7 +67,17 @@ _INSIGHT_KEYWORDS = ("体检", "为什么没蹲到", "蹲不到", "放宽", "wha
 _TREND_KEYWORDS = ("走势", "趋势", "历史价", "价格曲线", "价格趋势")
 _TRIP_KEYWORDS = ("行程", "规划", "攻略", "怎么去", "玩什么", "值机")
 _REMINDER_KEYWORDS = ("清单", "带什么", "出行提醒", "要准备", "收拾", "提醒")
-_SHARE_KEYWORDS = ("搭子", "共享", "共识", "投票")
+_SHARE_KEYWORDS = ("搭子", "共享", "共识", "投票", "成员", "协调", "让步", "协商")
+_SHARE_MEDIATE_KEYWORDS = (
+    "协调",
+    "让步",
+    "怎么协调",
+    "冲突",
+    "不一致",
+    "协商",
+    "撮合",
+    "有人不同意",
+)
 _SHARE_APPLY_KEYWORDS = ("应用共识", "按共识", "按大家", "采纳共识", "按搭子", "按成员", "应用一下")
 _CARD_KEYWORDS = ("决策卡", "待确认", "要不要买", "值得买", "能买吗", "该确认", "值得确认", "要确认吗")
 _CANCEL_KEYWORDS = ("取消委托", "取消蹲守", "取消掉", "帮我取消", "不要蹲了", "停止盯", "停止蹲", "删掉委托", "结束委托")
@@ -231,6 +241,21 @@ def _cards_reply(cards: list[dict]) -> str:
     return "\n".join(lines)
 
 
+def _mediate_reply(order_id: int, mediation: dict) -> str:
+    lines = [f"委托 #{order_id} 搭子协调：{mediation.get('headline') or mediation.get('stance_label') or ''}".strip()]
+    if mediation.get("summary"):
+        lines.append(str(mediation["summary"]))
+    impacts = mediation.get("member_impacts") or []
+    for item in impacts[:4]:
+        if isinstance(item, dict):
+            lines.append(f"· {item.get('display_name')}：{item.get('impact')}")
+    suggestions = mediation.get("suggestions") or []
+    for item in suggestions[:3]:
+        lines.append(f"建议：{item}")
+    lines.append(f"提示：{mediation.get('disclaimer') or 'AI 只给建议，改单需发起人本人确认；不代付、不自动下单'}。")
+    return "\n".join(lines)
+
+
 def _share_reply(order_id: int, share: dict) -> str:
     members = share.get("members") or []
     consensus = share.get("consensus") or {}
@@ -281,7 +306,7 @@ _HELP_TEXT = (
     "我是望航智能体，可以帮你：查委托、生成新委托/改单/取消/开始盯守方案（需你确认）、"
     "看待确认决策卡、预测最佳蹲守时机、做等待体检（为什么没蹲到/放宽什么条件更划算）、看价格走势、"
     "AI 模拟下单核价（只读打开官方下单页核对真实费用/税费，需登录时回退可解释估算）、"
-    "规划行程、看出行清单、协调搭子共识。\n"
+    "规划行程、看出行清单、协调搭子共识（AI 搭子协调员解释冲突与让步建议）。\n"
     "试试：「我的委托」「模拟下单看下 #1 的真实费用」「预测一下 #1 的时机」「帮我蹲 明天福州飞成都 预算800 两张」。\n"
     "我只给建议与待确认方案，不会代付、自动下单或替你确认决策卡。"
 )
@@ -441,6 +466,14 @@ class LocalAgentPlanner:
                 return finish(
                     _trend_reply(order["id"], data.get("trend") or {}) if ok else f"查询失败：{data}"
                 )
+            if any(keyword in text for keyword in _SHARE_KEYWORDS) and "mediate_share_consensus" in tools:
+                order, error = resolve_order(prefer="share")
+                if error or order is None:
+                    return finish(error or "未找到共享委托")
+                ok, data = call("mediate_share_consensus", {"order_id": order["id"]})
+                if not ok:
+                    return finish(f"搭子协调分析失败：{data}")
+                return finish(_mediate_reply(order["id"], data.get("mediation") or {}))
             if any(keyword in lowered for keyword in _INSIGHT_KEYWORDS):
                 order, error = resolve_order(prefer="flight")
                 if error or order is None:
@@ -508,6 +541,9 @@ class LocalAgentPlanner:
         is_trip = any(keyword in text for keyword in _TRIP_KEYWORDS)
         is_reminder = any(keyword in text for keyword in _REMINDER_KEYWORDS)
         is_share = any(keyword in text for keyword in _SHARE_KEYWORDS)
+        is_share_mediate = is_share and any(
+            keyword in text for keyword in _SHARE_MEDIATE_KEYWORDS
+        )
         is_share_apply = is_share and any(
             keyword in text for keyword in _SHARE_APPLY_KEYWORDS
         )
@@ -615,6 +651,11 @@ class LocalAgentPlanner:
             order, error = resolve_order(prefer="share")
             if error or order is None:
                 return finish(error or "未找到委托")
+            if is_share_mediate and "mediate_share_consensus" in tools:
+                ok, data = call("mediate_share_consensus", {"order_id": order["id"]})
+                if not ok:
+                    return finish(f"搭子协调分析失败：{data}")
+                return finish(_mediate_reply(order["id"], data.get("mediation") or {}))
             if is_share_apply:
                 ok, data = call("propose_apply_share_consensus", {"order_id": order["id"]})
                 if not ok:

@@ -59,6 +59,7 @@ TOOL_LABELS = {
     "plan_trip": "行程规划",
     "get_preferences": "偏好记忆",
     "get_share_consensus": "搭子共识",
+    "mediate_share_consensus": "AI 搭子协调",
     "probe_fare_total": "AI 模拟下单核价",
     "parse_order_request": "解析委托草稿",
     "propose_create_order": "生成创建方案",
