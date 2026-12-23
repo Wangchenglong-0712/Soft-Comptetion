@@ -1,4 +1,4 @@
-﻿# 「望航」WingWatch —— 把无聊的守候外包出去
+# 「望航」WingWatch —— 把无聊的守候外包出去
 
 > 赛题：**AI 融入日常——面向移动终端的系统级智能体验创新**
 > 定位：**等待即服务** 的长事务托管——你只说一次“帮我蹲 X，预算 N，出现先问我”，系统持续监视真实机票价格；条件满足时生成**可执行决策卡**推送到手机，你一键确认后跳转官方渠道自助付款；条件变化自动更新或放弃，所有动作都有可验证回执与审计链。
@@ -16,7 +16,7 @@
 | **真实盯票** | 飞猪 FlyAI 真实票价（主源）+ 可选 HTTP 第二真实源故障切换；按航线/日期/灵活窗口/往返/多程、乘客构成、国际/港澳台税费、行李额/退改签/票价档位过滤；**含税估算价**统一口径；价格走势 / AI 时机预测 / 等待体检 What-if / Pareto 组合备选 |
 | **人机确认闭环** | 决策卡倒计时 → 手机一键确认/拒绝 → 官方飞猪链接待付款 → 「我已付款/没付继续盯」；付款回填飞猪订单号与实付金额，生成含格式/金额一致性校验的**可核验支付回执**（写入审计链）；支持往返/多程分程付款进度；**AI 绝不代付、不自动下单、不碰验证码** |
 | **纯真实模式** | 用户端 `/u` 与管理员端 `/admin` 仅面向真实机票盯守：服务端强制写入 `live_only`，只接受真实数据源事件；`/demo` 演示沙箱、管理员演示注入/预置/清空工具与 `/api/demo/*`、`/api/sandbox/*` 已从生产入口移除；多品类统一引擎仅保留在自动化测试中验证，不接真实第三方票务/餐厅接口 |
-| **AI 原生的可信协同** | AI 帮填（文本/截图/系统分享/语音转文字）、多模态行程规划、长期偏好记忆、AI 智能体（18+ 工具、云端 function calling + 本地规划器降级、待确认方案）、AI 模拟下单核价（只读打开官方下单页观察费用，证据/上下界护栏，来源可解释）；**每用户「仅本地 AI」开关** + **每日云端调用配额**（`AI_DAILY_CLOUD_CALL_LIMIT`，成本护栏）；固定脱敏离线 AI 评测集（意图/解析/护栏/本地智能体）纳入质量门禁 |
+| **AI 原生的可信协同** | AI 帮填（文本/截图/系统分享/语音转文字）、多模态行程规划、长期偏好记忆、**本地长期记忆检索**（本人委托/回执/决策卡/行程/会话，零云端、带出处）、会话长期摘要压缩、**AI 主动守候日报**（每日定时汇总活跃委托与时机建议，数字事实护栏，Web Push/飞书/WS 推送）、**决策解释与校准概率**（带 Brier/校准曲线与回测方向准确率，输出买/等/确认依据与风险）、**AI 搭子协调员**（共享委托冲突解释、成员让步影响与协调建议，需发起人确认后改单）、**多模态付款截图 AI 核验**（只读提取订单号/金额与锁价核对，提示注入拒绝，不代付）、AI 智能体（20+ 工具，含搭子协调/历史检索；云端 function calling + 本地规划器降级、待确认方案、**SSE 流式回复、语音对话与语音播报、关键条件缺失澄清追问**）、AI 模拟下单核价（只读打开官方下单页观察费用，证据/上下界护栏，来源可解释）、**前端端侧模型离线推理**（PWA 内复刻意图模型实时预判，前后端权重一致性门禁）；**每用户「仅本地 AI」开关** + **每日云端调用配额**（`AI_DAILY_CLOUD_CALL_LIMIT`，成本护栏）；固定脱敏离线 AI 评测集 v2（意图/解析/护栏/提示注入/本地智能体）纳入质量门禁；管理端 **AI 运营面板**（降级率/云端占比/延迟 P95/按用途分解/近 7 日趋势/智能体工具使用与待确认方案） |
 | **跨应用/跨设备** | 飞书应用机器人（绑定码、对话建单、**交互卡片按钮**确认/不要了/已付款）、Webhook/飞书群机器人、**Web Push（VAPID）系统通知**（HTTPS 下手机页面关闭也能收决策卡/提醒，不依赖飞书）、PWA 分享目标 + PNG 图标/快捷入口、多设备迁移码、匿名身份恢复码（可重新生成，旧码/已迁移设备立即失效）；统一 `InteractionAdapter` 契约 + 通用 HMAC 签名入站参考适配器 |
 | **可审计与数据主权** | 回执 SHA-256 审计链（可选 HMAC 签名、篡改定位、**HMAC 密钥轮换过渡**）、**离线链头锚点导出/比对**（`scripts/anchor_audit_chain.py`，可发现整库回滚）、JSON 审计包导出（含 sha256）、二次确认彻底删除（含设备令牌/迁移码/outbox/Web Push 订阅/AI 策略/延迟事件）、自动保留期清理与数据库容量指标 |
 | **可靠性/工程化** | 数据源健康度/熔断/按航线隔离、FlyAI 容错解析（容忍日志前缀）/可配置超时重试/连续解析失败告警、通知 outbox 指数退避、跨进程租约锁、单 worker 启动校验、SQLite WAL、请求 ID/错误信封/结构化日志、`/health`/`/ready`/`/metrics`（需管理员口令，含 AI/Web Push/数据源指标）、安全响应头、按 IP + 管理员全局失败限流、可选管理员 TOTP 动态口令与 12 小时会话令牌、强制 HTTPS 选项、可信代理客户端 IP、SQLite 在线备份/恢复与**备份恢复演练脚本**、数据库迁移支持回滚 |
@@ -73,7 +73,7 @@ flowchart LR
     ENG[五大引擎<br/>监控/规则/卡片/执行/状态机]
     SVC[业务服务<br/>真实巡检·来源健康·审计链·等待洞察·提醒·AI 审计]
     AI[AI 层<br/>云端 LLM + 本地端侧模型/规划器/规则 + 护栏]
-    DATA[(SQLite WAL<br/>迁移 0016)]
+    DATA[(SQLite WAL<br/>迁移 0017)]
     JOB[后台任务<br/>清扫器·真实巡检·outbox·自动保留期]
   end
   FLY[FlyAI CLI / 第二 HTTP 源] --> SVC
@@ -109,6 +109,7 @@ C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\backup_drill.py
 C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\anchor_audit_chain.py export --output data\anchors\anchor.json
 C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\anchor_audit_chain.py verify --input data\anchors\anchor.json
 C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\eval_ai.py --min-accuracy 0.9
+C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\sync_local_model.py
 C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\admin_totp.py generate
 C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\gen_vapid_keys.py
 C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\prune_data.py --days 90 --dry-run
@@ -117,10 +118,10 @@ C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\load_probe.py --base-url htt
 C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\load_probe.py --base-url http://127.0.0.1:8000 --duration-seconds 259200 --concurrency 10 --output data\soak_72h.json
 ```
 
-- **测试基线**：后端 **553 项**零网络 pytest（64 个测试文件；LLM/天气/Webhook 全 MockTransport，业务库全内存 SQLite）+ 前端 **19 项** Node 单元测试（含核心组件 SSR 渲染测试） + 浏览器 E2E（管理员登录/真实委托详情/搜索/通知队列、用户迁移/恢复码轮换/智能体/**手机视口真实用户 Pareto 备选/仅本地 AI 开关/Web Push 入口/旧 `/demo` 链接回退 `/u`**）。行覆盖率门禁：后端 app ≥ 80%，前端 utils ≥ 80%。
-- **离线 AI 评测与文档一致性**：`scripts/eval_ai.py` 固定脱敏用例集（意图/规则解析/回复护栏/本地智能体）默认准确率 100%；`scripts/check_docs.py` 校验文档中的迁移版本/测试基线与关键能力口径一致。
+- **测试基线**：后端 **585 项**零网络 pytest（72 个测试文件；LLM/天气/Webhook 全 MockTransport，业务库全内存 SQLite）+ 前端 **29 项** Node 单元测试（含核心组件 SSR 渲染测试） + 浏览器 E2E（管理员登录/真实委托详情/搜索/通知队列、用户迁移/恢复码轮换/智能体/**手机视口真实用户 Pareto 备选/仅本地 AI 开关/Web Push 入口/旧 `/demo` 链接回退 `/u`**）。行覆盖率门禁：后端 app ≥ 80%，前端 utils ≥ 80%。
+- **离线 AI 评测与文档一致性**：`scripts/eval_ai.py` 固定脱敏用例集 v2（意图 10 / 规则解析 5 / 回复护栏 7 / 提示注入 5 / 本地智能体 4，共 31 条）默认准确率 100%；`scripts/check_docs.py` 校验文档中的迁移版本/测试基线与关键能力口径一致；`scripts/sync_local_model.py` 同步前后端端侧模型权重。
 - **依赖锁定**：`backend/requirements.lock`（与 conda `dasai` 环境一致的精确版本）与 `frontend/package-lock.json`；CI 与本地均零新增工具依赖（覆盖率使用 Python 3.12 `sys.monitoring` 与 Node 内置 test coverage）。
-- **版本化迁移**：当前最新 `0016_web_push_subscriptions`（含 0013 outbox owner、0014 用户级 AI 策略、0015 报价时长、0016 Web Push 订阅/VAPID 密钥表），支持 `app.migrate rollback`。
+- **版本化迁移**：当前最新 `0017_daily_briefs`（含 0013 outbox owner、0014 用户级 AI 策略、0015 报价时长、0016 Web Push 订阅/VAPID 密钥表、0017 AI 守候日报表），支持 `app.migrate rollback`。
 - **安全**：生产禁用默认管理员口令；CSP 等安全响应头；`/metrics` 需 `X-Admin-Token`；认证失败按 IP 限流（HTTP/WS）+ 管理员全局失败限流；可选管理员 TOTP 动态口令与 12 小时会话令牌；恢复码可重新生成并吊销已迁移设备令牌；`REQUIRE_HTTPS` 强制 HTTPS；仅 `TRUSTED_PROXIES` 内代理的 `X-Forwarded-For`/`X-Forwarded-Proto` 被采信；飞书回调生产环境 fail-closed；页面提示注入防护与回归测试。
 - **隐私/数据生命周期**：每个用户可切换「仅本地 AI」；删除用户覆盖设备令牌/迁移码/outbox/AI 策略/Web Push 订阅/延迟事件；自动保留期清理（含未被引用的过期事件）；数据库容量指标 `wingwatch_db_size_bytes`；备份恢复演练脚本 `scripts/backup_drill.py`；生产入口不挂载演示/Mock 路由（仅自动化测试运行时注入）。
 - **真实源回归**：`backend/tests/fixtures/` 脱敏 FlyAI/官方下单页固定样例；FlyAI 容错解析（日志前缀/BOM/结构异常分类计数）、连续解析失败阈值告警；`scripts/live_probe.py`（支持 `--min-flights`/`--output`）与手动工作流 `.github/workflows/live-probe.yml`（默认定时关闭）；`/metrics` 暴露 `wingwatch_source_parse_failures_total`（聚合主源与 failover 子源）。
@@ -130,7 +131,7 @@ C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\load_probe.py --base-url htt
 
 - “买票”是**真实比价盯守 + 官方链接直达 + 用户自行官方付款**，不是自动代付/出票（合规红线：先问后买、不代付、不绕过登录/验证码、只走官方渠道）。
 - 真实票价依赖第三方 FlyAI CLI 与外部网络（可能改版/限流）；已用健康度熔断、第二源 failover、脱敏 fixtures 与探活脚本降低风险，但无 SLA。
-- 含税估算、退改签、等待洞察、价格预测、Pareto 备选均为本地/历史估算，**以飞猪官方页面/航司规则为准**；字段缺失时不编造。
+- 含税估算、退改签、等待洞察、价格校准概率、预测、Pareto 备选、付款截图核验、每日守候简报、决策解释与搭子协调均为本地/历史/多模态辅助估算与建议，**以飞猪官方页面/航司规则/官方订单页为准**；字段缺失时不编造，重要动作仍需用户本人确认。
 - 默认 SQLite 单进程部署（WAL + 跨进程租约锁可有限多进程）；**默认拒绝多 worker 启动**（`ALLOW_MULTI_WORKER=true` 才放行，但 WS/事件总线仍进程内）；高并发多实例仍建议 PostgreSQL/Redis/消息队列。
 - 手机通过局域网 HTTP 访问时不是安全上下文：Service Worker/PWA 分享目标/Web Push 系统通知需使用 `-Https` 并信任自签名证书（或受信任的反向代理证书）；未启用 HTTPS 时仅普通页面浏览与 WS/轮询提醒；`REQUIRE_HTTPS=true` 可强制拒绝明文请求（可信代理 `X-Forwarded-Proto=https` 放行）。
 - Web Push 依赖浏览器推送服务（FCM/APNs/Mozilla 等）与 HTTPS 安全上下文；自托管部署默认自动生成并持久化 VAPID 密钥到 `web_push_keys`，生产建议改用环境变量并妥善保管；通知仍以官方页面/飞书卡片/站内为最终依据。
@@ -141,8 +142,8 @@ C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\load_probe.py --base-url htt
 ## 目录与文档
 
 ```
-backend/     FastAPI 后端：engines / api / services / models / tests（553 项）/ scripts（迁移、冒烟、备份、备份演练、审计锚点、AI 评测、TOTP/VAPID 工具、训练、探活、压测、lint、覆盖率）/ requirements.lock
-frontend/    Vue3 + Vite 双端：views（UserView/AdminView）、components（NewOrderSheet/ShareSheet/InsightSheet/TripPlanSheet/ForecastSheet/FareProbeSheet/AlternativesSheet/AgentChatSheet/UserDataSheet/UserOrderCard 等）、utils（order/options/voice/push）、tests、scripts（e2e/lint）
+backend/     FastAPI 后端：engines / api / services / models / tests（585 项）/ scripts（迁移、冒烟、备份、备份演练、审计锚点、AI 评测、端侧模型同步、TOTP/VAPID 工具、训练、探活、压测、lint、覆盖率）/ requirements.lock
+frontend/    Vue3 + Vite 双端：views（UserView/AdminView）、components（NewOrderSheet/DailyBriefCard/ShareSheet/InsightSheet/TripPlanSheet/ForecastSheet/FareProbeSheet/AlternativesSheet/AgentChatSheet/UserDataCard 等）、utils（order/options/voice/push/localIntent/sse）、ai（本地意图模型权重模块）、tests、scripts（e2e/lint）
 docs/        项目计划书 / 设计方案（历史稿）/ 智能体架构 / 工程化说明 / 演示与验收 / 隐私说明 / 一页纸介绍
 scripts/     quality.ps1 本地一键门禁
 启动服务.ps1 一键启动（支持 -Https，可参数化 Python/npm 路径）

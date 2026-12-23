@@ -1,8 +1,8 @@
 「望航」(WingWatch) 项目环境说明
 ====================================================
-更新日期: 2026-12-22（v4.2 全部改进项 + 小范围真实使用收口：Web Push 系统通知/管理员 TOTP 与会话令牌/强制 HTTPS/恢复码轮换/
-          支付可核验回执/审计链离线锚点与 HMAC 轮换/备份恢复演练/迁移回滚/单 worker 校验/AI 离线评测与每日配额/
-          移除演示沙箱、/demo 与管理员演示工具，生产入口不挂载 Mock/沙箱接口/文档一致性门禁；无新增 pip/npm 下载）
+更新日期: 2026-12-23（v4.4 AI 深度增强：多模态付款截图 AI 核验 / AI 主动守候日报 / 校准概率预测与 AI 决策解释 /
+          AI 搭子协调员 / 本地长期记忆检索与会话压缩 / 前端端侧模型离线推理 / 智能体 SSE 流式+语音对话+澄清追问 /
+          AI 运营面板 / 离线评测集 v2 / 迁移 0017_daily_briefs；无新增 pip/npm 下载）
 操作系统: Windows (用户终端为 PowerShell 环境)
 品牌说明: 产品名称为「望航」WingWatch；历史 SQLite 文件名 data\wait4you.db 与旧 localStorage 键保留向后兼容
 
@@ -21,7 +21,7 @@ Python   : 3.12.16
   - pydantic-settings 2.16.4 配置管理
   - sqlalchemy 2.1.10        ORM (SQLite 存储)
   - httpx 0.29.0             HTTP 客户端 (DeepSeek / 高德 / Webhook / 核价 / 压测脚本)
-  - pytest 9.2.0             单元测试 (当前 553 项后端 / 64 个测试文件 + 19 项前端 node:test（含组件 SSR 渲染）+ 浏览器 E2E，零网络)
+  - pytest 9.2.0             单元测试 (当前 585 项后端 / 72 个测试文件 + 29 项前端 node:test（含组件 SSR 渲染）+ 浏览器 E2E，零网络)
   - cryptography 51.0.1      飞书加密事件 AES-256-CBC 解密 + 本地 HTTPS 自签名证书生成 + Web Push VAPID/内容加密
   - python-dotenv 1.2.4       .env 密钥管理 (API Key 不入库)
   - nodejs 22.24.0 (conda-forge)  前端构建工具链
@@ -32,8 +32,8 @@ Python   : 3.12.16
 二、已安装依赖 (无新增 pip/npm 包)
 ----------------------------------------------------
 1. 后端: 无新增 pip 包；DeepSeek 文本/多模态复用 DEEPSEEK_API_KEY + httpx 直调 OpenAI 兼容 REST；
-   本地端侧小模型权重随仓库提供：backend/app/ai_assets/local_intent_model.json
-   (`python -X utf8 scripts/train_local_model.py` 可重新训练，无需新依赖)。
+   本地端侧小模型权重随仓库提供：backend/app/ai_assets/local_intent_model.json；前端同构权重模块
+   frontend/src/ai/localIntentModel.js（`scripts/sync_local_model.py` 同步；`scripts/train_local_model.py` 重训时自动导出，无需新依赖）。
 2. 前端 (frontend/ 目录内, node_modules 仅在该目录, 不污染全局):
    npm install (使用 conda dasai 环境自带 Node 22)
    依赖: vue 3.5 / vue-router 4.5 / vite 6 / @vitejs/plugin-vue 5
@@ -78,6 +78,7 @@ Python   : 3.12.16
   C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\anchor_audit_chain.py export --output data\anchors\anchor.json
   C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\anchor_audit_chain.py verify --input data\anchors\anchor.json
   C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\eval_ai.py --min-accuracy 0.9
+  C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\sync_local_model.py
   C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\admin_totp.py generate
   C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\gen_vapid_keys.py
   C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\check_docs.py
@@ -89,7 +90,7 @@ Python   : 3.12.16
   C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\load_probe.py --base-url http://127.0.0.1:8000 --requests 200 --concurrency 10
   C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\load_probe.py --base-url http://127.0.0.1:8000 --duration-seconds 259200 --concurrency 10 --output data\soak_72h.json
 运维指标: GET /metrics (需请求头 X-Admin-Token) · GET /ready · GET /health
-数据库迁移与回滚 (backend/ 目录; 启动也会自动 upgrade; 当前最新 0016_web_push_subscriptions):
+数据库迁移与回滚 (backend/ 目录; 启动也会自动 upgrade; 当前最新 0017_daily_briefs):
   C:\miniconda3\envs\dasai\python.exe -X utf8 -m app.migrate status|upgrade|check
   C:\miniconda3\envs\dasai\python.exe -X utf8 -m app.migrate rollback --to 0015_offer_duration_columns --yes
   (回滚会删除后续迁移新增的表/列，执行前先用 backup_db.py 备份)
@@ -141,8 +142,8 @@ Python   : 3.12.16
   * 每个用户可在用户端「我的数据 → AI 数据边界」开启「仅本地 AI」：AI 帮填/行程规划/智能体/核价
     跳过云端调用，强制本地模型/规划器/规则（GET/PUT /api/me/ai-policy，迁移 0014）
   * 语音输入：前端 Web Speech API（浏览器支持时可用；仅回填草稿输入框，不自动提交）
-- 数据表/迁移：迁移当前最新 0016_web_push_subscriptions（含 0013 outbox user_id、0014 user_ai_settings、
-  0015 报价时长/到达时间、0016 Web Push 订阅与 VAPID 密钥表）；启动时自动建表/迁移，无需手工执行；
+- 数据表/迁移：迁移当前最新 0017_daily_briefs（含 0013 outbox user_id、0014 user_ai_settings、
+  0015 报价时长/到达时间、0016 Web Push 订阅与 VAPID 密钥表、0017 AI 守候日报表 daily_briefs）；启动时自动建表/迁移，无需手工执行；
   每个迁移定义 revert，可用 `python -X utf8 -m app.migrate rollback --to <version> --yes` 回滚（先备份）
 - 支付回执：/api/orders/{id}/payment/confirm 可回填飞猪订单号（6–32 位字母/数字/短横线）与实付金额（须等于锁定金额），
   回执写入 payment_proof（格式/金额一致性/验证等级）并进入审计链，响应返回 payment_receipt（含链哈希）
