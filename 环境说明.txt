@@ -1,9 +1,9 @@
 「望航」(WingWatch) 项目环境说明
 ====================================================
-更新日期: 2026-12-23（APK 打包：android/ 纯原生 Android 客户端（不使用 WebView）+ 根目录 构建APK.ps1；
-          新增项目内 tools\android-sdk 命令行工具链（commandlinetools-win-11076708_latest.zip + platforms;android-34 +
-          build-tools;34.0.0，已 .gitignore），产物 dist\wingwatch-v4.7.apk；aapt2 不支持中文路径，脚本自动在系统
-          ASCII 临时目录构建并清理；详见 docs\APK打包说明.md）
+更新日期: 2026-12-23（APK 打包：android/ 纯原生 Jetpack Compose + Material 3 客户端（不使用 WebView）+ 根目录
+          构建APK.ps1；项目内工具链 tools\gradle\gradle-9.9.4 + tools\android-sdk（platforms;android-36 +
+          build-tools;36.0.0）+ tools\gradle-home 依赖缓存（均 .gitignore）；AGP 9.5.3 / Kotlin Compose 插件 2.2.10 /
+          Compose BOM 2025.10.01；产物 dist\wingwatch-v4.7.apk；脚本自动在系统 ASCII 临时目录构建并清理；详见 docs\APK打包说明.md）
 更新日期: 2026-12-23（v4.7 续增强：通知通道最近投递结果事件/失败回退判定（迁移 0021_notification_channel_events）/
           AI 提案反馈脱敏回流脚本 export_ai_feedback.py / Python 依赖 OSV 漏洞扫描 audit_python_deps.py（CI，34 包 0 漏洞）/
           前端 UserView「我的数据」抽为 useDataCenter composable 并补单测；无新增 pip/npm 下载）
@@ -209,25 +209,27 @@ Python   : 3.12.16
 - 所有测试在 dasai 环境中执行; 测试过程中产生的新文件(缓存/临时文件)在测试完成后清理干净。
 - 可复现依赖以 backend/requirements.lock + frontend/package-lock.json + 本文件为准（本次未新增任何 pip/npm 依赖）。
 
-六、Android APK 打包与安装（纯原生 Android 客户端）
+六、Android APK 打包与安装（纯原生 Jetpack Compose 客户端）
 ----------------------------------------------------
-- 形态: android/ 纯原生 Android 客户端（Java + Android 原生控件，不使用 WebView、无 Gradle/AndroidX）；
-  首次打开填写后端地址（如 http://电脑IP:8000），先探测 /health，后端未开启提示「服务不可用」；
-  原生实现匿名身份、委托列表/一句话新建（解析预览→确认创建→激活）/立即查价/取消/回执、
-  决策卡同意/拒绝、待付款去官方付款/回填凭证/没付继续盯、我的数据导出/删除、原生系统通知
+- 形态: android/ 纯原生 Android Gradle 工程（Kotlin + Jetpack Compose + Material 3，不使用 WebView）；
+  按 Web 品牌色/圆角卡片/顶部栏/底部导航/弹层对话框重做界面；首次打开填写后端地址（如 http://电脑IP:8000），
+  先探测 /health，后端未开启提示「服务不可用」；原生实现匿名身份、委托列表/一句话新建（解析预览→确认创建→激活）/
+  立即查价/取消/回执、决策卡同意/拒绝、待付款去官方付款/回填凭证/没付继续盯、我的数据导出/删除、原生系统通知
   （Android 13+ POST_NOTIFICATIONS，渠道「望航提醒」，轮询新决策卡/待付款触发；App 存活/后台时生效，
   被系统杀掉后需依赖后端外部通道或浏览器 HTTPS PWA Web Push；高级 AI/搭子/日历/Web Push 仍用浏览器端）。
-- 工具链（仅项目内 tools\android-sdk，已 .gitignore，不写全局环境）:
-  * commandlinetools-win-11076708_latest.zip（Google 官方命令行工具，解压到 tools\android-sdk\cmdline-tools\latest）
-  * platforms;android-34（android.jar）与 build-tools;34.0.0（aapt2/d8/zipalign/apksigner）
-  * JDK 使用本机已有 JDK 25（JAVA_HOME 或 -JdkHome），不下载 Gradle/Android Studio
+- 工具链（均位于项目 tools/，已 .gitignore，不写全局 ~/.gradle 或系统环境）:
+  * tools\gradle\gradle-9.9.4（Gradle 9.9.4 发行包解压；AGP 9.5.3；Kotlin Compose 插件 2.2.10）
+  * tools\android-sdk：commandlinetools（官方命令行工具）+ platforms;android-36 + build-tools;36.0.0
+  * tools\gradle-home：Gradle 依赖缓存（AndroidX / Compose BOM 2025.10.01 / Kotlin / AGP，首次构建自动下载）
+  * JDK 使用本机已有 JDK 25（JAVA_HOME 或 -JdkHome）
 - 构建命令（项目根目录, PowerShell）:
     powershell -ExecutionPolicy Bypass -File .\构建APK.ps1
     # 可选: -SdkRoot <SDK> -JdkHome <JDK> -VersionName 4.7 -VersionCode 1 -OutputPath dist\wingwatch-v4.7.apk
-  产物: dist\wingwatch-v4.7.apk（versionName=4.7, versionCode=1, minSdk 24 / targetSdk 34, v2+v3 签名；
-  本地演示自签名密钥 tools\apk-signing\wingwatch.jks 首次构建自动生成，可用 WINGWATCH_KEYSTORE_PASS 设置口令）
-- 说明: aapt2/d8 在中文路径下读取 android.jar 会失败，构建脚本自动在系统 ASCII 临时目录
-  （%TEMP%\wingwatch-apk-build）中编译打包并清理；build-tools 34 的 d8 配 JDK 25 需 javac -parameters（脚本已带）。
+  产物: dist\wingwatch-v4.7.apk（versionName=4.7, versionCode=1, minSdk 24 / compileSdk 36 / targetSdk 36,
+  v2+v3 签名；本地演示自签名密钥 tools\apk-signing\wingwatch.jks 首次构建自动生成，可用 WINGWATCH_KEYSTORE_PASS 设置口令）
+- 说明: aapt2 在中文路径下读取 android.jar 会失败，构建脚本自动把 Gradle 工程与 SDK 必需文件复制到系统
+  ASCII 临时目录（%TEMP%\wingwatch-gradle-build）执行 Gradle assembleRelease，产物复制回 dist\ 后清理临时目录；
+  脚本用 apksigner verify 与 aapt2 dump badging 复核签名/包信息。
 - 安装使用: 电脑先运行 .\启动服务.ps1；手机同 Wi-Fi 执行 adb install -r dist\wingwatch-v4.7.apk
   或拷贝 APK 点击安装；首次打开填后端地址（只填 IP:端口 会自动补 http://）；
-  底部/顶部页签为 委托 / 决策卡 / 我的，右上角刷新/设置。完整说明见 docs\APK打包说明.md。
+  底部导航为 委托 / 决策卡 / 我的，顶部刷新/设置。完整说明见 docs\APK打包说明.md。

@@ -9,10 +9,6 @@
 $ErrorActionPreference = "Stop"
 $projectRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $androidDir = Join-Path $projectRoot "android"
-# aapt2 在非 ASCII 项目路径下无法打开目录，构建统一在 ASCII 临时目录中进行，产物再复制回项目 dist。
-$stagingRoot = Join-Path ([System.IO.Path]::GetTempPath()) "wingwatch-apk-build"
-$stagingAndroid = Join-Path $stagingRoot "android"
-$buildDir = Join-Path $stagingAndroid "build"
 
 function Resolve-FullPath([string]$path) {
     if ([System.IO.Path]::IsPathRooted($path)) {
@@ -48,31 +44,34 @@ if (-not $JdkHome) {
     }
 }
 if (-not $JdkHome) {
-    throw "未找到 JDK：请设置 JAVA_HOME 或通过 -JdkHome 指定（需要 JDK 11+ 的 javac/keytool）"
+    throw "未找到 JDK：请设置 JAVA_HOME 或通过 -JdkHome 指定（需要 JDK 17+）"
 }
 $JdkHome = Resolve-FullPath $JdkHome
 
-$buildToolsSource = Join-Path $SdkRoot "build-tools\34.0.0"
-$platformSourceDir = Join-Path $SdkRoot "platforms\android-34"
-$androidJarSource = Join-Path $platformSourceDir "android.jar"
+$gradleHomeDir = Join-Path $projectRoot "tools\gradle\gradle-9.9.4"
+$gradleBat = Join-Path $gradleHomeDir "bin\gradle.bat"
+if (-not (Test-Path $gradleBat)) {
+    throw "缺少 Gradle：$gradleBat（请将 gradle-9.9.4-bin.zip 解压到 tools\gradle）"
+}
 
+$platformSource = Join-Path $SdkRoot "platforms\android-36"
+$buildToolsSource = Join-Path $SdkRoot "build-tools\36.0.0"
 $required = @(
+    (Join-Path $platformSource "android.jar"),
     (Join-Path $buildToolsSource "aapt2.exe"),
-    (Join-Path $buildToolsSource "d8.bat"),
-    (Join-Path $buildToolsSource "zipalign.exe"),
     (Join-Path $buildToolsSource "apksigner.bat"),
-    $androidJarSource,
-    (Join-Path $JdkHome "bin\javac.exe"),
+    (Join-Path $JdkHome "bin\java.exe"),
     (Join-Path $JdkHome "bin\keytool.exe")
 )
 $missing = @($required | Where-Object { -not (Test-Path $_) })
 if ($missing.Count -gt 0) {
-    throw "缺少 Android 构建工具：`n$($missing -join "`n")`n请确认已安装 platforms;android-34 与 build-tools;34.0.0（或通过 -SdkRoot 指定 SDK）。"
+    throw "缺少 Android 构建工具：`n$($missing -join "`n")`n请确认已安装 platforms;android-36 与 build-tools;36.0.0（或通过 -SdkRoot 指定 SDK）。"
 }
 
 $env:JAVA_HOME = $JdkHome
 $env:ANDROID_HOME = $SdkRoot
 $env:ANDROID_SDK_ROOT = $SdkRoot
+$env:Path = (Join-Path $JdkHome "bin") + ";" + $env:Path
 
 if (-not $OutputPath) {
     $OutputPath = Join-Path $projectRoot "dist\wingwatch-v$VersionName.apk"
@@ -81,128 +80,43 @@ $OutputPath = Resolve-FullPath $OutputPath
 $outputDir = Split-Path -Parent $OutputPath
 New-Item -ItemType Directory -Force -Path $outputDir | Out-Null
 
+# Gradle / aapt2 在非 ASCII 路径下存在兼容问题：统一在系统 ASCII 临时目录构建，产物复制回项目 dist。
+$stagingRoot = Join-Path ([System.IO.Path]::GetTempPath()) "wingwatch-gradle-build"
+$stagingProject = Join-Path $stagingRoot "project"
+$stagingSdk = Join-Path $stagingRoot "sdk"
 if (Test-Path $stagingRoot) {
     Remove-Item -Recurse -Force $stagingRoot
 }
-New-Item -ItemType Directory -Force -Path $stagingAndroid | Out-Null
-Copy-Item -Recurse -Force (Join-Path $androidDir "res") (Join-Path $stagingAndroid "res")
-Copy-Item -Recurse -Force (Join-Path $androidDir "src") (Join-Path $stagingAndroid "src")
-Copy-Item -Force (Join-Path $androidDir "AndroidManifest.xml") (Join-Path $stagingAndroid "AndroidManifest.xml")
+New-Item -ItemType Directory -Force -Path $stagingProject, $stagingSdk | Out-Null
+Copy-Item -Force (Join-Path $androidDir "settings.gradle.kts") $stagingProject
+Copy-Item -Force (Join-Path $androidDir "build.gradle.kts") $stagingProject
+Copy-Item -Force (Join-Path $androidDir "gradle.properties") $stagingProject
+New-Item -ItemType Directory -Force -Path (Join-Path $stagingProject "app") | Out-Null
+Copy-Item -Force (Join-Path $androidDir "app\build.gradle.kts") (Join-Path $stagingProject "app\build.gradle.kts")
+Copy-Item -Recurse -Force (Join-Path $androidDir "app\src") (Join-Path $stagingProject "app\src")
 
-# SDK 同样复制到 ASCII 临时目录，避免 aapt2/d8 在中文路径下读取 android.jar 失败
-$stagingBuildTools = Join-Path $stagingRoot "sdk\build-tools\34.0.0"
-$stagingPlatformDir = Join-Path $stagingRoot "sdk\platforms\android-34"
-New-Item -ItemType Directory -Force -Path $stagingBuildTools, $stagingPlatformDir | Out-Null
+$stagingPlatform = Join-Path $stagingSdk "platforms\android-36"
+$stagingBuildTools = Join-Path $stagingSdk "build-tools\36.0.0"
+New-Item -ItemType Directory -Force -Path $stagingPlatform, $stagingBuildTools | Out-Null
+Copy-Item -Recurse -Force (Join-Path $platformSource "*") $stagingPlatform
 Copy-Item -Recurse -Force (Join-Path $buildToolsSource "*") $stagingBuildTools
-Copy-Item -Force $androidJarSource (Join-Path $stagingPlatformDir "android.jar")
-$buildTools = $stagingBuildTools
-$androidJar = Join-Path $stagingPlatformDir "android.jar"
-$genDir = Join-Path $buildDir "gen"
-$classesDir = Join-Path $buildDir "classes"
-$dexDir = Join-Path $buildDir "dex"
-New-Item -ItemType Directory -Force -Path $genDir, $classesDir, $dexDir | Out-Null
 
-$compiledRes = Join-Path $buildDir "compiled-res.zip"
-$unsignedApk = Join-Path $buildDir "unsigned.apk"
-$alignedApk = Join-Path $buildDir "aligned.apk"
-$signedApk = Join-Path $buildDir "signed.apk"
-$manifest = Join-Path $stagingAndroid "AndroidManifest.xml"
-$resDir = Join-Path $stagingAndroid "res"
-$srcDir = Join-Path $stagingAndroid "src"
+$stagingSdk = Resolve-FullPath $stagingSdk
+$stagingProject = Resolve-FullPath $stagingProject
+$env:ANDROID_HOME = $stagingSdk
+$env:ANDROID_SDK_ROOT = $stagingSdk
 
-Write-Host "[1/7] aapt2 compile resources"
-Invoke-Native -FilePath (Join-Path $buildTools "aapt2.exe") -Arguments @(
-    "compile", "--dir", $resDir, "-o", $compiledRes
-) -Description "aapt2 compile"
-
-Write-Host "[2/7] aapt2 link resources and manifest"
-Invoke-Native -FilePath (Join-Path $buildTools "aapt2.exe") -Arguments @(
-    "link",
-    "-o", $unsignedApk,
-    "-I", $androidJar,
-    "--manifest", $manifest,
-    "--java", $genDir,
-    "--min-sdk-version", "24",
-    "--target-sdk-version", "34",
-    "--version-code", $VersionCode,
-    "--version-name", $VersionName,
-    $compiledRes
-) -Description "aapt2 link"
-
-Write-Host "[3/7] javac compile Java sources"
-$javaFiles = @()
-$javaFiles += Get-ChildItem -Recurse -File -Path $srcDir -Filter "*.java" | ForEach-Object { $_.FullName }
-$javaFiles += Get-ChildItem -Recurse -File -Path $genDir -Filter "*.java" | ForEach-Object { $_.FullName }
-$javacArgs = @(
-    "--release", "11",
-    # JDK 25 默认给合成参数写无名 MethodParameters，旧版 d8 会因此 NPE；-parameters 补齐参数名
-    "-parameters",
-    "-encoding", "UTF-8",
-    "-cp", $androidJar,
-    "-d", $classesDir
-) + $javaFiles
-Invoke-Native -FilePath (Join-Path $JdkHome "bin\javac.exe") -Arguments $javacArgs -Description "javac"
-
-Write-Host "[4/7] d8 convert class files to dex"
-$classFiles = Get-ChildItem -Recurse -File -Path $classesDir -Filter "*.class" | ForEach-Object { $_.FullName }
-$d8Args = @(
-    "--release",
-    "--lib", $androidJar,
-    "--min-api", "24",
-    "--output", $dexDir
-) + $classFiles
-Invoke-Native -FilePath (Join-Path $buildTools "d8.bat") -Arguments $d8Args -Description "d8"
-
-$dexFile = Join-Path $dexDir "classes.dex"
-if (-not (Test-Path $dexFile)) {
-    throw "d8 未生成 classes.dex"
-}
-
-Write-Host "[5/7] package classes.dex into APK"
-Add-Type -AssemblyName System.IO.Compression
-Add-Type -AssemblyName System.IO.Compression.FileSystem
-$zip = [System.IO.Compression.ZipFile]::Open($unsignedApk, [System.IO.Compression.ZipArchiveMode]::Update)
-try {
-    $existing = $zip.GetEntry("classes.dex")
-    if ($existing) { $existing.Delete() }
-    $entry = $zip.CreateEntry("classes.dex", [System.IO.Compression.CompressionLevel]::Optimal)
-    $outStream = $entry.Open()
-    try {
-        $inStream = [System.IO.File]::OpenRead($dexFile)
-        try { $inStream.CopyTo($outStream) } finally { $inStream.Dispose() }
-    } finally {
-        $outStream.Dispose()
-    }
-} finally {
-    $zip.Dispose()
-}
-
-# Android 11+（targetSdk >= 30）要求 resources.arsc 不压缩且 4 字节对齐。
-$checkZip = [System.IO.Compression.ZipFile]::OpenRead($unsignedApk)
-try {
-    $arsc = $checkZip.GetEntry("resources.arsc")
-    if ($arsc -and $arsc.CompressedLength -ne $arsc.Length) {
-        throw "resources.arsc 被压缩，Android 11+ 会拒绝安装；请检查 aapt2 版本/参数"
-    }
-} finally {
-    $checkZip.Dispose()
-}
-
-Invoke-Native -FilePath (Join-Path $buildTools "zipalign.exe") -Arguments @(
-    "-f", "-p", "4", $unsignedApk, $alignedApk
-) -Description "zipalign"
-
-Write-Host "[6/7] sign APK (local demo keystore)"
 $keystoreDir = Join-Path $projectRoot "tools\apk-signing"
 $keystoreSource = Join-Path $keystoreDir "wingwatch.jks"
-$keystore = Join-Path $stagingRoot "wingwatch.jks"
+$stagingKeystore = Join-Path $stagingRoot "wingwatch.jks"
 $storePass = if ($env:WINGWATCH_KEYSTORE_PASS) { $env:WINGWATCH_KEYSTORE_PASS } else { "wingwatch-demo" }
 if (Test-Path $keystoreSource) {
-    Copy-Item -Force $keystoreSource $keystore
+    Copy-Item -Force $keystoreSource $stagingKeystore
 } else {
+    Write-Host "[1/3] 生成本地演示签名密钥"
     Invoke-Native -FilePath (Join-Path $JdkHome "bin\keytool.exe") -Arguments @(
         "-genkeypair",
-        "-keystore", $keystore,
+        "-keystore", $stagingKeystore,
         "-storetype", "PKCS12",
         "-storepass", $storePass,
         "-keypass", $storePass,
@@ -214,28 +128,42 @@ if (Test-Path $keystoreSource) {
     ) -Description "keytool 生成签名密钥"
 }
 
-Invoke-Native -FilePath (Join-Path $buildTools "apksigner.bat") -Arguments @(
-    "sign",
-    "--ks", $keystore,
-    "--ks-key-alias", "wingwatch",
-    "--ks-pass", "pass:$storePass",
-    "--key-pass", "pass:$storePass",
-    "--v1-signing-enabled", "true",
-    "--v2-signing-enabled", "true",
-    "--v3-signing-enabled", "true",
-    "--out", $signedApk,
-    $alignedApk
-) -Description "apksigner sign"
+# Gradle 缓存放在项目 tools 下，不污染用户全局 ~/.gradle
+$gradleUserHome = Join-Path $projectRoot "tools\gradle-home"
+New-Item -ItemType Directory -Force -Path $gradleUserHome | Out-Null
+$env:GRADLE_USER_HOME = $gradleUserHome
+$env:GRADLE_OPTS = "-Dfile.encoding=UTF-8 -Xmx2048m"
 
-Write-Host "[7/7] verify APK"
-Invoke-Native -FilePath (Join-Path $buildTools "apksigner.bat") -Arguments @(
-    "verify", "--verbose", "--print-certs", $signedApk
+Write-Host "[2/3] Gradle 构建 Compose Release APK（首次会下载 AndroidX/Compose/Kotlin 依赖到 tools\gradle-home）"
+$gradleArgs = @(
+    "--no-daemon",
+    "-p", $stagingProject,
+    "assembleRelease",
+    "-Pwingwatch.keystore=$stagingKeystore",
+    "-Pwingwatch.storePass=$storePass",
+    "-PversionName=$VersionName",
+    "-PversionCode=$VersionCode",
+    "--console=plain"
+)
+Invoke-Native -FilePath $gradleBat -Arguments $gradleArgs -Description "Gradle assembleRelease"
+
+$apkDir = Join-Path $stagingProject "app\build\outputs\apk\release"
+$signedApk = Get-ChildItem -Path $apkDir -Filter "*.apk" -ErrorAction SilentlyContinue | Select-Object -First 1
+if (-not $signedApk) {
+    throw "Gradle 构建完成但未找到输出 APK：$apkDir"
+}
+
+Write-Host "[3/3] 校验 APK 签名与包信息"
+Invoke-Native -FilePath (Join-Path $stagingBuildTools "apksigner.bat") -Arguments @(
+    "verify", "--verbose", "--print-certs", $signedApk.FullName
 ) -Description "apksigner verify"
+$aapt2 = Join-Path $stagingBuildTools "aapt2.exe"
+& $aapt2 dump badging $signedApk.FullName | Select-String -Pattern "^package:|^sdkVersion|^targetSdkVersion|^application-label:|^launchable-activity|uses-permission" | ForEach-Object { Write-Host $_ }
 
-Copy-Item -Force $signedApk $OutputPath
+Copy-Item -Force $signedApk.FullName $OutputPath
 if (-not (Test-Path $keystoreSource)) {
     New-Item -ItemType Directory -Force -Path $keystoreDir | Out-Null
-    Copy-Item -Force $keystore $keystoreSource
+    Copy-Item -Force $stagingKeystore $keystoreSource
 }
 $apkInfo = Get-Item $OutputPath
 Remove-Item -Recurse -Force $stagingRoot -ErrorAction SilentlyContinue
