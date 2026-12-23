@@ -476,6 +476,44 @@ def _revert_admin_action_logs(conn: Connection) -> None:
     _drop_table_if_exists(conn, "admin_action_logs")
 
 
+def _migrate_notification_channel_events(conn: Connection) -> None:
+    """0021：通知通道最近投递结果事件表（新库已由模型建表，幂等）。"""
+    conn.execute(
+        text(
+            "CREATE TABLE IF NOT EXISTS notification_channel_events ("
+            "id INTEGER PRIMARY KEY, "
+            "user_id VARCHAR(64) NOT NULL, "
+            "channel VARCHAR(32) NOT NULL, "
+            "kind VARCHAR(32) NOT NULL DEFAULT 'decision_card', "
+            "ok BOOLEAN NOT NULL DEFAULT 1, "
+            "error VARCHAR(300), "
+            "created_at DATETIME)"
+        )
+    )
+    conn.execute(
+        text(
+            "CREATE INDEX IF NOT EXISTS ix_notification_channel_events_user_created "
+            "ON notification_channel_events (user_id, created_at)"
+        )
+    )
+    conn.execute(
+        text(
+            "CREATE INDEX IF NOT EXISTS ix_notification_channel_events_user_channel "
+            "ON notification_channel_events (user_id, channel)"
+        )
+    )
+    conn.execute(
+        text(
+            "CREATE INDEX IF NOT EXISTS ix_notification_channel_events_created_at "
+            "ON notification_channel_events (created_at)"
+        )
+    )
+
+
+def _revert_notification_channel_events(conn: Connection) -> None:
+    _drop_table_if_exists(conn, "notification_channel_events")
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(version=BASELINE_VERSION, name="baseline schema managed by SQLAlchemy models"),
     Migration(
@@ -591,6 +629,12 @@ MIGRATIONS: tuple[Migration, ...] = (
         name="named admin write-action attribution logs",
         apply=_migrate_admin_action_logs,
         revert=_revert_admin_action_logs,
+    ),
+    Migration(
+        version="0021_notification_channel_events",
+        name="per-channel notification delivery outcome events",
+        apply=_migrate_notification_channel_events,
+        revert=_revert_notification_channel_events,
     ),
 )
 

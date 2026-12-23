@@ -195,6 +195,7 @@ class WebhookNotifier:
         return self._post(payload, kind="payment_change", user_id=order.user_id)
 
     is_in_app = False
+    channel = "webhook"
 
     def notify_blocked(self, order: DelegationOrder, event: dict, violations: list[str]) -> None:
         """拦截审计只留在站内，不外发。"""

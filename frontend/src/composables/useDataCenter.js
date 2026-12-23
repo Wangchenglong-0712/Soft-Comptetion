@@ -136,6 +136,7 @@ export function useDataCenter({ showToast, refresh, onIdentityChanged }) {
     try {
       const res = await api.testNotifications()
       notifyTestResults.value = res
+      await loadNotifyStatus()
       showToast(summarizeNotifyTest(res).message)
     } catch (e) {
       showToast(e.message || '测试通知发送失败')

@@ -392,6 +392,7 @@ class WebPushNotifier:
     """把决策卡/提醒/待付款变化作为系统通知发送给已订阅 Web Push 的设备。"""
 
     is_in_app = False
+    channel = "web_push"
 
     def __init__(self, service: WebPushService, session_factory: sessionmaker) -> None:
         self._service = service
@@ -402,12 +403,16 @@ class WebPushNotifier:
 
         return order_recipient_ids(self._session_factory, order)
 
-    def _send(self, order, payload: dict) -> None:
+    def _send(self, order, payload: dict) -> bool:
+        sent = False
         for uid in self._recipients(order):
-            self._service.send_to_user(uid, payload)
+            stats = self._service.send_to_user(uid, payload)
+            if int(stats.get("sent", 0) or 0) > 0:
+                sent = True
+        return sent
 
-    def notify(self, order, card) -> None:
-        self._send(
+    def notify(self, order, card) -> bool:
+        return self._send(
             order,
             {
                 "title": f"望航 · {order.target} 出现了",
@@ -425,10 +430,10 @@ class WebPushNotifier:
     def notify_blocked(self, order, event: dict, violations: list[str]) -> None:
         return None
 
-    def notify_reminder(self, order, reminder: dict) -> None:
+    def notify_reminder(self, order, reminder: dict) -> bool:
         title = str(reminder.get("title") or f"望航 · {order.target} 出行提醒")
         body = str(reminder.get("body") or reminder.get("message") or order.target)
-        self._send(
+        return self._send(
             order,
             {
                 "title": title,
@@ -438,9 +443,9 @@ class WebPushNotifier:
             },
         )
 
-    def notify_payment_change(self, order, info: dict) -> None:
+    def notify_payment_change(self, order, info: dict) -> bool:
         message = str(info.get("message") or "待付款报价/余票/官方链接有变化")
-        self._send(
+        return self._send(
             order,
             {
                 "title": f"望航 · {order.target} 待付款提醒",
@@ -450,9 +455,9 @@ class WebPushNotifier:
             },
         )
 
-    def notify_daily_brief(self, user_id: str, brief: dict) -> None:
+    def notify_daily_brief(self, user_id: str, brief: dict) -> bool:
         summary = str(brief.get("summary") or "打开望航查看今日守候简报")
-        self._service.send_to_user(
+        stats = self._service.send_to_user(
             user_id,
             {
                 "title": str(brief.get("headline") or "望航 · 今日守候简报")[:80],
@@ -461,6 +466,7 @@ class WebPushNotifier:
                 "data": {"type": "daily_brief", "url": "/u"},
             },
         )
+        return int(stats.get("sent", 0) or 0) > 0
 
     def send_test(self, user_id: str) -> tuple[bool, str | None]:
         """向该用户已订阅设备发送一条测试系统通知（不自动重试）。"""

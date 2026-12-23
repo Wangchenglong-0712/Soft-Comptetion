@@ -21,6 +21,7 @@ from app.models import (
     FlightPollLog,
     FlightPriceSnapshot,
     MonitorEvent,
+    NotificationChannelEvent,
     NotificationDelivery,
     OrderPollDiagnostic,
 )
@@ -59,6 +60,7 @@ def prune_old_data(
         ("flight_price_snapshots", FlightPriceSnapshot, FlightPriceSnapshot.checked_at),
         ("flight_offer_snapshots", FlightOfferSnapshot, FlightOfferSnapshot.observed_at),
         ("order_poll_diagnostics", OrderPollDiagnostic, OrderPollDiagnostic.created_at),
+        ("notification_channel_events", NotificationChannelEvent, NotificationChannelEvent.created_at),
     ]
     result: dict = {"days": retention_days, "cutoff": cutoff.isoformat(), "dry_run": dry_run, "deleted": {}}
     with session_factory.begin() as session:

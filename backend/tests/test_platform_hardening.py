@@ -335,6 +335,7 @@ def test_migration_rollback_roundtrip(tmp_path):
         assert current_schema_version(engine) == LATEST_VERSION
         rolled = rollback_migrations(engine, "0014_user_ai_settings")
         assert rolled == [
+            "0021_notification_channel_events",
             "0020_admin_action_logs",
             "0019_calendar_subscriptions",
             "0018_order_poll_diagnostics",
@@ -344,6 +345,7 @@ def test_migration_rollback_roundtrip(tmp_path):
         ]
         inspector = inspect(engine)
         assert "daily_briefs" not in inspector.get_table_names()
+        assert "notification_channel_events" not in inspector.get_table_names()
         assert "admin_action_logs" not in inspector.get_table_names()
         assert "calendar_subscriptions" not in inspector.get_table_names()
         assert "web_push_subscriptions" not in inspector.get_table_names()

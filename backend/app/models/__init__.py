@@ -17,6 +17,7 @@ from .flight_reminder import FlightReminder
 from .insight_report import InsightReport
 from .monitor_event import MonitorEvent
 from .notification_delivery import NotificationDelivery
+from .notification_event import NotificationChannelEvent
 from .ops import RateLimitEvent, RuntimeLock
 from .order_diagnostic import OrderPollDiagnostic
 from .price_snapshot import FlightPriceSnapshot
@@ -43,6 +44,7 @@ __all__ = [
     "DelegationOrder",
     "MonitorEvent",
     "NotificationDelivery",
+    "NotificationChannelEvent",
     "RuntimeLock",
     "RateLimitEvent",
     "DecisionCard",

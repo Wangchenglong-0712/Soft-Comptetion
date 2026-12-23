@@ -52,6 +52,7 @@ from app.services.interaction_adapters import (
 from app.services.llm_client import DeepSeekClient, VisionClient
 from app.services.local_ai import LocalAIEngine
 from app.services.local_speech import LocalSpeechService
+from app.services.notification_events import NotificationEventService
 from app.services.notifier import MultiNotifier
 from app.services.order_service import OrderService
 from app.services.outbox import OutboxService
@@ -101,6 +102,7 @@ class Runtime:
     scheduler_lock: SchedulerLock
     notifier: Any  # WSNotifier 或 MultiNotifier（WS + 可选 Webhook）
     notify_channels: dict[str, Any]  # 已配置的外部通知通道（用于通道自检/状态展示）
+    notification_events: NotificationEventService
     monitor_engine: MonitorEngine
     card_generator: Any  # CardGenerator（避免循环导入用 Any 注解）
     executor: Executor
@@ -214,6 +216,7 @@ def build_runtime(
     # Web Push（VAPID）：普通用户无飞书时也能在手机页面关闭后收到系统通知
     web_push = WebPushService(session_factory, settings)
     # 通知扇出：站内 WebSocket 必选；可选外部通道（Web Push / Webhook 群机器人 / 国内补通道 / 飞书应用私聊）
+    notification_events = NotificationEventService(session_factory)
     notifier_channels: list[Any] = [ws_notifier]
     notify_channels: dict[str, Any] = {"ws": ws_notifier}
     if web_push.enabled:
@@ -250,7 +253,9 @@ def build_runtime(
         notifier_channels.append(feishu_notifier)
         notify_channels["feishu_app"] = feishu_notifier
     notifier: Any = (
-        MultiNotifier(notifier_channels) if len(notifier_channels) > 1 else ws_notifier
+        MultiNotifier(notifier_channels, recorder=notification_events.record)
+        if len(notifier_channels) > 1
+        else ws_notifier
     )
     monitor_engine = MonitorEngine(
         session_factory,
@@ -646,6 +651,7 @@ def build_runtime(
         scheduler_lock=scheduler_lock,
         notifier=notifier,
         notify_channels=notify_channels,
+        notification_events=notification_events,
         monitor_engine=monitor_engine,
         card_generator=card_generator,
         executor=executor,

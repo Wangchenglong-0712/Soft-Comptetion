@@ -84,6 +84,8 @@ def build_payment_interactive(order: DelegationOrder, info: dict) -> dict:
 class FeishuAppNotifier:
     """按 user_id -> 飞书 open_id 绑定关系主动发消息；失败写入 outbox 重试。"""
 
+    channel = "feishu_app"
+
     def __init__(
         self,
         session_factory: sessionmaker,

@@ -278,14 +278,19 @@ test('UserDataSheet renders accessible dialog, Web Push block, recovery rotation
   assert.match(html, /删除我的全部数据/)
 })
 
-test('UserDataSheet shows per-channel self-check results and failures', async () => {
+test('UserDataSheet shows per-channel self-check results, latest delivery status and degraded fallback', async () => {
   const html = await renderComponent('UserDataSheet.vue', {
     notifyStatus: {
       channels: [
-        { channel: 'web_push', label: 'Web Push 系统通知' },
-        { channel: 'wecom', label: '企业微信群机器人' },
+        {
+          channel: 'web_push',
+          label: 'Web Push 系统通知',
+          last_event: { ok: false, error: '当前身份未订阅 Web Push 设备', created_at_local: '12-23 18:00' },
+        },
+        { channel: 'wecom', label: '企业微信群机器人', last_event: null },
       ],
       external_count: 2,
+      fallback: { state: 'all_failed', degraded: true, advice: '最近一次外部通道全部失败，已回退站内实时提醒' },
     },
     notifyTestResults: {
       results: [
@@ -299,6 +304,11 @@ test('UserDataSheet shows per-channel self-check results and failures', async ()
   assert.match(html, /企业微信群机器人/)
   assert.match(html, /当前身份未订阅 Web Push 设备/)
   assert.match(html, /notify-selfcheck-results/)
+  assert.match(html, /notify-latest-events/)
+  assert.match(html, /最近失败/)
+  assert.match(html, /暂无投递记录/)
+  assert.match(html, /已回退站内实时提醒/)
+  assert.match(html, /notify-fallback/)
 })
 
 test('UserDataSheet renders read-only webcal subscription controls and link', async () => {

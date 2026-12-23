@@ -178,6 +178,27 @@ const emit = defineEmits([
           </template>
           <template v-else>读取中…</template>
         </p>
+        <p v-if="notifyStatus && notifyStatus.fallback" class="notify-fallback" :class="{ warn: notifyStatus.fallback.degraded }" data-testid="notify-fallback">
+          {{ notifyStatus.fallback.advice }}
+        </p>
+        <div
+          v-if="notifyStatus && notifyStatus.channels && notifyStatus.channels.length"
+          class="channel-latest-list"
+          data-testid="notify-latest-events"
+        >
+          <div
+            v-for="ch in notifyStatus.channels.filter((item) => item.channel !== 'ws')"
+            :key="'last-' + ch.channel"
+            class="channel-latest-row"
+          >
+            <span class="channel-name">{{ ch.label }}</span>
+            <span v-if="ch.last_event" class="channel-last" :class="{ ok: ch.last_event.ok }">
+              {{ ch.last_event.ok ? '最近成功' : '最近失败' }} · {{ ch.last_event.created_at_local || '刚刚' }}
+            </span>
+            <span v-else class="channel-last">暂无投递记录</span>
+            <span v-if="ch.last_event && !ch.last_event.ok" class="channel-error">{{ ch.last_event.error }}</span>
+          </div>
+        </div>
         <p v-if="notifyStatus && !notifyStatus.external_count" class="push-tip">
           尚未配置外部通知通道（页面关闭后无法送达）：可在后端 .env 配置企业微信/钉钉群机器人、Bark、Webhook 或开启 Web Push。
         </p>
@@ -345,6 +366,20 @@ const emit = defineEmits([
 .channel-state.ok { color: var(--green, #15803d); }
 .channel-name { color: var(--text-2); font-weight: 600; }
 .channel-error { color: var(--red); font-size: 11.5px; word-break: break-word; }
+.notify-fallback {
+  margin: 0 0 8px;
+  padding: 7px 9px;
+  border-radius: 9px;
+  background: var(--primary-soft);
+  color: var(--primary-dark);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.notify-fallback.warn { background: var(--red-soft); color: var(--red); }
+.channel-latest-list { margin-bottom: 8px; display: flex; flex-direction: column; gap: 4px; }
+.channel-latest-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; font-size: 11.5px; }
+.channel-last { color: var(--text-3); }
+.channel-last.ok { color: var(--green, #15803d); }
 .calendar-link-row { display: flex; gap: 6px; margin-top: 8px; }
 .data-block.danger-zone { background: var(--red-soft); }
 .data-block.danger-zone b { color: var(--red); }

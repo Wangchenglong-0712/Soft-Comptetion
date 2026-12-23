@@ -88,6 +88,7 @@ class WSNotifier:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._session_factory = session_factory
         self.is_in_app = True
+        self.channel = "ws"
 
     def bind_loop(self, loop: asyncio.AbstractEventLoop) -> None:
         """应用 lifespan 启动时绑定事件循环。"""

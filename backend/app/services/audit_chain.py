@@ -36,6 +36,7 @@ from app.models import (
     DelegationOrder,
     FlightReminder,
     InsightReport,
+    NotificationChannelEvent,
     NotificationDelivery,
     OrderMember,
     OrderMemberVote,
@@ -741,6 +742,13 @@ class AuditChainService:
             calendar_subscription = session.scalars(
                 select(CalendarSubscription).where(CalendarSubscription.user_id == user_id)
             ).first()
+            channel_events = list(
+                session.scalars(
+                    select(NotificationChannelEvent)
+                    .where(NotificationChannelEvent.user_id == user_id)
+                    .order_by(NotificationChannelEvent.id.asc())
+                ).all()
+            )
             for order_id in order_ids:
                 verifications.append(
                     _verify_in_session(
@@ -981,6 +989,17 @@ class AuditChainService:
                     if calendar_subscription is not None
                     else None
                 ),
+                "notification_channel_events": [
+                    {
+                        "id": item.id,
+                        "channel": item.channel,
+                        "kind": item.kind,
+                        "ok": bool(item.ok),
+                        "error": item.error,
+                        "created_at": _dt(item.created_at),
+                    }
+                    for item in channel_events
+                ],
             }
             verification = {
                 "valid": all(item["valid"] for item in verifications),
@@ -1200,6 +1219,11 @@ class AuditChainService:
                 .where(CalendarSubscription.user_id.in_(ids))
                 .execution_options(synchronize_session=False)
             )
+            session.execute(
+                delete(NotificationChannelEvent)
+                .where(NotificationChannelEvent.user_id.in_(ids))
+                .execution_options(synchronize_session=False)
+            )
             if delete_users:
                 session.execute(
                     delete(User)
@@ -1251,6 +1275,7 @@ class AuditChainService:
                 "ai_policy": 0,
                 "push_subscriptions": 0,
                 "calendar_subscription": 0,
+                "notification_channel_events": 0,
                 "deferred_events": 0,
                 "poll_diagnostics": 0,
             }
@@ -1544,6 +1569,19 @@ class AuditChainService:
             session.execute(
                 delete(CalendarSubscription)
                 .where(CalendarSubscription.user_id == user_id)
+                .execution_options(synchronize_session=False)
+            )
+            counts["notification_channel_events"] = int(
+                session.scalar(
+                    select(func.count())
+                    .select_from(NotificationChannelEvent)
+                    .where(NotificationChannelEvent.user_id == user_id)
+                )
+                or 0
+            )
+            session.execute(
+                delete(NotificationChannelEvent)
+                .where(NotificationChannelEvent.user_id == user_id)
                 .execution_options(synchronize_session=False)
             )
             # 延迟事件按事件 payload 中可能关联的 order_id 清理（避免残留个人委托信息）

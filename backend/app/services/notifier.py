@@ -1,4 +1,8 @@
-"""通知服务：Notifier 协议、日志占位实现与多通道组合（各通道故障互不影响）。"""
+"""通知扇出协议实现：日志占位实现、多通道广播（单通道失败不影响其他通道）与结果记录。
+
+MultiNotifier 按通道逐一尝试并可选把每个通道的成功/失败结果交给 recorder（通知通道事件表），
+用于「通知通道自检」展示最近投递结果与降级/回退判断；外部通道全部失败时站内 WS 仍尽力送达。
+"""
 
 from __future__ import annotations
 
@@ -11,39 +15,42 @@ logger = logging.getLogger(__name__)
 
 
 class Notifier(Protocol):
-    def notify(self, order: DelegationOrder, card: DecisionCard) -> None: ...
+    def notify(self, order: DelegationOrder, card: DecisionCard) -> bool | None: ...
 
     def notify_blocked(self, order: DelegationOrder, event: dict, violations: list[str]) -> None: ...
 
-    def notify_reminder(self, order: DelegationOrder, reminder: dict) -> None: ...
+    def notify_reminder(self, order: DelegationOrder, reminder: dict) -> bool | None: ...
 
 
 class LoggingNotifier:
-    """占位实现：只写日志，先把链路打通（单测默认用它）。"""
+    """占位实现：只写日志（兜底链路；通道默认不配置推送时使用）。"""
 
     is_in_app = True
+    channel = "log"
 
     def notify(self, order: DelegationOrder, card: DecisionCard) -> None:
-        logger.info("决策卡待推送: order=%s card=#%s %s", order.target, card.id, card.title)
+        logger.info("决策卡已生成: order=%s card=#%s %s", order.target, card.id, card.title)
 
     def notify_blocked(self, order: DelegationOrder, event: dict, violations: list[str]) -> None:
         logger.info("事件被规则拦截: order=%s violations=%s", order.target, violations)
 
     def notify_reminder(self, order: DelegationOrder, reminder: dict) -> None:
-        logger.info("出行提醒待推送: order=%s %s", order.target, reminder.get("title"))
+        logger.info("出行提醒待发送: order=%s %s", order.target, reminder.get("title"))
 
     def notify_payment_change(self, order: DelegationOrder, info: dict) -> None:
-        logger.info("待付款状态变化提醒: order=%s %s", order.target, info.get("message"))
+        logger.info("待付款状态变化待发送: order=%s %s", order.target, info.get("message"))
 
     def notify_daily_brief(self, user_id: str, brief: dict) -> None:
-        logger.info("AI 守候简报待推送: user=%s %s", user_id, brief.get("headline"))
+        logger.info("AI 守候日报待发送: user=%s %s", user_id, brief.get("headline"))
 
 
 class MultiNotifier:
-    """按顺序扇出到多个通知通道；单个通道抛错只记日志，不影响其余通道与主链路。"""
+    """按通道尝试广播通知；各通道独立隔离，任一异常不影响后续通道与主链路。"""
 
-    def __init__(self, notifiers: list) -> None:
+    def __init__(self, notifiers: list, *, recorder=None) -> None:
         self._notifiers = list(notifiers)
+        self._recorder = recorder
+        self.last_results: list[dict] = []
 
     @staticmethod
     def _external_allowed(order: DelegationOrder) -> bool:
@@ -54,54 +61,102 @@ class MultiNotifier:
             "no",
         )
 
-    def _iter_channels(self, order: DelegationOrder):
-        external_allowed = self._external_allowed(order)
+    @staticmethod
+    def _channel_name(notifier) -> str:
+        return str(getattr(notifier, "channel", "") or notifier.__class__.__name__.lower())
+
+    def _dispatch(
+        self,
+        *,
+        method: str,
+        kind: str,
+        user_id: str | None,
+        args: tuple,
+        order: DelegationOrder | None = None,
+    ) -> list[dict]:
+        external_allowed = True if order is None else self._external_allowed(order)
+        results: list[dict] = []
         for notifier in self._notifiers:
-            if not external_allowed and not getattr(notifier, "is_in_app", False):
+            is_in_app = bool(getattr(notifier, "is_in_app", False))
+            if order is not None and not external_allowed and not is_in_app:
                 continue
-            yield notifier
-
-    def notify(self, order: DelegationOrder, card: DecisionCard) -> None:
-        for notifier in self._iter_channels(order):
-            try:
-                notifier.notify(order, card)
-            except Exception:  # noqa: BLE001  # 通知失败绝不打断业务
-                logger.exception("通知通道异常（忽略）: %r", notifier)
-
-    def notify_blocked(self, order: DelegationOrder, event: dict, violations: list[str]) -> None:
-        for notifier in self._iter_channels(order):
-            try:
-                notifier.notify_blocked(order, event, violations)
-            except Exception:  # noqa: BLE001
-                logger.exception("通知通道异常（忽略）: %r", notifier)
-
-    def notify_reminder(self, order: DelegationOrder, reminder: dict) -> None:
-        for notifier in self._iter_channels(order):
-            fn = getattr(notifier, "notify_reminder", None)
+            fn = getattr(notifier, method, None)
             if fn is None:
                 continue
+            channel = self._channel_name(notifier)
+            ok = True
+            error: str | None = None
             try:
-                fn(order, reminder)
-            except Exception:  # noqa: BLE001  # 通知失败绝不打断业务
-                logger.exception("通知通道异常（忽略）: %r", notifier)
+                outcome = fn(order, *args) if order is not None else fn(*args)
+                if outcome is False:
+                    ok = False
+                    error = "发送返回失败"
+            except Exception as exc:  # noqa: BLE001  # 单通道异常不影响其余通道
+                logger.exception("通知通道异常（忽略）: method=%s channel=%s", method, channel)
+                ok = False
+                error = str(exc)[:300] or "发送异常"
+            results.append(
+                {"channel": channel, "ok": ok, "error": error, "is_in_app": is_in_app}
+            )
+            if self._recorder is not None:
+                try:
+                    self._recorder(
+                        user_id=user_id,
+                        channel=channel,
+                        kind=kind,
+                        ok=ok,
+                        error=error,
+                    )
+                except Exception:  # noqa: BLE001  # 记录失败不影响通知主链路
+                    logger.exception("通知结果记录异常（忽略）: channel=%s", channel)
+        self.last_results = results
+        return results
 
-    def notify_payment_change(self, order: DelegationOrder, info: dict) -> None:
-        for notifier in self._iter_channels(order):
-            fn = getattr(notifier, "notify_payment_change", None)
-            if fn is None:
-                continue
-            try:
-                fn(order, info)
-            except Exception:  # noqa: BLE001
-                logger.exception("通知通道异常（忽略）: %r", notifier)
+    def notify(self, order: DelegationOrder, card: DecisionCard) -> list[dict]:
+        return self._dispatch(
+            method="notify",
+            kind="decision_card",
+            user_id=getattr(order, "user_id", None),
+            args=(card,),
+            order=order,
+        )
 
-    def notify_daily_brief(self, user_id: str, brief: dict) -> None:
-        """AI 守候简报按用户扇出到全部通道（不依赖单条委托；各通道故障互不影响）。"""
-        for notifier in self._notifiers:
-            fn = getattr(notifier, "notify_daily_brief", None)
-            if fn is None:
-                continue
-            try:
-                fn(user_id, brief)
-            except Exception:  # noqa: BLE001
-                logger.exception("每日简报通知通道异常（忽略）: %r", notifier)
+    def notify_blocked(self, order: DelegationOrder, event: dict, violations: list[str]) -> list[dict]:
+        return self._dispatch(
+            method="notify_blocked",
+            kind="blocked",
+            user_id=getattr(order, "user_id", None),
+            args=(event, violations),
+            order=order,
+        )
+
+    def notify_reminder(self, order: DelegationOrder, reminder: dict) -> list[dict]:
+        return self._dispatch(
+            method="notify_reminder",
+            kind="trip_reminder",
+            user_id=getattr(order, "user_id", None),
+            args=(reminder,),
+            order=order,
+        )
+
+    def notify_payment_change(self, order: DelegationOrder, info: dict) -> list[dict]:
+        return self._dispatch(
+            method="notify_payment_change",
+            kind="payment_change",
+            user_id=getattr(order, "user_id", None),
+            args=(info,),
+            order=order,
+        )
+
+    def notify_daily_brief(self, user_id: str, brief: dict) -> list[dict]:
+        """AI 守候日报：不经过免打扰/外部静默开关（由业务层控制调用时机）。"""
+        return self._dispatch(
+            method="notify_daily_brief",
+            kind="daily_brief",
+            user_id=user_id,
+            args=(user_id, brief),
+            order=None,
+        )
+
+
+__all__ = ["LoggingNotifier", "MultiNotifier", "Notifier"]

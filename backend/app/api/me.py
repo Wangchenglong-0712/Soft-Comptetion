@@ -136,19 +136,78 @@ NOTIFY_CHANNEL_LABELS = {
 }
 
 
+def _notification_fallback(rt: Runtime, user_id: str) -> dict:
+    """依据最近每通道投递结果判断回退/降级状态（只用聚合结果，不含密钥）。"""
+    channel_names = list(rt.notify_channels)
+    external = [name for name in channel_names if name != "ws"]
+    latest = rt.notification_events.latest_by_channel(user_id)
+    if not external:
+        return {
+            "state": "no_external",
+            "degraded": True,
+            "fallback_used": False,
+            "failed_channels": [],
+            "ok_channels": [],
+            "advice": "未配置外部通知通道：页面关闭后无法送达，请配置 Web Push/企业微信/钉钉/Bark/Webhook。",
+        }
+    recorded = [(name, latest[name]) for name in external if name in latest]
+    if not recorded:
+        return {
+            "state": "unverified",
+            "degraded": False,
+            "fallback_used": False,
+            "failed_channels": [],
+            "ok_channels": [],
+            "advice": "已配置外部通知通道但暂无投递记录，可点「发送测试通知」验证真实到达。",
+        }
+    ok_channels = [name for name, event in recorded if event.get("ok")]
+    failed_channels = [name for name, event in recorded if not event.get("ok")]
+    if ok_channels and failed_channels:
+        return {
+            "state": "partial_fallback",
+            "degraded": False,
+            "fallback_used": True,
+            "failed_channels": failed_channels,
+            "ok_channels": ok_channels,
+            "advice": (
+                f"最近投递部分通道失败（{'、'.join(failed_channels)}），"
+                f"已由其他通道接管（{'、'.join(ok_channels)}）。"
+            ),
+        }
+    if failed_channels and not ok_channels:
+        return {
+            "state": "all_failed",
+            "degraded": True,
+            "fallback_used": True,
+            "failed_channels": failed_channels,
+            "ok_channels": [],
+            "advice": "最近一次外部通道全部失败，已回退站内实时提醒（仅页面打开时可见）；请检查各通道配置。",
+        }
+    return {
+        "state": "ok",
+        "degraded": False,
+        "fallback_used": False,
+        "failed_channels": [],
+        "ok_channels": ok_channels,
+        "advice": "外部通知通道最近投递正常。",
+    }
+
+
 @router.get("/notifications/status")
 def notification_channels_status(
     auth: AuthContext = Depends(get_auth), rt: Runtime = Depends(get_runtime)
 ) -> dict:
-    """列出当前部署已启用的通知通道（不含任何密钥/URL）与当前身份的订阅情况。"""
+    """列出当前启用通道、当前身份订阅情况、最近每通道投递结果与回退/降级建议。"""
     if not auth.authenticated or not auth.user_id:
         raise HTTPException(status_code=401, detail="需要用户凭证")
+    latest = rt.notification_events.latest_by_channel(auth.user_id)
     channels: list[dict] = []
     for name in rt.notify_channels:
         item: dict = {
             "channel": name,
             "label": NOTIFY_CHANNEL_LABELS.get(name, name),
             "testable": name != "ws" and hasattr(rt.notify_channels[name], "send_test"),
+            "last_event": latest.get(name),
         }
         if name == "web_push":
             item["subscriptions"] = len(rt.web_push.list_for_user(auth.user_id))
@@ -157,6 +216,7 @@ def notification_channels_status(
         "channels": channels,
         "external_count": sum(1 for item in channels if item["channel"] != "ws"),
         "rate_limit_per_minute": 6,
+        "fallback": _notification_fallback(rt, auth.user_id),
     }
 
 
@@ -166,7 +226,7 @@ def test_notification_channels(
     auth: AuthContext = Depends(get_auth),
     rt: Runtime = Depends(get_runtime),
 ) -> dict:
-    """向当前身份逐个外部通道发送测试消息，返回每个通道的真实投递结果（不写 outbox）。"""
+    """向当前身份逐个外部通道发送测试消息，返回每通道真实结果并记录最近投递状态。"""
     if not auth.authenticated or not auth.user_id:
         raise HTTPException(status_code=401, detail="需要用户凭证")
     enforce_rate_limit(request, rt, "notify_test", limit=6)
@@ -184,13 +244,21 @@ def test_notification_channels(
                 ok, error = sender()
         except Exception as exc:  # noqa: BLE001  # 单通道异常不影响其他通道结果
             ok, error = False, str(exc)[:200]
+        error_text = None if ok else (error or "发送失败")
         results.append(
             {
                 "channel": name,
                 "label": NOTIFY_CHANNEL_LABELS.get(name, name),
                 "ok": bool(ok),
-                "error": None if ok else (error or "发送失败"),
+                "error": error_text,
             }
+        )
+        rt.notification_events.record(
+            user_id=auth.user_id,
+            channel=name,
+            kind="channel_test",
+            ok=bool(ok),
+            error=error_text,
         )
     hint = None
     if not results:
@@ -204,6 +272,7 @@ def test_notification_channels(
         "channel_count": len(results),
         "any_ok": any(item["ok"] for item in results),
         "hint": hint,
+        "fallback": _notification_fallback(rt, auth.user_id),
     }
 
 
