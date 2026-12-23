@@ -516,9 +516,13 @@ onUnmounted(() => {
     </header>
 
     <section class="ops-bar">
-      <span class="ops-label">运维工具</span>
+      <span class="ops-label">快捷操作</span>
       <div class="ops-btns">
-        <button class="chip-btn accent" @click="pollRealFlights">真实巡检（飞猪）</button>
+        <button
+          class="chip-btn accent"
+          title="立即查询当前所有真实委托航线的最新飞猪价格（后台也会定期自动巡检）"
+          @click="pollRealFlights"
+        >立即巡检真实票价</button>
       </div>
     </section>
 
