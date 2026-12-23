@@ -63,6 +63,10 @@ def main(argv: list[str] | None = None) -> int:
             name: {"passed": data["passed"], "total": data["total"], "accuracy": data["accuracy"]}
             for name, data in result["suites"].items()
         },
+        "splits": {
+            name: {"passed": data["passed"], "total": data["total"], "accuracy": data["accuracy"]}
+            for name, data in (result.get("splits") or {}).items()
+        },
     }
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     if result["accuracy"] < float(args.min_accuracy):

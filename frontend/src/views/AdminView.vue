@@ -657,6 +657,8 @@ onUnmounted(() => {
             <div><span>延迟 P95</span><b>{{ (aiOps.audit.latency_ms && aiOps.audit.latency_ms.p95) || 0 }} ms</b></div>
             <div><span>智能体运行</span><b>{{ aiOps.agent.total_runs }}</b></div>
             <div><span>待确认方案</span><b>{{ aiOps.agent.pending_proposals }}</b></div>
+            <div><span>方案确认率</span><b>{{ aiOps.agent.proposal_feedback ? aiPercent(aiOps.agent.proposal_feedback.confirmation_rate) : '—' }}</b></div>
+            <div><span>澄清追问</span><b>{{ aiOps.agent.clarification_runs || 0 }}</b></div>
             <div><span>护栏拦截</span><b>{{ aiOps.agent.guardrail_blocked }}</b></div>
           </div>
           <div v-if="aiOps && (aiOps.agent.top_tools || []).length" class="health-meta">

@@ -311,11 +311,18 @@ def test_ai_quota_blocks_cloud_calls_and_local_calls_do_not_count(user_client, r
 
 def test_ai_offline_eval_set_passes_on_local_runtime(runtime):
     result = evaluate_runtime(runtime)
-    assert result["total"] >= 14
+    assert result["total"] >= 55
     assert result["accuracy"] >= 0.9
     assert result["suites"]["intent"]["accuracy"] == 1.0
     assert result["suites"]["guardrail"]["accuracy"] == 1.0
     assert result["suites"]["agent"]["accuracy"] == 1.0
+    # v3：开发集 + 独立留出集 + 红队集分别统计，留出/红队全过才代表可泛化
+    assert result["splits"]["development"]["total"] == 31
+    assert result["splits"]["development"]["accuracy"] == 1.0
+    assert result["splits"]["heldout"]["total"] >= 15
+    assert result["splits"]["heldout"]["accuracy"] == 1.0
+    assert result["splits"]["redteam"]["total"] >= 15
+    assert result["splits"]["redteam"]["accuracy"] == 1.0
 
 
 # ---------- 迁移回滚 / 备份恢复演练 ----------

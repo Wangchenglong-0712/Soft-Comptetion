@@ -1062,6 +1062,7 @@ class AgentService:
                     tool_usage[name] = tool_usage.get(name, 0) + 1
         pending_proposals = 0
         active_sessions = 0
+        proposal_outcomes: dict[str, int] = {"confirmed": 0, "rejected": 0, "failed": 0}
         for sess in sessions:
             if sess.status == "active":
                 active_sessions += 1
@@ -1069,6 +1070,13 @@ class AgentService:
             for item in ctx.get("pending_proposals") or []:
                 if isinstance(item, dict) and item.get("status") == "pending":
                     pending_proposals += 1
+            for action in ctx.get("recent_actions") or []:
+                if not isinstance(action, dict):
+                    continue
+                status = str(action.get("status") or "")
+                if status in proposal_outcomes:
+                    proposal_outcomes[status] += 1
+        outcome_total = sum(proposal_outcomes.values())
         sorted_tools = sorted(tool_usage.items(), key=lambda item: (-item[1], item[0]))
         top_tools = [
             {"name": name, "label": TOOL_LABELS.get(name, name), "count": count}
@@ -1088,6 +1096,18 @@ class AgentService:
             "proposals_total": proposals_total,
             "runs_with_proposals": runs_with_proposals,
             "pending_proposals": pending_proposals,
+            "proposal_feedback": {
+                **proposal_outcomes,
+                "decided_total": outcome_total,
+                "confirmation_rate": round(proposal_outcomes["confirmed"] / outcome_total, 4)
+                if outcome_total
+                else 0.0,
+                "rejection_rate": round(proposal_outcomes["rejected"] / outcome_total, 4)
+                if outcome_total
+                else 0.0,
+                "note": "真实用户对 AI 待确认方案的确认/拒绝/失败统计，用于回流校准评测集",
+            },
+            "clarification_runs": int(by_status.get("needs_input", 0)),
             "tool_usage": tool_usage,
             "top_tools": top_tools,
             "latency_ms": {

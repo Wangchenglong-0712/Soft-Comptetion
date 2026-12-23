@@ -29,6 +29,7 @@ logger = logging.getLogger(__name__)
 _NUM_CN = {"一": 1, "两": 2, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
 _WEEKDAY_KEYS = "一二三四五六天日"  # index % 7 == date.weekday()
 _DT_FORMATS = ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d")
+_RE_ISO_DATE = re.compile(r"(?<!\d)(20\d{2})-(\d{1,2})-(\d{1,2})(?!\d)")
 
 # 航司简称（与 FlyAI 返回的 marketingTransportName 对齐）
 _AIRLINE_ALIASES = (
@@ -153,13 +154,21 @@ def _extract_route(text: str) -> str | None:
     cleaned = re.sub(r"大后天|后天|后晚|明天|明晚|明早|明日", " ", cleaned)
     cleaned = re.sub(r"(10|[1-9]|[一两二三四五六七八九])天[后以]", " ", cleaned)
     cleaned = re.sub(r"(帮我|麻烦|我?想?)(蹲|盯|抢)", " ", cleaned)
-    cleaned = re.sub(r"下周|本周|这周", " ", cleaned)
+    cleaned = re.sub(r"下周|本周|这周|(?:下|这|本)个?月", " ", cleaned)
 
     m = re.search(
         r"([\u4e00-\u9fa5]{2,6}?)(?:到|至|飞往?|→|->|—|-)([\u4e00-\u9fa5]{2,6}?)"
         r"(?:的)?(?:特价|直飞|中转|晚班|早班|午班|往返|双程|来回)?的?(?:机票|航班)",
         cleaned,
     )
+    if not m:
+        # 没有“机票/航班”后缀时，仍识别「福州飞成都的往返/预算…」等常见口语说法
+        m = re.search(
+            r"([\u4e00-\u9fa5]{2,6}?)(?:到|至|飞往?|→|->|—|-)([\u4e00-\u9fa5]{2,6}?)"
+            r"(?:的)?(?:往返|双程|来回|特价|直飞|中转|晚班|早班|午班|预算|经济舱|商务舱|头等舱|"
+            r"两张|一张|[0-9一二三四五六七八九十]+张)",
+            cleaned,
+        )
     if not m:
         return None
     origin, dest = m.group(1), m.group(2)
@@ -321,10 +330,12 @@ class OrderParser:
     def _parse_via_rules(self, text: str) -> ParsedOrderSpec:
         today = self._now_fn().date()
 
-        # 类别
+        # 类别（「往返/双程/来回 + 航线」也按机票处理，不必出现“机票”二字）
         if any(k in text for k in ("火锅", "餐厅", "空位", "桌", "位子", "店")):
             category = OrderCategory.RESTAURANT
-        elif any(k in text for k in ("机票", "航班", "飞机")):
+        elif any(k in text for k in ("机票", "航班", "飞机")) or (
+            any(k in text for k in ("往返", "双程", "来回")) and _extract_route(text)
+        ):
             category = OrderCategory.FLIGHT
         else:
             category = OrderCategory.TICKET
@@ -430,7 +441,13 @@ class OrderParser:
 
     @staticmethod
     def _resolve_date(text: str, today: date) -> str | None:
-        """条件日期解析：周X → 明天/后天/X天后 → X月X日；都没有返回 None。"""
+        """条件日期解析：ISO 日期（2027-02-14）→ 周X → 明天/后天/X天后 → X月X日；都没有返回 None。"""
+        iso = _RE_ISO_DATE.search(str(text or ""))
+        if iso:
+            try:
+                return date(int(iso.group(1)), int(iso.group(2)), int(iso.group(3))).isoformat()
+            except ValueError:
+                pass
         wm = OrderParser._RE_WEEKDAY.search(text)
         if wm:
             weekday = _WEEKDAY_KEYS.index(wm.group(1)) % 7

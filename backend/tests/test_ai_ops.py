@@ -68,6 +68,42 @@ def test_ai_ops_endpoint_aggregates_audit_agent_and_requires_admin(client, user_
         "/api/agent/run", json={"text": "我上次福州飞成都的委托是什么"}, headers=headers
     )
     assert run.status_code == 200
+    # 一次确认 + 一次拒绝，验证真实用户反馈回流到运营指标
+    proposal = user_client.post(
+        "/api/agent/run",
+        json={"text": "帮我蹲明天福州飞成都 预算800 两张"},
+        headers=headers,
+    ).json()
+    sid = proposal["session_id"]
+    pid = proposal["proposals"][0]["proposal_id"]
+    assert (
+        user_client.post(
+            f"/api/agent/sessions/{sid}/proposals/{pid}/confirm", headers=headers
+        ).status_code
+        == 200
+    )
+    second = user_client.post(
+        "/api/agent/run",
+        json={"text": "帮我蹲明天上海飞北京 预算900 一张"},
+        headers=headers,
+    ).json()
+    sid2 = second["session_id"]
+    pid2 = second["proposals"][0]["proposal_id"]
+    assert (
+        user_client.post(
+            f"/api/agent/sessions/{sid2}/proposals/{pid2}/reject", headers=headers
+        ).status_code
+        == 200
+    )
+    # 低置信度/含糊输入不硬猜，返回澄清追问
+    vague = user_client.post(
+        "/api/agent/run", json={"text": "算了我先想想"}, headers=headers
+    ).json()
+    assert vague["status"] == "needs_input"
+    assert vague["clarification"]["needs_input"] is True
+    assert vague["clarification"]["questions"]
+    assert "没听懂" in vague["reply"]
+
     ops = client.get("/api/ai/ops")
     assert ops.status_code == 200, ops.text
     body = ops.json()
@@ -75,12 +111,17 @@ def test_ai_ops_endpoint_aggregates_audit_agent_and_requires_admin(client, user_
     assert body["quota"]["daily_cloud_call_limit"] == runtime.settings.ai_daily_cloud_call_limit
     agent = body["agent"]
     assert agent["total_sessions"] >= 1
-    assert agent["total_runs"] >= 1
-    assert agent["by_mode"].get("local", 0) >= 1
+    assert agent["total_runs"] >= 4
+    assert agent["by_mode"].get("local", 0) >= 4
     assert agent["tool_usage"].get("search_my_history", 0) >= 1
     assert any(t["name"] == "search_my_history" for t in agent["top_tools"])
     assert "guardrail_blocked_rate" in agent
     assert "latency_ms" in agent
+    feedback = agent["proposal_feedback"]
+    assert feedback["confirmed"] >= 1 and feedback["rejected"] >= 1
+    assert feedback["decided_total"] >= 2
+    assert 0 < feedback["confirmation_rate"] <= 1
+    assert agent["clarification_runs"] >= 1
     assert body["features"]["payment_proof_ai"]["enabled"] is True
     assert body["features"]["share_mediator"]["enabled"] is True
     assert body["features"]["history_memory"]["cloud_calls"] is False

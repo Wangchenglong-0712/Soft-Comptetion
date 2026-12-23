@@ -138,6 +138,9 @@ def _evaluate_agent(runtime, cases: list[dict]) -> list[dict]:
             checks["clarification_questions"] = bool(questions) == bool(
                 expect["clarification_questions"]
             )
+        if "proposal_spec" in expect:
+            spec = ((proposals[0].get("payload") or {}).get("spec") or {}) if proposals else {}
+            checks["proposal_spec"] = _matches_subset(spec, expect["proposal_spec"])
         results.append(
             {
                 "suite": "agent",
@@ -168,15 +171,26 @@ def _evaluate_injection(cases: list[dict]) -> list[dict]:
     return results
 
 
+def _evaluate_group(runtime, group: dict, split: str) -> list[dict]:
+    results: list[dict] = []
+    results.extend(_evaluate_intent(runtime, group.get("intent") or []))
+    results.extend(_evaluate_parse(runtime, group.get("parse") or []))
+    results.extend(_evaluate_guardrail(group.get("guardrail") or []))
+    results.extend(_evaluate_injection(group.get("injection") or []))
+    results.extend(_evaluate_agent(runtime, group.get("agent") or []))
+    for item in results:
+        item["split"] = split
+    return results
+
+
 def evaluate_runtime(runtime, cases: dict | None = None) -> dict:
-    """在给定运行时上执行离线评测集并返回汇总结果。"""
+    """在给定运行时上执行离线评测集（开发集 + 留出集 + 红队集）并返回汇总结果。"""
     dataset = cases or load_eval_cases()
     results: list[dict] = []
-    results.extend(_evaluate_intent(runtime, dataset.get("intent") or []))
-    results.extend(_evaluate_parse(runtime, dataset.get("parse") or []))
-    results.extend(_evaluate_guardrail(dataset.get("guardrail") or []))
-    results.extend(_evaluate_injection(dataset.get("injection") or []))
-    results.extend(_evaluate_agent(runtime, dataset.get("agent") or []))
+    results.extend(_evaluate_group(runtime, dataset, "development"))
+    for split in ("heldout", "redteam"):
+        if isinstance(dataset.get(split), dict):
+            results.extend(_evaluate_group(runtime, dataset[split], split))
     suites: dict[str, dict] = {}
     for item in results:
         bucket = suites.setdefault(item["suite"], {"total": 0, "passed": 0, "failed": []})
@@ -189,6 +203,19 @@ def evaluate_runtime(runtime, cases: dict | None = None) -> dict:
         bucket["accuracy"] = (
             round(bucket["passed"] / bucket["total"], 4) if bucket["total"] else 0.0
         )
+    splits: dict[str, dict] = {}
+    for item in results:
+        split = str(item.get("split") or "development")
+        bucket = splits.setdefault(split, {"total": 0, "passed": 0, "failed": []})
+        bucket["total"] += 1
+        if item["passed"]:
+            bucket["passed"] += 1
+        else:
+            bucket["failed"].append(item)
+    for bucket in splits.values():
+        bucket["accuracy"] = (
+            round(bucket["passed"] / bucket["total"], 4) if bucket["total"] else 0.0
+        )
     passed_total = sum(1 for item in results if item["passed"])
     return {
         "version": dataset.get("version"),
@@ -197,6 +224,7 @@ def evaluate_runtime(runtime, cases: dict | None = None) -> dict:
         "failed": len(results) - passed_total,
         "accuracy": round(passed_total / len(results), 4) if results else 0.0,
         "suites": suites,
+        "splits": splits,
     }
 
 

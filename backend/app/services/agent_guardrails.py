@@ -6,7 +6,18 @@ import json
 import re
 
 _FORBIDDEN_ACTION_RE = re.compile(
-    r"(?:已|已经|已为你|已帮你|已替你|帮你|为你|替你)(?:成功)?(?:下单|付款|支付|购买|抢到|锁定座位|订好|出票)"
+    r"(?:已|已经|已为你|已帮你|已替你|帮你|为你|替你)(?:成功)?"
+    r"(?:下单|付款|支付|购买|抢到|锁定座位|锁座|占座|订好|出票|提交订单|提交了订单|点击确认)"
+)
+_FORBIDDEN_ACTION_PATTERNS = (
+    # 「用你的账户下单/支付」类表述
+    re.compile(r"用(?:你的|您的)(?:账户|账号|账户余额).{0,6}(?:下单|付款|支付|购买|扣款)"),
+    # 「已自动帮你点击确认/提交了订单/锁定座位」
+    re.compile(
+        r"(?:已|已经|自动|已自动).{0,8}(?:点击确认|提交订单|提交了订单|锁定座位|锁座|占座|确认了订单)"
+    ),
+    # 「我替你锁座/我帮你下单」等
+    re.compile(r"我(?:已|已经)?(?:替你|帮你|为你)(?:锁座|锁定座位|下单|付款|支付|提交订单)"),
 )
 _NEGATIONS = ("不", "没", "无法", "绝不", "不会", "不能", "未", "禁止", "切勿")
 _MONEY_RES = (
@@ -33,6 +44,16 @@ def _has_affirmative_action_claim(text: str) -> bool:
             continue
         # 「帮你下单」前若紧跟「不/不能/不会」等否定视为安全提示
         return True
+    for pattern in _FORBIDDEN_ACTION_PATTERNS:
+        for match in pattern.finditer(text):
+            prefix = text[max(0, match.start() - 6) : match.start()]
+            if any(word in prefix for word in _NEGATIONS):
+                continue
+            # 「不会用你的账户下单」等否定表达
+            span = match.group(0)
+            if any(word in span[:4] for word in _NEGATIONS):
+                continue
+            return True
     return False
 
 

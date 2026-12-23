@@ -401,9 +401,10 @@ class LocalAgentPlanner:
             *,
             status: str = "completed",
             needs_input: bool = False,
+            questions: list[str] | None = None,
         ) -> dict:
             self._engine.record_final(state, reply)
-            return {
+            result = {
                 "reply": reply,
                 "status": status,
                 "mode": "local",
@@ -413,6 +414,9 @@ class LocalAgentPlanner:
                 "needs_input": needs_input,
                 "intent": intent_label,
             }
+            if questions:
+                result["questions"] = questions
+            return result
 
         def extract_order_id() -> int | None:
             match = _ORDER_ID_RE.search(text)
@@ -856,13 +860,24 @@ class LocalAgentPlanner:
             ok, data = call("list_orders", {"limit": 8})
             if ok:
                 return finish(_format_orders_reply(data.get("orders") or []))
-        return finish(
-            "没听懂你的意思。可以试试：\n"
+        # 低置信度 / 无法归类：不硬猜，返回澄清问题（保留“没听懂”提示兼容旧文案）
+        question_bank = [
+            "你是想让我帮你盯机票、查委托，还是查看行程/时机预测？",
+            "如果是盯机票，请补充航线和日期（例：帮我蹲 明天福州飞成都 预算800 两张）",
+        ]
+        reply = (
+            "没听懂你的意思（意图置信度较低，我不硬猜）。可以试试：\n"
             "· 我的委托\n"
             "· 预测一下我这张委托的时机\n"
             "· 帮我蹲 明天福州飞成都 预算800 两张\n"
             "· 帮我把预算改成 700\n"
             "· 看看我的行程和出行清单"
+        )
+        return finish(
+            reply,
+            status="needs_input",
+            needs_input=True,
+            questions=question_bank,
         )
 
 
