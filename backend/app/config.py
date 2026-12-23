@@ -119,6 +119,9 @@ class Settings(BaseSettings):
     ai_agent_history_turns: int = Field(default=6, ge=0, le=30)
     ai_agent_max_text_chars: int = Field(default=1000, ge=50, le=4000)
     ai_agent_max_pending_proposals: int = Field(default=8, ge=1, le=30)
+    # AI 主动守候日报（Ambient AI）：每日到点后为有活跃委托的用户生成一份有事实依据的简报
+    ai_daily_brief_enabled: bool = True
+    ai_daily_brief_hour: int = Field(default=8, ge=0, le=23)
 
     # 决策卡确认窗口（分钟）：超时自动释放回蹲守，不确认绝不乱买
     card_confirm_window_minutes: int = Field(default=15, ge=1, le=1440)

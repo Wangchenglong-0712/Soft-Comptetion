@@ -29,6 +29,7 @@ from app.models import (
     AIInvocation,
     ChannelBindCode,
     ChannelBinding,
+    DailyBrief,
     DecisionCard,
     DeferredEvent,
     DelegationOrder,
@@ -717,6 +718,13 @@ class AuditChainService:
                     .order_by(AgentRun.id.asc())
                 ).all()
             )
+            daily_briefs = list(
+                session.scalars(
+                    select(DailyBrief)
+                    .where(DailyBrief.user_id == user_id)
+                    .order_by(DailyBrief.id.asc())
+                ).all()
+            )
             for order_id in order_ids:
                 verifications.append(
                     _verify_in_session(
@@ -923,6 +931,16 @@ class AuditChainService:
                     }
                     for item in agent_runs
                 ],
+                "daily_briefs": [
+                    {
+                        "id": item.id,
+                        "brief_date": item.brief_date,
+                        "source": item.source,
+                        "payload": item.payload or {},
+                        "created_at": _dt(item.created_at),
+                    }
+                    for item in daily_briefs
+                ],
             }
             verification = {
                 "valid": all(item["valid"] for item in verifications),
@@ -1108,6 +1126,11 @@ class AuditChainService:
                 .execution_options(synchronize_session=False)
             )
             session.execute(
+                delete(DailyBrief)
+                .where(DailyBrief.user_id.in_(ids))
+                .execution_options(synchronize_session=False)
+            )
+            session.execute(
                 delete(NotificationDelivery)
                 .where(NotificationDelivery.user_id.in_(ids))
                 .execution_options(synchronize_session=False)
@@ -1164,6 +1187,7 @@ class AuditChainService:
                 "reminders": 0,
                 "trip_reminder_dispatches": 0,
                 "insight_reports": 0,
+                "daily_briefs": 0,
                 "preferences": 0,
                 "trip_plans": 0,
                 "channel_bindings": 0,
@@ -1455,6 +1479,19 @@ class AuditChainService:
                         session.delete(deferred)
                         deferred_removed += 1
             counts["deferred_events"] = deferred_removed
+            counts["daily_briefs"] = int(
+                session.scalar(
+                    select(func.count())
+                    .select_from(DailyBrief)
+                    .where(DailyBrief.user_id == user_id)
+                )
+                or 0
+            )
+            session.execute(
+                delete(DailyBrief)
+                .where(DailyBrief.user_id == user_id)
+                .execution_options(synchronize_session=False)
+            )
             session.delete(user)
             session.flush()
 

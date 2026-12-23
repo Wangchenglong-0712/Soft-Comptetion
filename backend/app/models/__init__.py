@@ -5,6 +5,7 @@ from .ai_invocation import AIInvocation
 from .audit_chain import ReceiptAuditChain, ReceiptAuditState
 from .base import Base
 from .channel_binding import ChannelBindCode, ChannelBinding
+from .daily_brief import DailyBrief
 from .decision_card import DecisionCard
 from .deferred_event import DeferredEvent
 from .delegation_order import DelegationOrder
@@ -58,6 +59,7 @@ __all__ = [
     "OrderMemberVote",
     "ChannelBinding",
     "ChannelBindCode",
+    "DailyBrief",
     "FlightReminder",
     "TripReminderDispatch",
     "WebPushKey",

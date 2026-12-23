@@ -35,6 +35,9 @@ class LoggingNotifier:
     def notify_payment_change(self, order: DelegationOrder, info: dict) -> None:
         logger.info("待付款状态变化提醒: order=%s %s", order.target, info.get("message"))
 
+    def notify_daily_brief(self, user_id: str, brief: dict) -> None:
+        logger.info("AI 守候简报待推送: user=%s %s", user_id, brief.get("headline"))
+
 
 class MultiNotifier:
     """按顺序扇出到多个通知通道；单个通道抛错只记日志，不影响其余通道与主链路。"""
@@ -91,3 +94,14 @@ class MultiNotifier:
                 fn(order, info)
             except Exception:  # noqa: BLE001
                 logger.exception("通知通道异常（忽略）: %r", notifier)
+
+    def notify_daily_brief(self, user_id: str, brief: dict) -> None:
+        """AI 守候简报按用户扇出到全部通道（不依赖单条委托；各通道故障互不影响）。"""
+        for notifier in self._notifiers:
+            fn = getattr(notifier, "notify_daily_brief", None)
+            if fn is None:
+                continue
+            try:
+                fn(user_id, brief)
+            except Exception:  # noqa: BLE001
+                logger.exception("每日简报通知通道异常（忽略）: %r", notifier)

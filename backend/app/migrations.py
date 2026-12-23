@@ -230,6 +230,36 @@ def _migrate_user_ai_settings(conn: Connection) -> None:
     )
 
 
+def _migrate_daily_briefs(conn: Connection) -> None:
+    """0017：AI 主动守候日报（同一用户同一本地日期唯一；新库已由模型建表，幂等）。"""
+    conn.execute(
+        text(
+            "CREATE TABLE IF NOT EXISTS daily_briefs ("
+            "id INTEGER PRIMARY KEY, "
+            "user_id VARCHAR(64) NOT NULL, "
+            "brief_date VARCHAR(16) NOT NULL, "
+            "source VARCHAR(32) NOT NULL DEFAULT 'local_model', "
+            "payload JSON NOT NULL, "
+            "created_at DATETIME, "
+            "CONSTRAINT uq_daily_briefs_user_date UNIQUE (user_id, brief_date))"
+        )
+    )
+    conn.execute(
+        text(
+            "CREATE INDEX IF NOT EXISTS ix_daily_briefs_user_id ON daily_briefs (user_id)"
+        )
+    )
+    conn.execute(
+        text(
+            "CREATE INDEX IF NOT EXISTS ix_daily_briefs_created_at ON daily_briefs (created_at)"
+        )
+    )
+
+
+def _revert_daily_briefs(conn: Connection) -> None:
+    _drop_table_if_exists(conn, "daily_briefs")
+
+
 def _migrate_web_push_tables(conn: Connection) -> None:
     """0016：Web Push 订阅表与自托管演示 VAPID 密钥表（新库已由模型建表，幂等）。"""
     conn.execute(
@@ -437,6 +467,12 @@ MIGRATIONS: tuple[Migration, ...] = (
         name="web push subscriptions and self-hosted VAPID key storage",
         apply=_migrate_web_push_tables,
         revert=_revert_web_push_tables,
+    ),
+    Migration(
+        version="0017_daily_briefs",
+        name="ai daily brief per user and local date",
+        apply=_migrate_daily_briefs,
+        revert=_revert_daily_briefs,
     ),
 )
 

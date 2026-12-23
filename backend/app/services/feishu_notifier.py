@@ -192,6 +192,18 @@ class FeishuAppNotifier:
     def notify_blocked(self, order: DelegationOrder, event: dict, violations: list[str]) -> None:
         return None
 
+    def notify_daily_brief(self, user_id: str, brief: dict) -> bool:
+        lines = [f"【望航 · {brief.get('headline') or '今日守候简报'}】", str(brief.get("summary") or "")]
+        for item in (brief.get("orders") or [])[:5]:
+            note = item.get("ai_note") or item.get("suggestion")
+            if note:
+                lines.append(f"· #{item.get('order_id')} {item.get('target')}：{note}")
+        suggestions = brief.get("suggestions") or []
+        if suggestions:
+            lines.append("建议：" + "；".join(str(s) for s in suggestions[:3]))
+        lines.append("（AI 只给建议，关键操作需你本人确认；不代付、不自动下单）")
+        return self._send(user_id, "\n".join(lines), kind="daily_brief")
+
     is_in_app = False
 
 

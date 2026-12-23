@@ -84,6 +84,29 @@ test('DecisionCardItem renders price breakdown, reasons and confirm controls', a
   assert.match(html, /不要了/)
 })
 
+test('DailyBriefCard renders brief summary, suggestions and source label', async () => {
+  const html = await renderComponent('DailyBriefCard.vue', {
+    brief: {
+      headline: '今日守候简报 · 1 个进行中的委托',
+      summary: '你当前有 1 个进行中的委托（福州-成都）。',
+      generated_at_local: '2026-12-23 08:00',
+      source: 'cloud_llm',
+      orders: [
+        { order_id: 7, target: '福州-成都', status_label: '蹲守中', suggestion: '继续观察价格趋势' },
+      ],
+      suggestions: ['保持当前条件继续蹲守'],
+      disclaimer: 'AI 不代付',
+    },
+  })
+  assert.match(html, /AI 守候简报/)
+  assert.match(html, /今日守候简报 · 1 个进行中的委托/)
+  assert.match(html, /#7 福州-成都/)
+  assert.match(html, /云端 AI 叙述/)
+  assert.match(html, /保持当前条件继续蹲守/)
+  const empty = await renderComponent('DailyBriefCard.vue', { brief: null })
+  assert.match(empty, /生成简报/)
+})
+
 test('UserDataSheet renders accessible dialog, Web Push block, recovery rotation and AI policy', async () => {
   const html = await renderComponent('UserDataSheet.vue', {
     aiPolicy: { cloud_ai_enabled: true },

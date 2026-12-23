@@ -42,6 +42,7 @@ def ai_status(rt: Runtime = Depends(get_runtime)) -> dict:
         "shared_delegation_enabled": bool(rt.settings.ai_shared_delegation_enabled),
         "weather_available": bool(rt.settings.gaode_api_key),
         "payment_proof_ai": rt.payment_proof.status(),
+        "daily_brief": rt.daily_brief.status(),
         "feishu_bot_configured": bool(rt.feishu_client.configured),
         "feishu_inbound_enabled": True,
         "agent": {
@@ -65,6 +66,8 @@ def ai_status(rt: Runtime = Depends(get_runtime)) -> dict:
             "agent_tool_calling",
             "agent_human_confirmation",
             "payment_proof_ai_verify",
+            "daily_brief",
+            "payment_proof_ai",
         ],
     }
 
@@ -137,3 +140,51 @@ def my_ai_invocations(
         **rt.ai_audit.list_invocations(user_id=auth.user_id, limit=limit),
         "stats": rt.ai_audit.stats(user_id=auth.user_id),
     }
+
+
+def _brief_target_user(auth: AuthContext, user_id: str | None) -> str:
+    if auth.is_admin:
+        target = (user_id or "").strip()
+        if not target:
+            raise HTTPException(status_code=400, detail="管理员查看守候简报需指定 user_id")
+        return target
+    if not auth.authenticated or not auth.user_id:
+        raise HTTPException(status_code=401, detail="需要用户凭证")
+    if user_id and user_id != auth.user_id:
+        raise HTTPException(status_code=403, detail="只能查看自己的守候简报")
+    return auth.user_id
+
+
+@router.get("/daily-brief")
+def get_daily_brief(
+    user_id: str | None = None,
+    auth: AuthContext = Depends(get_auth),
+    rt: Runtime = Depends(get_runtime),
+) -> dict:
+    """用户端：读取最近一份 AI 主动守候简报（不存在时 brief 为 null）。"""
+    target = _brief_target_user(auth, user_id)
+    return {
+        "brief": rt.daily_brief.latest_for_user(target),
+        "schedule": rt.daily_brief.status(),
+    }
+
+
+@router.post("/daily-brief/generate")
+def generate_daily_brief(
+    request: Request,
+    user_id: str | None = None,
+    auth: AuthContext = Depends(get_auth),
+    rt: Runtime = Depends(get_runtime),
+) -> dict:
+    """用户端：立即生成/刷新今日守候简报（只读生成，不推送、不改单）。"""
+    target = _brief_target_user(auth, user_id)
+    enforce_rate_limit(request, rt, "llm", limit=rt.settings.llm_rate_limit_per_minute)
+    enforce_ai_quota(rt, target)
+    brief = rt.daily_brief.generate_for_user(target, force=True, persist=True, push=False)
+    if brief is None:
+        return {
+            "brief": None,
+            "message": "当前没有进行中的委托，暂时不需要守候简报",
+        }
+    rt.ws_notifier.notify_daily_brief(target, brief)
+    return {"brief": brief, "message": "已生成今日守候简报"}

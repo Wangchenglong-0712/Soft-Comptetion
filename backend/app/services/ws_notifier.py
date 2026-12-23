@@ -212,6 +212,10 @@ class WSNotifier:
             user_ids=self._recipients(order),
         )
 
+    def notify_daily_brief(self, user_id: str, brief: dict) -> None:
+        """AI 主动守候简报：只推送给该用户本人（管理员端不展示个人简报正文）。"""
+        self._push({"type": "daily_brief", "brief": brief}, user_ids=[user_id])
+
     def push_refresh_result(self, order_id: int, user_id: str, stats: dict) -> None:
         """定向查价在后台完成后的结果推送（管理员 + 订单所属用户）。"""
         self._push(

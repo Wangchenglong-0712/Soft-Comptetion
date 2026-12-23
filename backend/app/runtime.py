@@ -33,6 +33,7 @@ from app.services.ai_audit import AIAuditService
 from app.services.ai_policy import AIPolicyService
 from app.services.audit_chain import AuditChainService, configure_audit_hmac_key
 from app.services.channel_bot import ChannelBotService, FeishuClient
+from app.services.daily_brief import DailyBriefService
 from app.services.event_bus import EventBus
 from app.services.fare_probe_agent import FareProbeAgent
 from app.services.feishu_notifier import FeishuAppNotifier
@@ -114,6 +115,7 @@ class Runtime:
     shared_delegation: SharedDelegationService
     fare_probe: FareProbeAgent
     payment_proof: PaymentProofService
+    daily_brief: DailyBriefService
     channel_bot: ChannelBotService
     feishu_client: FeishuClient
     feishu_notifier: FeishuAppNotifier | None
@@ -340,6 +342,10 @@ def build_runtime(
         except Exception:  # noqa: BLE001  # 等待洞察失败不影响清扫结果
             logger.exception("等待洞察自动触发异常（忽略）")
         try:
+            daily_brief.tick()
+        except Exception:  # noqa: BLE001  # 每日简报失败不影响清扫结果
+            logger.exception("AI 守候日报自动触发异常（忽略）")
+        try:
             outbox.retry_due(outbox_senders)
         except Exception:  # noqa: BLE001  # 通知重试失败不影响清扫结果
             logger.exception("通知 outbox 重试异常（忽略）")
@@ -484,6 +490,15 @@ def build_runtime(
         price_basis=price_basis,
         local_engine=local_ai,
     )
+    daily_brief = DailyBriefService(
+        session_factory,
+        settings,
+        notifier=notifier,
+        forecast=forecast,
+        llm=llm,
+        audit=ai_audit,
+        ai_policy=ai_policy,
+    )
     trip_planning = TripPlanningService(
         session_factory,
         settings,
@@ -584,6 +599,7 @@ def build_runtime(
         shared_delegation=shared_delegation,
         fare_probe=fare_probe,
         payment_proof=payment_proof,
+        daily_brief=daily_brief,
         channel_bot=channel_bot,
         feishu_client=feishu_client,
         feishu_notifier=feishu_notifier if feishu_client.configured else None,

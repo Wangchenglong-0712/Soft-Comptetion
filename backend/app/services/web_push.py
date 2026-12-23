@@ -450,6 +450,18 @@ class WebPushNotifier:
             },
         )
 
+    def notify_daily_brief(self, user_id: str, brief: dict) -> None:
+        summary = str(brief.get("summary") or "打开望航查看今日守候简报")
+        self._service.send_to_user(
+            user_id,
+            {
+                "title": str(brief.get("headline") or "望航 · 今日守候简报")[:80],
+                "body": summary[:160],
+                "tag": f"daily-brief-{brief.get('brief_date') or 'today'}",
+                "data": {"type": "daily_brief", "url": "/u"},
+            },
+        )
+
 
 __all__ = [
     "WebPushNotifier",

@@ -336,6 +336,8 @@ export const api = {
   // ---- AI+ 能力（P1/P2） ----
   aiStatus: () => request('/ai/status'),
   aiDraft: (payload) => request('/ai/draft', userOpt({ method: 'POST', body: payload })),
+  dailyBrief: () => request('/ai/daily-brief', userOpt()),
+  generateDailyBrief: () => request('/ai/daily-brief/generate', userOpt({ method: 'POST' })),
   myAiInvocations: (limit = 30) => request(`/ai/me/invocations?limit=${limit}`, userOpt()),
   aiInvocations: (limit = 50) => request(`/ai/invocations?limit=${limit}`),
   aiStats: () => request('/ai/stats'),

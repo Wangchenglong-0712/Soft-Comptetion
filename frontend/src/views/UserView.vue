@@ -8,6 +8,7 @@ import UserOrderCard from '../components/UserOrderCard.vue'
 import UserManualSheet from '../components/UserManualSheet.vue'
 import UserDataSheet from '../components/UserDataSheet.vue'
 import AgentChatSheet from '../components/AgentChatSheet.vue'
+import DailyBriefCard from '../components/DailyBriefCard.vue'
 import NewOrderSheet from '../components/NewOrderSheet.vue'
 import AlternativesSheet from '../components/AlternativesSheet.vue'
 import ForecastSheet from '../components/ForecastSheet.vue'
@@ -230,6 +231,8 @@ const payOrderNos = reactive({})
 const payAmounts = reactive({})
 const proofAnalysis = reactive({})
 const proofAnalyzing = ref(null)
+const dailyBrief = ref(null)
+const dailyBriefBusy = ref(false)
 
 async function loadServiceStatus() {
   try {
@@ -464,6 +467,7 @@ async function refresh() {
     orders.value = o.orders
     cards.value = c.cards
     prefetchReminders(o.orders)
+    loadDailyBrief()
     if (expandedOrder.value) await loadReceipts(expandedOrder.value)
     if (expandedTrend.value) await loadTrend(expandedTrend.value)
   } catch {
@@ -1424,6 +1428,32 @@ async function onReject(card) {
   } catch (e) {
     showToast(e.message)
     await refresh()
+  }
+}
+
+/* ---------- AI 主动守候简报 ---------- */
+
+async function loadDailyBrief() {
+  try {
+    const res = await api.dailyBrief()
+    dailyBrief.value = (res && res.brief) || null
+  } catch {
+    /* 简报为增强能力，失败静默 */
+  }
+}
+
+async function generateDailyBrief() {
+  if (dailyBriefBusy.value) return
+  dailyBriefBusy.value = true
+  try {
+    const res = await api.generateDailyBrief()
+    dailyBrief.value = (res && res.brief) || null
+    if (res && res.brief) showToast('已生成今日守候简报')
+    else showToast((res && res.message) || '当前没有进行中的委托')
+  } catch (e) {
+    showToast(e.message || '生成守候简报失败')
+  } finally {
+    dailyBriefBusy.value = false
   }
 }
 
@@ -2447,6 +2477,12 @@ onMounted(async () => {
       if (r.order_id) await loadReminders(r.order_id, { force: true, silent: true })
       await refresh()
     }
+    if (msg.type === 'daily_brief') {
+      dailyBrief.value = msg.brief || dailyBrief.value
+      const headline = (msg.brief && msg.brief.headline) || '今日守候简报已生成'
+      notify('望航 · 今日守候简报', headline)
+      showToast(headline)
+    }
     if (msg.type === 'insight') {
       const report = msg.report || {}
       const orderId = msg.order_id || report.order_id
@@ -2553,6 +2589,12 @@ onUnmounted(() => {
       </span>
       <span class="trip-go">查看清单 ›</span>
     </button>
+
+    <DailyBriefCard
+      :brief="dailyBrief"
+      :loading="dailyBriefBusy"
+      @generate="generateDailyBrief"
+    />
 
     <section v-if="pendingCards.length" class="m-section">
       <DecisionCardItem
