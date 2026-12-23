@@ -346,10 +346,14 @@ const activeReminder = computed(() =>
 // P1-5 价格预测 / 时机评分
 const forecastOrder = ref(null)
 const forecastByOrder = ref({})
+const explainByOrder = ref({})
 const forecastLoading = ref(false)
 const forecastError = ref('')
 const activeForecast = computed(() =>
   forecastOrder.value ? forecastByOrder.value[forecastOrder.value.id] || null : null
+)
+const activeExplain = computed(() =>
+  forecastOrder.value ? explainByOrder.value[forecastOrder.value.id] || null : null
 )
 
 // P1-6 偏好记忆
@@ -1972,8 +1976,15 @@ async function openForecast(order) {
   forecastError.value = ''
   forecastLoading.value = true
   try {
-    const { forecast } = await api.orderForecast(order.id)
+    const [{ forecast }, explainRes] = await Promise.all([
+      api.orderForecast(order.id),
+      api.orderExplain(order.id).catch(() => null),
+    ])
     forecastByOrder.value = { ...forecastByOrder.value, [order.id]: forecast }
+    explainByOrder.value = {
+      ...explainByOrder.value,
+      [order.id]: (explainRes && explainRes.explain) || null,
+    }
   } catch (e) {
     forecastError.value = e.message || '时机预测加载失败'
   } finally {
@@ -3116,6 +3127,7 @@ onUnmounted(() => {
       :loading="forecastLoading"
       :error="forecastError"
       :forecast="activeForecast"
+      :explain="activeExplain"
       @close="forecastOrder = null"
     />
 

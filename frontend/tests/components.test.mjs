@@ -84,6 +84,44 @@ test('DecisionCardItem renders price breakdown, reasons and confirm controls', a
   assert.match(html, /不要了/)
 })
 
+test('ForecastSheet renders calibrated probability and AI decision explanation', async () => {
+  const html = await renderComponent('ForecastSheet.vue', {
+    order: { id: 1, target: '福州-成都' },
+    forecast: {
+      buy_score: 72,
+      recommendation_label: '可考虑尽早锁定',
+      disclaimer: '不构成保证',
+      narrative: '当前价低于历史中位',
+      current_price: 720,
+      history_low: 700,
+      history_median: 820,
+      sample_count: 7,
+      confidence: 'high',
+      probability_percent: 68,
+      probability_label: '偏高',
+      factors: [],
+      backtest: { evaluated_days: 4, mae: 12.5, brier_score: 0.21, note: '回测说明', direction_accuracy: 0.75 },
+      forecast_next_days: [],
+      model: 'local-linear-calibrated-v2',
+    },
+    explain: {
+      stance_label: '可考虑锁定',
+      headline: '当前更偏向可考虑锁定',
+      reasons: ['当前估算价 ¥720，历史区间 ¥700–¥820'],
+      risks: ['价格预测基于历史报价统计，不构成价格保证'],
+      source: 'local_model',
+      fallback_reason: '未配置云端模型',
+    },
+  })
+  assert.match(html, /AI 时机预测/)
+  assert.match(html, /校准买入时机概率约 68%/)
+  assert.match(html, /Brier 0.21/)
+  assert.match(html, /AI 决策解释/)
+  assert.match(html, /历史区间/)
+  assert.match(html, /风险提示/)
+  assert.match(html, /本地解释模板/)
+})
+
 test('DailyBriefCard renders brief summary, suggestions and source label', async () => {
   const html = await renderComponent('DailyBriefCard.vue', {
     brief: {

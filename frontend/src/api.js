@@ -361,6 +361,8 @@ export const api = {
   orderAlternatives: (id) => request(`/orders/${id}/alternatives`, userOpt()),
   // P1-5 价格预测 / 时机评分
   orderForecast: (id) => request(`/orders/${id}/forecast`, userOpt()),
+  orderExplain: (id, cardId) =>
+    request(`/orders/${id}/explain${cardId ? `?card_id=${cardId}` : ''}`, userOpt()),
   // P1-6 偏好记忆
   getPreferences: () => request('/me/preferences', userOpt()),
   // 用户级 AI 数据边界（仅本地 AI 开关）

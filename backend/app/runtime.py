@@ -35,6 +35,7 @@ from app.services.audit_chain import AuditChainService, configure_audit_hmac_key
 from app.services.channel_bot import ChannelBotService, FeishuClient
 from app.services.daily_brief import DailyBriefService
 from app.services.event_bus import EventBus
+from app.services.explain_service import DecisionExplainService
 from app.services.fare_probe_agent import FareProbeAgent
 from app.services.feishu_notifier import FeishuAppNotifier
 from app.services.flight_fees import PRICE_BASIS_FINAL, PRICE_BASIS_TICKET, FlightFeeRule
@@ -110,6 +111,7 @@ class Runtime:
     assistant: AIAssistantService
     preferences: PreferenceMemoryService
     forecast: PriceForecastService
+    explain: DecisionExplainService
     agent: AgentService
     trip_planning: TripPlanningService
     shared_delegation: SharedDelegationService
@@ -499,6 +501,16 @@ def build_runtime(
         audit=ai_audit,
         ai_policy=ai_policy,
     )
+    explain = DecisionExplainService(
+        session_factory,
+        settings,
+        forecast=forecast,
+        wait_insight=wait_insight,
+        preferences=preferences,
+        llm=llm,
+        audit=ai_audit,
+        ai_policy=ai_policy,
+    )
     trip_planning = TripPlanningService(
         session_factory,
         settings,
@@ -594,6 +606,7 @@ def build_runtime(
         assistant=assistant,
         preferences=preferences,
         forecast=forecast,
+        explain=explain,
         agent=agent_service,
         trip_planning=trip_planning,
         shared_delegation=shared_delegation,

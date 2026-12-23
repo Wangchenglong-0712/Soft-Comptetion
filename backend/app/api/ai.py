@@ -43,6 +43,7 @@ def ai_status(rt: Runtime = Depends(get_runtime)) -> dict:
         "weather_available": bool(rt.settings.gaode_api_key),
         "payment_proof_ai": rt.payment_proof.status(),
         "daily_brief": rt.daily_brief.status(),
+        "explain": rt.explain.status(),
         "feishu_bot_configured": bool(rt.feishu_client.configured),
         "feishu_inbound_enabled": True,
         "agent": {
@@ -68,6 +69,8 @@ def ai_status(rt: Runtime = Depends(get_runtime)) -> dict:
             "payment_proof_ai_verify",
             "daily_brief",
             "payment_proof_ai",
+            "decision_explain",
+            "calibrated_forecast_probability",
         ],
     }
 

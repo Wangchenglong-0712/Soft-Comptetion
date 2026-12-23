@@ -35,6 +35,7 @@ from app.services.calendar import build_order_ics
 from app.services.itinerary import collect_bookings, order_has_booked_trip
 from app.services.clock import now_utc, shanghai_now
 from app.services.fare_probe_agent import FareProbeError
+from app.services.explain_service import DecisionExplainError
 from app.services.payment_proof_ai import PaymentProofError
 from app.services.live_mode import is_demo_user_id
 from app.services.order_service import DuplicateActiveOrderError, OrderEditError
@@ -697,6 +698,27 @@ def order_price_forecast(
         },
     )
     return {"forecast": report}
+
+
+@router.get("/{order_id}/explain")
+def order_decision_explain(
+    order_id: int,
+    request: Request,
+    card_id: int | None = Query(default=None, ge=1),
+    auth: AuthContext = Depends(get_auth),
+    rt: Runtime = Depends(get_runtime),
+) -> dict:
+    """AI 决策解释：结合预测校准、等待体检、决策卡与偏好事实，给出买/等/确认依据与风险。"""
+    order = load_owned_order(rt, order_id, auth)
+    enforce_rate_limit(request, rt, "llm", limit=rt.settings.llm_rate_limit_per_minute)
+    enforce_ai_quota(rt, order.user_id)
+    try:
+        result = rt.explain.explain(order_id, card_id=card_id, user_id=order.user_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except DecisionExplainError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"explain": result}
 
 
 @router.post("/{order_id}/fare-probe")

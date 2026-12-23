@@ -37,6 +37,35 @@ def _clamp(value: float, low: float, high: float) -> float:
     return max(low, min(high, value))
 
 
+def _sigmoid(value: float) -> float:
+    if value >= 0:
+        z = 2.718281828459045 ** (-value)
+        return 1.0 / (1.0 + z)
+    z = 2.718281828459045 ** value
+    return z / (1.0 + z)
+
+
+def _calibration_bins(pairs: list[tuple[float, float]]) -> list[dict]:
+    """把（预测上涨概率, 实际上涨 0/1）分箱，输出可解释的校准曲线数据。"""
+    bins = []
+    for idx in range(5):
+        low, high = idx * 0.2, (idx + 1) * 0.2
+        bucket = [pair for pair in pairs if low <= pair[0] < high or (idx == 4 and pair[0] >= high)]
+        if not bucket:
+            continue
+        predicted = sum(p for p, _ in bucket) / len(bucket)
+        actual = sum(y for _, y in bucket) / len(bucket)
+        bins.append(
+            {
+                "bin": f"{int(low * 100)}-{int(high * 100)}%",
+                "count": len(bucket),
+                "predicted_up_rate": round(predicted, 3),
+                "actual_up_rate": round(actual, 3),
+            }
+        )
+    return bins
+
+
 def _linear_fit(points: list[tuple[float, float]]) -> tuple[float, float]:
     """最小二乘拟合 y = intercept + slope * x；样本不足返回 (最后值, 0)。"""
     if not points:
@@ -66,12 +95,15 @@ def _walk_forward_backtest(points: list[tuple[float, float]]) -> dict:
             "mae": None,
             "mape_pct": None,
             "direction_accuracy": None,
+            "brier_score": None,
+            "calibration_bins": [],
             "note": "历史日级样本不足（至少 4 天）暂未回测",
         }
     abs_errors: list[float] = []
     pct_errors: list[float] = []
     direction_hits = 0
     direction_total = 0
+    probability_pairs: list[tuple[float, float]] = []
     for idx in range(3, len(points)):
         history = points[:idx]
         x_actual, y_actual = points[idx]
@@ -87,14 +119,28 @@ def _walk_forward_backtest(points: list[tuple[float, float]]) -> dict:
             direction_total += 1
             if (actual_delta > 0 and pred_delta > 0) or (actual_delta < 0 and pred_delta < 0):
                 direction_hits += 1
+            # 方向概率：把预测涨跌幅相对前一日价格映射到 0-1，再用实际涨跌算 Brier 分数
+            scale = max(abs(prev_actual) * 0.02, 1.0) if prev_actual else 1.0
+            probability_pairs.append((_sigmoid(pred_delta / scale), 1.0 if actual_delta > 0 else 0.0))
     evaluated = len(abs_errors)
+    brier = (
+        round(
+            sum((predicted - actual) ** 2 for predicted, actual in probability_pairs)
+            / len(probability_pairs),
+            4,
+        )
+        if probability_pairs
+        else None
+    )
     return {
         "method": "walk_forward_linear",
         "evaluated_days": evaluated,
         "mae": round(sum(abs_errors) / evaluated, 2),
         "mape_pct": round(sum(pct_errors) / len(pct_errors), 2) if pct_errors else None,
         "direction_accuracy": round(direction_hits / direction_total, 4) if direction_total else None,
-        "note": "历史日最低价滚动一步预测回测，仅作误差参考，不构成保证",
+        "brier_score": brier,
+        "calibration_bins": _calibration_bins(probability_pairs),
+        "note": "历史日最低价滚动一步预测回测，仅作误差与校准参考，不构成保证",
     }
 
 
@@ -130,6 +176,16 @@ class PriceForecastService:
             "history_median": None,
             "deal_score": None,
             "buy_score": None,
+            "probability_buy": None,
+            "probability_percent": None,
+            "probability_label": "样本不足",
+            "calibration": {
+                "method": "logistic_platt_shrink",
+                "direction_accuracy": None,
+                "brier_score": None,
+                "bins": [],
+                "note": "暂无历史数据，无法做概率校准",
+            },
             "recommendation": "insufficient_data",
             "recommendation_label": "样本不足",
             "confidence": "low",
@@ -141,6 +197,8 @@ class PriceForecastService:
                 "mae": None,
                 "mape_pct": None,
                 "direction_accuracy": None,
+                "brier_score": None,
+                "calibration_bins": [],
                 "note": "暂无历史数据，无法回测",
             },
             "factors": [],
@@ -313,6 +371,28 @@ class PriceForecastService:
         # 滚动一步回测：给用户/评委可验证的历史误差参考
         backtest = _walk_forward_backtest(points)
 
+        # 概率校准：逻辑映射 + 用回测方向准确率向 0.5 收缩，避免样本少时过度自信
+        raw_probability = _sigmoid((buy_score - 50.0) / 12.0)
+        accuracy = backtest.get("direction_accuracy")
+        shrink = float(accuracy) if accuracy is not None else 0.5
+        probability_buy = round(_clamp(0.5 + (raw_probability - 0.5) * shrink, 0.05, 0.95), 3)
+        if probability_buy >= 0.65:
+            probability_label = "偏高"
+        elif probability_buy >= 0.45:
+            probability_label = "中等"
+        else:
+            probability_label = "偏低"
+        calibration = {
+            "method": "logistic_platt_shrink",
+            "probability_buy": probability_buy,
+            "probability_percent": int(round(probability_buy * 100)),
+            "probability_label": probability_label,
+            "direction_accuracy": accuracy,
+            "brier_score": backtest.get("brier_score"),
+            "bins": backtest.get("calibration_bins") or [],
+            "note": "概率为基于历史回测校准的参考值，不是价格保证；样本越少越向中性收缩",
+        }
+
         vs_low = current - history_low
         factors = [
             {
@@ -373,6 +453,10 @@ class PriceForecastService:
             "history_median": history_median,
             "deal_score": int(round(price_score)),
             "buy_score": buy_score,
+            "probability_buy": probability_buy,
+            "probability_percent": calibration["probability_percent"],
+            "probability_label": probability_label,
+            "calibration": calibration,
             "recommendation": recommendation,
             "recommendation_label": label,
             "confidence": confidence,
@@ -386,7 +470,7 @@ class PriceForecastService:
             "factors": factors,
             "narrative": narrative,
             "disclaimer": DISCLAIMER,
-            "model": "local-linear-v1",
+            "model": "local-linear-calibrated-v2",
             "source": "local_model",
         }
 

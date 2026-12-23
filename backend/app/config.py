@@ -119,6 +119,8 @@ class Settings(BaseSettings):
     ai_agent_history_turns: int = Field(default=6, ge=0, le=30)
     ai_agent_max_text_chars: int = Field(default=1000, ge=50, le=4000)
     ai_agent_max_pending_proposals: int = Field(default=8, ge=1, le=30)
+    # 决策解释（买/等/确认的可解释建议：预测校准 + 等待体检 + 偏好事实 + 云端叙述护栏）
+    ai_explain_enabled: bool = True
     # AI 主动守候日报（Ambient AI）：每日到点后为有活跃委托的用户生成一份有事实依据的简报
     ai_daily_brief_enabled: bool = True
     ai_daily_brief_hour: int = Field(default=8, ge=0, le=23)

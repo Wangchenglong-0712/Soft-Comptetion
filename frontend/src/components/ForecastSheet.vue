@@ -6,6 +6,7 @@ defineProps({
   loading: { type: Boolean, default: false },
   error: { type: String, default: '' },
   forecast: { type: Object, default: null },
+  explain: { type: Object, default: null },
 })
 const emit = defineEmits(['close'])
 </script>
@@ -28,10 +29,25 @@ const emit = defineEmits(['close'])
       </div>
       <div class="ins-disclaimer">⚠ {{ forecast.disclaimer }}</div>
       <div class="ins-summary">{{ forecast.narrative }}</div>
+      <div class="ins-block" v-if="explain">
+        <div class="ins-block-title">AI 决策解释 · {{ explain.stance_label }}</div>
+        <div class="ai-factor"><b>{{ explain.headline }}</b></div>
+        <div v-for="(r, idx) in explain.reasons || []" :key="'r' + idx" class="ai-factor">
+          <span>依据 {{ idx + 1 }}：{{ r }}</span>
+        </div>
+        <div v-for="(r, idx) in explain.risks || []" :key="'k' + idx" class="ai-factor">
+          <em>风险提示：{{ r }}</em>
+        </div>
+        <p class="ins-tip">
+          来源：{{ explain.source === 'cloud_llm' ? '云端 AI 叙述（数字事实已校验）' : '本地解释模板' }}
+          <template v-if="explain.fallback_reason"> · 降级原因：{{ explain.fallback_reason }}</template>
+        </p>
+      </div>
       <div class="ai-kv">
         <span>当前 ¥{{ forecast.current_price ?? '—' }}</span>
         <span>历史最低 ¥{{ forecast.history_low ?? '—' }}</span>
         <span>历史中位 ¥{{ forecast.history_median ?? '—' }}</span>
+        <span v-if="forecast.probability_percent != null">校准买入时机概率约 {{ forecast.probability_percent }}%</span>
         <span>样本 {{ forecast.sample_count }} 条 · 置信度 {{ forecast.confidence }}</span>
       </div>
       <div class="ins-block">
@@ -49,6 +65,7 @@ const emit = defineEmits(['close'])
           <span>MAE ¥{{ forecast.backtest.mae }}</span>
           <span v-if="forecast.backtest.mape_pct != null">MAPE {{ forecast.backtest.mape_pct }}%</span>
           <span v-if="forecast.backtest.direction_accuracy != null">方向准确率 {{ Math.round(forecast.backtest.direction_accuracy * 100) }}%</span>
+          <span v-if="forecast.backtest.brier_score != null">Brier {{ forecast.backtest.brier_score }}</span>
         </div>
         <p class="ins-tip">{{ forecast.backtest.note }}</p>
       </div>
