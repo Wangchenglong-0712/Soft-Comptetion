@@ -79,6 +79,24 @@ _SHARE_MEDIATE_KEYWORDS = (
     "有人不同意",
 )
 _SHARE_APPLY_KEYWORDS = ("应用共识", "按共识", "按大家", "采纳共识", "按搭子", "按成员", "应用一下")
+_HISTORY_KEYWORDS = (
+    "上次",
+    "上一次",
+    "历史记录",
+    "历史行程",
+    "历史委托",
+    "以前的",
+    "之前",
+    "过去",
+    "还记得",
+    "买过",
+    "去过",
+    "花了多少",
+    "哪次",
+    "最便宜的一次",
+    "之前的对话",
+    "之前说过",
+)
 _CARD_KEYWORDS = ("决策卡", "待确认", "要不要买", "值得买", "能买吗", "该确认", "值得确认", "要确认吗")
 _CANCEL_KEYWORDS = ("取消委托", "取消蹲守", "取消掉", "帮我取消", "不要蹲了", "停止盯", "停止蹲", "删掉委托", "结束委托")
 _ACTIVATE_KEYWORDS = ("开始盯", "启动委托", "激活委托", "确认委托")
@@ -256,6 +274,31 @@ def _mediate_reply(order_id: int, mediation: dict) -> str:
     return "\n".join(lines)
 
 
+def _history_reply(payload: dict) -> str:
+    results = payload.get("results") or []
+    if not results:
+        return (
+            "你的本地历史记录里暂时没有找到相关内容。\n"
+            "（只检索你自己的委托/回执/决策卡/行程/会话，不调用云端、不查看他人数据）"
+        )
+    labels = {
+        "order": "委托",
+        "receipt": "回执",
+        "card": "决策卡",
+        "trip_plan": "行程",
+        "agent_session": "会话",
+    }
+    lines = [f"在本地历史中找到 {len(results)} 条相关记录（只读、不调用云端）："]
+    for item in results[:5]:
+        label = labels.get(str(item.get("type")), str(item.get("type") or "记录"))
+        lines.append(
+            f"· [{label}] {item.get('title') or ''}"
+            + (f"：{item.get('snippet')}" if item.get("snippet") else "")
+        )
+    lines.append("提示：仅检索你自己的本地历史数据；如需处理请在对应委托上操作，我不会自动改单或下单。")
+    return "\n".join(lines)
+
+
 def _share_reply(order_id: int, share: dict) -> str:
     members = share.get("members") or []
     consensus = share.get("consensus") or {}
@@ -306,8 +349,9 @@ _HELP_TEXT = (
     "我是望航智能体，可以帮你：查委托、生成新委托/改单/取消/开始盯守方案（需你确认）、"
     "看待确认决策卡、预测最佳蹲守时机、做等待体检（为什么没蹲到/放宽什么条件更划算）、看价格走势、"
     "AI 模拟下单核价（只读打开官方下单页核对真实费用/税费，需登录时回退可解释估算）、"
-    "规划行程、看出行清单、协调搭子共识（AI 搭子协调员解释冲突与让步建议）。\n"
-    "试试：「我的委托」「模拟下单看下 #1 的真实费用」「预测一下 #1 的时机」「帮我蹲 明天福州飞成都 预算800 两张」。\n"
+    "规划行程、看出行清单、协调搭子共识（AI 搭子协调员解释冲突与让步建议）、"
+    "翻本地历史记忆（上次/历史委托/付款/行程/对话，只查你自己的数据）。\n"
+    "试试：「我的委托」「模拟下单看下 #1 的真实费用」「预测一下 #1 的时机」「我上次福州飞成都的委托是什么」「帮我蹲 明天福州飞成都 预算800 两张」。\n"
     "我只给建议与待确认方案，不会代付、自动下单或替你确认决策卡。"
 )
 
@@ -474,6 +518,11 @@ class LocalAgentPlanner:
                 if not ok:
                     return finish(f"搭子协调分析失败：{data}")
                 return finish(_mediate_reply(order["id"], data.get("mediation") or {}))
+            if any(keyword in text for keyword in _HISTORY_KEYWORDS) and "search_my_history" in tools:
+                ok, data = call("search_my_history", {"query": text[:200], "limit": 5})
+                if not ok:
+                    return finish(f"本地历史检索失败：{data}")
+                return finish(_history_reply(data if isinstance(data, dict) else {}))
             if any(keyword in lowered for keyword in _INSIGHT_KEYWORDS):
                 order, error = resolve_order(prefer="flight")
                 if error or order is None:
@@ -554,6 +603,22 @@ class LocalAgentPlanner:
             and not any(verb in text for verb in ("取消关注",))
         )
         is_activate = any(keyword in text for keyword in _ACTIVATE_KEYWORDS)
+        is_history = (
+            "search_my_history" in tools
+            and any(keyword in text for keyword in _HISTORY_KEYWORDS)
+            and not (
+                is_forecast
+                or is_fare_probe
+                or is_insight
+                or is_trend
+                or is_trip
+                or is_reminder
+                or is_share
+                or is_update
+                or is_cancel
+                or is_activate
+            )
+        )
         is_help = any(keyword in lowered for keyword in _HELP_KEYWORDS)
         is_greeting = lowered in {kw.lower() for kw in _GREETING_KEYWORDS} or any(
             lowered.startswith(kw) for kw in ("你好", "您好", "hi", "hello")
@@ -569,6 +634,7 @@ class LocalAgentPlanner:
                 or is_trip
                 or is_reminder
                 or is_share
+                or is_history
                 or is_update
                 or is_cancel
                 or is_activate
@@ -579,7 +645,7 @@ class LocalAgentPlanner:
         route_like = bool(re.search(r"[\u4e00-\u9fa5]{2,6}(?:到|至|飞|-|—)[\u4e00-\u9fa5]{2,6}", text))
         create_hint = (
             not is_update
-            and not (is_forecast or is_fare_probe or is_insight or is_trend or is_trip or is_reminder or is_share or is_list)
+            and not (is_forecast or is_fare_probe or is_insight or is_trend or is_trip or is_reminder or is_share or is_history or is_list)
             and (
                 explicit_create
                 or (
@@ -603,6 +669,11 @@ class LocalAgentPlanner:
             if not ok:
                 return finish(f"查询失败：{data}")
             return finish(_cards_reply(data.get("cards") or []))
+        if is_history:
+            ok, data = call("search_my_history", {"query": text[:200], "limit": 5})
+            if not ok:
+                return finish(f"本地历史检索失败：{data}")
+            return finish(_history_reply(data if isinstance(data, dict) else {}))
         if is_list and not explicit_id:
             ok, data = call("list_orders", {"limit": 8})
             if not ok:

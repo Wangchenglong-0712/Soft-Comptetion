@@ -36,6 +36,7 @@ from app.services.channel_bot import ChannelBotService, FeishuClient
 from app.services.daily_brief import DailyBriefService
 from app.services.event_bus import EventBus
 from app.services.explain_service import DecisionExplainService
+from app.services.history_memory import HistoryMemoryService
 from app.services.fare_probe_agent import FareProbeAgent
 from app.services.feishu_notifier import FeishuAppNotifier
 from app.services.flight_fees import PRICE_BASIS_FINAL, PRICE_BASIS_TICKET, FlightFeeRule
@@ -117,6 +118,7 @@ class Runtime:
     trip_planning: TripPlanningService
     shared_delegation: SharedDelegationService
     share_mediator: ShareMediatorService
+    history_memory: HistoryMemoryService
     fare_probe: FareProbeAgent
     payment_proof: PaymentProofService
     daily_brief: DailyBriefService
@@ -513,6 +515,7 @@ def build_runtime(
         audit=ai_audit,
         ai_policy=ai_policy,
     )
+    history_memory = HistoryMemoryService(session_factory)
     trip_planning = TripPlanningService(
         session_factory,
         settings,
@@ -556,6 +559,7 @@ def build_runtime(
         preferences=preferences,
         shared_delegation=shared_delegation,
         share_mediator=share_mediator,
+        history_memory=history_memory,
         audit=ai_audit,
         fare_probe=fare_probe,
     )
@@ -622,6 +626,7 @@ def build_runtime(
         trip_planning=trip_planning,
         shared_delegation=shared_delegation,
         share_mediator=share_mediator,
+        history_memory=history_memory,
         fare_probe=fare_probe,
         payment_proof=payment_proof,
         daily_brief=daily_brief,

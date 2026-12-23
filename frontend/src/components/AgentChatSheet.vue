@@ -86,6 +86,7 @@ const QUICK_PROMPTS = [
   '为什么没蹲到，放宽什么条件好？',
   '看看出行清单',
   '帮我规划行程',
+  '我上次福州飞成都的委托是什么',
 ]
 
 const sessionId = ref('')

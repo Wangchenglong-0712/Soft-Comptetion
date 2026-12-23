@@ -76,6 +76,7 @@ class AgentToolDeps:
     preferences: PreferenceMemoryService
     shared_delegation: SharedDelegationService
     share_mediator: Any = None
+    history_memory: Any = None
     audit: Any = None
     fare_probe: Any = None
 
@@ -649,6 +650,35 @@ def build_agent_tools(deps: AgentToolDeps, *, user_id: str, channel: str = "api"
             "summary": f"搭子协调：{result.get('headline') or ''}",
         }
 
+    def search_my_history(args: dict) -> dict:
+        """本地长期记忆检索（只读、按当前用户隔离、零云端调用）。"""
+        query = " ".join(str(args.get("query") or "").split())[:200]
+        limit = _int_arg(args, "limit", minimum=1, maximum=10) or 5
+        if not query:
+            raise AgentToolError("需要提供要检索的关键词或问题")
+        if deps.history_memory is None:
+            raise AgentToolError("本地历史记忆检索未启用")
+        result = deps.history_memory.search(user_id, query, limit=limit)
+        compact_results = [
+            {
+                "type": item.get("type"),
+                "id": item.get("id"),
+                "order_id": item.get("order_id"),
+                "title": item.get("title"),
+                "snippet": item.get("snippet"),
+                "created_at_local": item.get("created_at_local"),
+            }
+            for item in (result.get("results") or [])
+        ]
+        return {
+            "query": query,
+            "results": compact_results,
+            "count": len(compact_results),
+            "searched_docs": result.get("searched_docs", 0),
+            "note": result.get("note"),
+            "summary": f"本地历史检索「{query}」找到 {len(compact_results)} 条相关记录",
+        }
+
     def probe_fare_total(args: dict) -> dict:
         """AI 模拟下单核价（只读）：打开官方下单页观察费用，登录/验证码不绕过。"""
         order_id = _int_arg(args, "order_id", required=True, minimum=1)
@@ -1168,6 +1198,23 @@ def build_agent_tools(deps: AgentToolDeps, *, user_id: str, channel: str = "api"
                 "required": ["order_id"],
             },
             handler=get_share_consensus,
+            kind="read",
+        ),
+        "search_my_history": AgentTool(
+            name="search_my_history",
+            description=(
+                "本地长期记忆检索（只读、零云端）：从当前用户自己的历史委托、回执、决策卡、行程规划与会话中"
+                "检索相关记录（如「上次福州飞成都什么时候」「哪次付款多少」「之前为什么取消」），返回带出处的摘要。"
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "检索关键词或自然语言问题（如 福州 成都 最便宜）"},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 10},
+                },
+                "required": ["query"],
+            },
+            handler=search_my_history,
             kind="read",
         ),
         "mediate_share_consensus": AgentTool(

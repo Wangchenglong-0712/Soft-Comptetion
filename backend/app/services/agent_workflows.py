@@ -23,6 +23,7 @@ READ_TOOLS: tuple[str, ...] = (
     "get_preferences",
     "get_share_consensus",
     "mediate_share_consensus",
+    "search_my_history",
     "probe_fare_total",
     "parse_order_request",
 )
@@ -47,6 +48,7 @@ BOT_TOOLS: tuple[str, ...] = (
     "get_preferences",
     "get_share_consensus",
     "mediate_share_consensus",
+    "search_my_history",
     "probe_fare_total",
     "create_order_draft",
 )
@@ -93,7 +95,8 @@ _WORKFLOW_INSTRUCTIONS: dict[str, str] = {
         "问行程/清单用 plan_trip / get_trip_reminder；如需补充个性化清单项可调用 propose_reminder_item（最多 3 项，并说明理由）；"
         "用户想取消/停止蹲守用 propose_cancel_order；想把草稿开始盯守用 propose_activate_order；"
         "搭子共享需要按共识改单用 propose_apply_share_consensus（仅发起人）；"
-        "搭子之间有偏好冲突/有人不让步时，用 mediate_share_consensus 给出冲突解释、让步影响与协调建议（只读，不自动改单）。"
+        "搭子之间有偏好冲突/有人不让步时，用 mediate_share_consensus 给出冲突解释、让步影响与协调建议（只读，不自动改单）；"
+        "用户问「上次/以前/历史」的委托、付款、行程或对话时，用 search_my_history 做本地长期记忆检索（只读、带出处）。"
         "所有修改动作只生成待确认方案，必须提醒用户确认，不能声称已执行/已下单或替用户确认。"
     ),
     "order_intake": (
@@ -105,7 +108,7 @@ _WORKFLOW_INSTRUCTIONS: dict[str, str] = {
     "watch_review": (
         "当前是蹲守复盘工作流：先定位委托（list_orders/get_order），"
         "按需调用 list_pending_cards / get_decision_card / get_price_forecast / get_wait_insight / "
-        "get_price_trend / get_share_consensus / mediate_share_consensus / probe_fare_total，用数据解释现状并给出是否放宽条件/继续等待/是否值得确认的建议；"
+        "get_price_trend / get_share_consensus / mediate_share_consensus / search_my_history / probe_fare_total，用数据解释现状并给出是否放宽条件/继续等待/是否值得确认的建议；"
         "费用口径以 probe_fare_total 的费用来源为准（官方页面实测/数据源结算价/AI 模拟估算/本地规则），不要把估算说成官方结算价。"
         "搭子共识需要改单时用 propose_apply_share_consensus；明确估算不等于保证，决策卡必须由用户本人确认。"
     ),
@@ -161,6 +164,7 @@ WORKFLOWS: dict[str, WorkflowSpec] = {
             "get_price_trend",
             "get_share_consensus",
             "mediate_share_consensus",
+            "search_my_history",
             "probe_fare_total",
             "propose_apply_share_consensus",
             "propose_cancel_order",
@@ -180,6 +184,7 @@ WORKFLOWS: dict[str, WorkflowSpec] = {
             "propose_reminder_item",
             "get_price_forecast",
             "get_preferences",
+            "search_my_history",
             "probe_fare_total",
         ),
         instructions=_WORKFLOW_INSTRUCTIONS["trip_prep"],
@@ -212,6 +217,7 @@ def build_system_prompt(
     workflow: WorkflowSpec,
     *,
     profile_summary: str = "",
+    memory_summary: str = "",
     pending_proposals: list[dict] | None = None,
     now=None,
 ) -> str:
@@ -221,6 +227,9 @@ def build_system_prompt(
     if profile_summary:
         context_lines.append("【用户长期偏好记忆（仅作为默认建议，缺失条件才可参考，不要臆测）】")
         context_lines.append(profile_summary[:600])
+    if memory_summary:
+        context_lines.append("【较早会话的长期摘要（本地压缩，仅作背景，不作为事实依据）】")
+        context_lines.append(memory_summary[:800])
     pending = pending_proposals or []
     if pending:
         context_lines.append("【当前会话已有待用户确认的方案】")

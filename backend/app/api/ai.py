@@ -45,6 +45,7 @@ def ai_status(rt: Runtime = Depends(get_runtime)) -> dict:
         "daily_brief": rt.daily_brief.status(),
         "explain": rt.explain.status(),
         "share_mediator": rt.share_mediator.status(),
+        "history_memory": rt.history_memory.status(),
         "feishu_bot_configured": bool(rt.feishu_client.configured),
         "feishu_inbound_enabled": True,
         "agent": {
@@ -73,6 +74,7 @@ def ai_status(rt: Runtime = Depends(get_runtime)) -> dict:
             "decision_explain",
             "calibrated_forecast_probability",
             "share_ai_mediator",
+            "local_history_memory",
         ],
     }
 
@@ -193,3 +195,27 @@ def generate_daily_brief(
         }
     rt.ws_notifier.notify_daily_brief(target, brief)
     return {"brief": brief, "message": "已生成今日守候简报"}
+
+
+@router.get("/memory/search")
+def search_my_history(
+    q: str = "",
+    limit: int = 5,
+    user_id: str | None = None,
+    auth: AuthContext = Depends(get_auth),
+    rt: Runtime = Depends(get_runtime),
+) -> dict:
+    """本地长期记忆检索：只查本人历史委托/回执/决策卡/行程/会话，不调用云端。"""
+    target = _brief_target_user(auth, user_id)
+    return rt.history_memory.search(target, q, limit=limit)
+
+
+@router.get("/memory/summary")
+def my_history_summary(
+    user_id: str | None = None,
+    auth: AuthContext = Depends(get_auth),
+    rt: Runtime = Depends(get_runtime),
+) -> dict:
+    """本地记忆文档统计（委托/回执/决策卡/行程/会话数量）。"""
+    target = _brief_target_user(auth, user_id)
+    return rt.history_memory.summary(target)

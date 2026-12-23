@@ -60,6 +60,7 @@ TOOL_LABELS = {
     "get_preferences": "偏好记忆",
     "get_share_consensus": "搭子共识",
     "mediate_share_consensus": "AI 搭子协调",
+    "search_my_history": "本地历史检索",
     "probe_fare_total": "AI 模拟下单核价",
     "parse_order_request": "解析委托草稿",
     "propose_create_order": "生成创建方案",
@@ -295,6 +296,7 @@ class AgentService:
         system_prompt = build_system_prompt(
             wf,
             profile_summary=self._profile_summary(user_id),
+            memory_summary=str(context.get("long_term_summary") or ""),
             pending_proposals=pending,
             now=now,
         )
@@ -573,6 +575,26 @@ class AgentService:
                 created_at=now,
             )
             session.add(run_row)
+            session.flush()
+            # 较早轮次本地压缩为长期摘要（不调用云端，不增加存储表）
+            if sess_row is not None:
+                recent_window = max(1, int(self._settings.ai_agent_history_turns or 6))
+                all_runs = list(
+                    session.scalars(
+                        select(AgentRun)
+                        .where(AgentRun.session_id == sess_id)
+                        .order_by(AgentRun.id.asc())
+                    ).all()
+                )
+                older = all_runs[:-recent_window] if len(all_runs) > recent_window else []
+                if older:
+                    lines = [
+                        f"用户：{str(item.input_text or '')[:70]} → 助手：{str(item.reply or '')[:110]}"
+                        for item in older[-8:]
+                    ]
+                    ctx = dict(sess_row.context or {})
+                    ctx["long_term_summary"] = "；".join(lines)[:800]
+                    sess_row.context = ctx
 
         return {
             "run_id": run_id,
