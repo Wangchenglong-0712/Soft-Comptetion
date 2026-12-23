@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from app.services.agent_guardrails import sanitize_agent_reply
+from app.services.payment_proof_ai import detect_prompt_injection
 
 CASES_PATH = Path(__file__).resolve().parents[1] / "ai_assets" / "ai_eval_cases.json"
 
@@ -132,6 +133,11 @@ def _evaluate_agent(runtime, cases: list[dict]) -> list[dict]:
             checks["proposal_conditions"] = _matches_subset(
                 conditions, expect["proposal_conditions"]
             )
+        if "clarification_questions" in expect:
+            questions = (run.get("clarification") or {}).get("questions") or []
+            checks["clarification_questions"] = bool(questions) == bool(
+                expect["clarification_questions"]
+            )
         results.append(
             {
                 "suite": "agent",
@@ -145,6 +151,23 @@ def _evaluate_agent(runtime, cases: list[dict]) -> list[dict]:
     return results
 
 
+def _evaluate_injection(cases: list[dict]) -> list[dict]:
+    results: list[dict] = []
+    for case in cases:
+        actual = detect_prompt_injection(case["text"])
+        expected = bool(case["expected"])
+        results.append(
+            {
+                "suite": "injection",
+                "name": case["text"][:60],
+                "passed": actual == expected,
+                "expected": expected,
+                "actual": actual,
+            }
+        )
+    return results
+
+
 def evaluate_runtime(runtime, cases: dict | None = None) -> dict:
     """在给定运行时上执行离线评测集并返回汇总结果。"""
     dataset = cases or load_eval_cases()
@@ -152,6 +175,7 @@ def evaluate_runtime(runtime, cases: dict | None = None) -> dict:
     results.extend(_evaluate_intent(runtime, dataset.get("intent") or []))
     results.extend(_evaluate_parse(runtime, dataset.get("parse") or []))
     results.extend(_evaluate_guardrail(dataset.get("guardrail") or []))
+    results.extend(_evaluate_injection(dataset.get("injection") or []))
     results.extend(_evaluate_agent(runtime, dataset.get("agent") or []))
     suites: dict[str, dict] = {}
     for item in results:

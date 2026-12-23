@@ -19,6 +19,7 @@ const auditResult = ref(null)
 const auditBusy = ref(false)
 const aiInvocations = ref([])
 const aiStats = ref(null)
+const aiOps = ref(null)
 const outboxDeliveries = ref([])
 const outboxStats = ref(null)
 const outboxBusy = ref(false)
@@ -142,9 +143,14 @@ async function refreshHealth() {
 }
 async function refreshAI() {
   try {
-    const [inv, stats] = await Promise.all([api.aiInvocations(50), api.aiStats()])
+    const [inv, stats, ops] = await Promise.all([
+      api.aiInvocations(50),
+      api.aiStats(),
+      api.aiOps().catch(() => null),
+    ])
     aiInvocations.value = inv.invocations || []
     aiStats.value = stats
+    aiOps.value = ops
   } catch {
     /* AI 审计面板失败不阻塞主看板 */
   }
@@ -165,7 +171,14 @@ function aiPurposeLabel(p) {
     trip_plan_vision: '行程图片识别',
     bot_order_draft: '飞书对话建单',
     agent_run: 'AI 智能体运行',
+    payment_proof_verify: '付款截图 AI 核验',
+    decision_explain: 'AI 决策解释',
+    daily_brief: 'AI 守候简报',
+    share_mediate: 'AI 搭子协调',
   }[p] || p
+}
+function aiPercent(rate) {
+  return `${Math.round(Number(rate || 0) * 100)}%`
 }
 function aiModeLabel(m) {
   return { cloud: '云端', local: '本地', fallback: '降级', rules: '规则' }[m] || m
@@ -637,6 +650,22 @@ onUnmounted(() => {
             <div><span>降级/规则</span><b>{{ ((aiStats.by_mode && aiStats.by_mode.fallback) || 0) + ((aiStats.by_mode && aiStats.by_mode.rules) || 0) }}</b></div>
             <div><span>已采纳</span><b>{{ aiStats.adopted }}</b></div>
             <div><span>护栏未过</span><b>{{ aiStats.checks_failed }}</b></div>
+          </div>
+          <div v-if="aiOps" class="ai-stats-grid">
+            <div><span>降级率</span><b>{{ aiPercent(aiOps.audit.fallback_rate) }}</b></div>
+            <div><span>云端占比</span><b>{{ aiPercent(aiOps.audit.cloud_share) }}</b></div>
+            <div><span>延迟 P95</span><b>{{ (aiOps.audit.latency_ms && aiOps.audit.latency_ms.p95) || 0 }} ms</b></div>
+            <div><span>智能体运行</span><b>{{ aiOps.agent.total_runs }}</b></div>
+            <div><span>待确认方案</span><b>{{ aiOps.agent.pending_proposals }}</b></div>
+            <div><span>护栏拦截</span><b>{{ aiOps.agent.guardrail_blocked }}</b></div>
+          </div>
+          <div v-if="aiOps && (aiOps.agent.top_tools || []).length" class="health-meta">
+            智能体常用工具：
+            <span v-for="t in aiOps.agent.top_tools" :key="t.name">{{ t.label }} ×{{ t.count }}　</span>
+          </div>
+          <div v-if="aiStats && aiStats.by_day && aiStats.by_day.length" class="health-meta">
+            近 {{ aiStats.by_day.length }} 日调用：
+            <span v-for="d in aiStats.by_day" :key="d.date">{{ d.date.slice(5) }} {{ d.total }} 次（云端 {{ d.cloud }} / 本地 {{ d.local }} / 降级 {{ d.fallback }}）　</span>
           </div>
           <div v-if="!aiInvocations.length" class="empty">还没有 AI 调用记录。到用户端试试「AI 帮填」「AI 智能体」或「AI 时机预测」。</div>
           <div v-for="inv in aiInvocations" :key="inv.id" class="ai-inv-row">

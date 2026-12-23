@@ -399,6 +399,7 @@ export const api = {
   myAiInvocations: (limit = 30) => request(`/ai/me/invocations?limit=${limit}`, userOpt()),
   aiInvocations: (limit = 50) => request(`/ai/invocations?limit=${limit}`),
   aiStats: () => request('/ai/stats'),
+  aiOps: () => request('/ai/ops'),
   // ---- AI 智能体（工具调用 + 多轮记忆 + 待确认方案） ----
   agentCapabilities: () => request('/agent/capabilities'),
   agentRun: (payload) => request('/agent/run', userOpt({ method: 'POST', body: payload })),

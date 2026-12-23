@@ -130,8 +130,27 @@ def list_ai_invocations(
 
 @router.get("/stats", dependencies=[Depends(require_admin)])
 def ai_stats(rt: Runtime = Depends(get_runtime)) -> dict:
-    """管理端：AI 调用统计（云端/本地/降级分布与采纳率）。"""
+    """管理端：AI 调用统计（云端/本地/降级分布与采纳率、延迟分位、按用途分解与近 7 日趋势）。"""
     return rt.ai_audit.stats()
+
+
+@router.get("/ops", dependencies=[Depends(require_admin)])
+def ai_ops(rt: Runtime = Depends(get_runtime)) -> dict:
+    """管理端：AI 运营面板（调用审计统计 + 智能体运行/工具使用/护栏/待确认方案 + 配额）。"""
+    return {
+        "audit": rt.ai_audit.stats(),
+        "agent": rt.agent.ops_stats(),
+        "quota": {
+            "daily_cloud_call_limit": int(rt.settings.ai_daily_cloud_call_limit),
+        },
+        "features": {
+            "payment_proof_ai": rt.payment_proof.status(),
+            "daily_brief": rt.daily_brief.status(),
+            "explain": rt.explain.status(),
+            "share_mediator": rt.share_mediator.status(),
+            "history_memory": rt.history_memory.status(),
+        },
+    }
 
 
 @router.get("/me/invocations")

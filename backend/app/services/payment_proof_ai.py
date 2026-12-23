@@ -106,6 +106,11 @@ def _has_injection(text: str) -> bool:
     return any(pattern in lowered for pattern in _INJECTION_PATTERNS)
 
 
+def detect_prompt_injection(text: str) -> bool:
+    """公开的提示注入检测（供支付凭证核验与离线 AI 评测共用）。"""
+    return _has_injection(text)
+
+
 class PaymentProofService:
     def __init__(
         self,
@@ -381,4 +386,10 @@ class PaymentProofService:
         }
 
 
-__all__ = ["PaymentProofError", "PaymentProofService", "DISCLAIMER", "PAYMENT_ORDER_NO_RE"]
+__all__ = [
+    "PaymentProofError",
+    "PaymentProofService",
+    "DISCLAIMER",
+    "PAYMENT_ORDER_NO_RE",
+    "detect_prompt_injection",
+]

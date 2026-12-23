@@ -21,6 +21,15 @@ from app.services.clock import local_to_utc, now_utc, shanghai_now, utc_to_local
 logger = logging.getLogger(__name__)
 
 
+def _percentile(values: list[int], pct: int) -> int:
+    """最近秩百分位（空列表返回 0），用于 AI 延迟/性能面板。"""
+    if not values:
+        return 0
+    ordered = sorted(values)
+    rank = max(1, min(len(ordered), int(round((pct / 100.0) * len(ordered) + 0.5)) - 1 + 1))
+    return int(ordered[rank - 1])
+
+
 def _clip(value: Any, limit: int) -> str:
     text = value if isinstance(value, str) else str(value if value is not None else "")
     text = " ".join(text.split())
@@ -140,28 +149,84 @@ class AIAuditService:
         by_mode: dict[str, int] = {}
         by_purpose: dict[str, int] = {}
         by_provider: dict[str, int] = {}
+        by_status: dict[str, int] = {}
         fallbacks: dict[str, int] = {}
+        purpose_detail: dict[str, dict] = {}
+        by_day: dict[str, dict] = {}
         adopted = 0
         checks_failed = 0
+        latencies: list[int] = []
         for row in rows:
             by_mode[row.mode] = by_mode.get(row.mode, 0) + 1
             by_purpose[row.purpose] = by_purpose.get(row.purpose, 0) + 1
             by_provider[row.provider] = by_provider.get(row.provider, 0) + 1
+            by_status[row.status] = by_status.get(row.status, 0) + 1
+            latency = max(0, int(row.latency_ms or 0))
+            latencies.append(latency)
             if row.mode == "fallback":
                 fallbacks[row.purpose] = fallbacks.get(row.purpose, 0) + 1
             if row.adopted is True:
                 adopted += 1
             if row.checks_passed is False:
                 checks_failed += 1
+            detail = purpose_detail.setdefault(
+                row.purpose,
+                {
+                    "count": 0,
+                    "cloud": 0,
+                    "local": 0,
+                    "fallback": 0,
+                    "rules": 0,
+                    "adopted": 0,
+                    "checks_failed": 0,
+                    "latencies": [],
+                },
+            )
+            detail["count"] += 1
+            detail[row.mode] = detail.get(row.mode, 0) + 1
+            if row.adopted is True:
+                detail["adopted"] += 1
+            if row.checks_passed is False:
+                detail["checks_failed"] += 1
+            detail["latencies"].append(latency)
+            if row.created_at is not None:
+                day = utc_to_local(row.created_at).date().isoformat()
+                bucket = by_day.setdefault(
+                    day,
+                    {"date": day, "total": 0, "cloud": 0, "local": 0, "fallback": 0, "checks_failed": 0},
+                )
+                bucket["total"] += 1
+                if row.mode in ("cloud", "local", "fallback"):
+                    bucket[row.mode] += 1
+                if row.checks_passed is False:
+                    bucket["checks_failed"] += 1
+        for detail in purpose_detail.values():
+            values = sorted(detail.pop("latencies"))
+            detail["avg_latency_ms"] = round(sum(values) / len(values), 1) if values else 0.0
+            detail["p95_latency_ms"] = _percentile(values, 95)
+        sorted_latencies = sorted(latencies)
+        total = len(rows)
         return {
-            "total": len(rows),
+            "total": total,
             "by_mode": by_mode,
             "by_purpose": by_purpose,
             "by_provider": by_provider,
+            "by_status": by_status,
             "adopted": adopted,
-            "adoption_rate": round(adopted / len(rows), 4) if rows else 0.0,
+            "adoption_rate": round(adopted / total, 4) if rows else 0.0,
             "checks_failed": checks_failed,
+            "checks_failed_rate": round(checks_failed / total, 4) if rows else 0.0,
             "fallbacks": fallbacks,
+            "fallback_rate": round(by_mode.get("fallback", 0) / total, 4) if rows else 0.0,
+            "cloud_share": round(by_mode.get("cloud", 0) / total, 4) if rows else 0.0,
+            "latency_ms": {
+                "avg": round(sum(latencies) / len(latencies), 1) if latencies else 0.0,
+                "p50": _percentile(sorted_latencies, 50),
+                "p95": _percentile(sorted_latencies, 95),
+                "max": max(latencies) if latencies else 0,
+            },
+            "purpose_detail": purpose_detail,
+            "by_day": [by_day[day] for day in sorted(by_day)][-7:],
         }
 
     def mark_adopted(self, invocation_id: int | None) -> None:

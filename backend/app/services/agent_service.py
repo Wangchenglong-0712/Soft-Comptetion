@@ -1030,6 +1030,75 @@ class AgentService:
             runs = [self._run_out(row) for row in reversed(rows)]
         return {"session": session_out, "runs": runs, "disclaimer": DISCLAIMER}
 
+    # ---------- AI 运营统计（管理端 AI 运营面板） ----------
+
+    def ops_stats(self) -> dict:
+        """智能体运行统计：会话/运行/模式/工作流/工具使用/护栏/待确认方案（只读聚合）。"""
+        with self._deps.session_factory() as session:
+            sessions = list(session.scalars(select(AgentSession)).all())
+            runs = list(session.scalars(select(AgentRun)).all())
+        by_mode: dict[str, int] = {}
+        by_status: dict[str, int] = {}
+        by_workflow: dict[str, int] = {}
+        tool_usage: dict[str, int] = {}
+        guardrail_blocked = 0
+        proposals_total = 0
+        runs_with_proposals = 0
+        latencies: list[int] = []
+        for run in runs:
+            by_mode[run.mode] = by_mode.get(run.mode, 0) + 1
+            by_status[run.status] = by_status.get(run.status, 0) + 1
+            by_workflow[run.workflow] = by_workflow.get(run.workflow, 0) + 1
+            latencies.append(max(0, int(run.latency_ms or 0)))
+            if isinstance(run.guardrails, dict) and run.guardrails.get("passed") is False:
+                guardrail_blocked += 1
+            proposals = run.proposals if isinstance(run.proposals, list) else []
+            if proposals:
+                runs_with_proposals += 1
+                proposals_total += len(proposals)
+            for step in run.steps if isinstance(run.steps, list) else []:
+                if isinstance(step, dict) and step.get("type") == "tool" and step.get("name"):
+                    name = str(step["name"])
+                    tool_usage[name] = tool_usage.get(name, 0) + 1
+        pending_proposals = 0
+        active_sessions = 0
+        for sess in sessions:
+            if sess.status == "active":
+                active_sessions += 1
+            ctx = sess.context if isinstance(sess.context, dict) else {}
+            for item in ctx.get("pending_proposals") or []:
+                if isinstance(item, dict) and item.get("status") == "pending":
+                    pending_proposals += 1
+        sorted_tools = sorted(tool_usage.items(), key=lambda item: (-item[1], item[0]))
+        top_tools = [
+            {"name": name, "label": TOOL_LABELS.get(name, name), "count": count}
+            for name, count in sorted_tools[:8]
+        ]
+        sorted_latencies = sorted(latencies)
+        total_runs = len(runs)
+        return {
+            "total_sessions": len(sessions),
+            "active_sessions": active_sessions,
+            "total_runs": total_runs,
+            "by_mode": by_mode,
+            "by_status": by_status,
+            "by_workflow": by_workflow,
+            "guardrail_blocked": guardrail_blocked,
+            "guardrail_blocked_rate": round(guardrail_blocked / total_runs, 4) if total_runs else 0.0,
+            "proposals_total": proposals_total,
+            "runs_with_proposals": runs_with_proposals,
+            "pending_proposals": pending_proposals,
+            "tool_usage": tool_usage,
+            "top_tools": top_tools,
+            "latency_ms": {
+                "avg": round(sum(latencies) / len(latencies), 1) if latencies else 0.0,
+                "p95": int(sorted_latencies[max(0, int(round(0.95 * len(sorted_latencies))) - 1)])
+                if sorted_latencies
+                else 0,
+                "max": max(latencies) if latencies else 0,
+            },
+        }
+
     def delete_session(self, user_id: str, session_id: str) -> dict:
         now = self._now_fn()
         with self._deps.session_factory.begin() as session:
