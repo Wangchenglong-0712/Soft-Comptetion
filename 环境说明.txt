@@ -216,7 +216,9 @@ Python   : 3.12.16
   先探测 /health，后端未开启提示「服务不可用」；原生实现匿名身份、委托列表/一句话新建（解析预览→确认创建→激活）/
   立即查价/取消/回执、决策卡同意/拒绝、待付款去官方付款/回填凭证/没付继续盯、我的数据导出/删除、原生系统通知
   （Android 13+ POST_NOTIFICATIONS，渠道「望航提醒」，轮询新决策卡/待付款触发；App 存活/后台时生效，
-  被系统杀掉后需依赖后端外部通道或浏览器 HTTPS PWA Web Push；高级 AI/搭子/日历/Web Push 仍用浏览器端）。
+  被系统杀掉后需依赖后端外部通道或浏览器 HTTPS PWA Web Push）；并补齐 AI 智能体多轮对话/待确认方案确认忽略、
+  AI 行程规划、实时出行情报、付款截图 AI 核验与回填、搭子共享（开启/邀请码/成员共识/AI 协调/投票/应用共识/加入/关闭退出）、
+  系统日历只读订阅（生成/重新生成/复制/撤销）；语音/AI 日报预测/Web Push/管理员端仍用浏览器端。
 - 工具链（均位于项目 tools/，已 .gitignore，不写全局 ~/.gradle 或系统环境）:
   * tools\gradle\gradle-9.9.4（Gradle 9.9.4 发行包解压；AGP 9.5.3；Kotlin Compose 插件 2.2.10）
   * tools\android-sdk：commandlinetools（官方命令行工具）+ platforms;android-36 + build-tools;36.0.0

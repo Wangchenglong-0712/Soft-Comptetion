@@ -9,7 +9,10 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -18,10 +21,13 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
 import android.provider.Settings
+import android.util.Base64
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -36,8 +42,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -72,6 +81,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -96,9 +106,9 @@ import com.wingwatch.app.ui.WwWarning
 import com.wingwatch.app.ui.WingWatchTheme
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
-import java.io.OutputStream
 import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.concurrent.ExecutorService
@@ -139,6 +149,22 @@ data class ConfirmDialogState(
 
 data class MessageDialogState(val title: String, val message: String)
 
+data class AgentProposal(val id: String, val summary: String)
+
+data class AgentMessage(
+    val role: String,
+    val content: String,
+    val proposals: List<AgentProposal> = emptyList()
+)
+
+data class ProofResult(
+    val orderId: Long,
+    val text: String,
+    val orderNo: String,
+    val paidAmount: Int?,
+    val invocationId: Int?
+)
+
 /**
  * 望航 WingWatch 纯原生 Android 客户端（Jetpack Compose + Material 3）：
  * 使用 Android 原生 Compose 控件构建，不使用 WebView；连接电脑/服务器后端完成真实机票闭环。
@@ -172,6 +198,36 @@ class MainActivity : ComponentActivity() {
     private var receiptsText by mutableStateOf("")
     private var messageDialog by mutableStateOf<MessageDialogState?>(null)
     private var confirmDialog by mutableStateOf<ConfirmDialogState?>(null)
+
+    private var agentMessages by mutableStateOf<List<AgentMessage>>(emptyList())
+    private var agentInput by mutableStateOf("")
+    private var agentBusy by mutableStateOf(false)
+    private var agentSessionId by mutableStateOf<String?>(null)
+
+    private var tripPlanOrder by mutableStateOf<OrderItem?>(null)
+    private var tripPlanText by mutableStateOf("")
+    private var tripPlanNotes by mutableStateOf("")
+    private var tripPlanLoading by mutableStateOf(false)
+
+    private var intelDialog by mutableStateOf(false)
+    private var intelTitle by mutableStateOf("")
+    private var intelText by mutableStateOf("")
+
+    private var proofResult by mutableStateOf<ProofResult?>(null)
+    private var proofOrderId: Long? = null
+    private var proofInvocationId: Int? = null
+    private var launchImagePicker: (() -> Unit)? = null
+
+    private var shareDialogVisible by mutableStateOf(false)
+    private var shareData by mutableStateOf<JSONObject?>(null)
+    private var shareOrderId: Long? = null
+    private var shareMediationText by mutableStateOf("")
+    private var shareBusy by mutableStateOf(false)
+    private var shareJoinCode by mutableStateOf("")
+    private var shareJoinName by mutableStateOf("")
+
+    private var calendarData by mutableStateOf<JSONObject?>(null)
+    private var calendarUrl by mutableStateOf("")
 
     private var polling = false
     private var destroyed = false
@@ -558,10 +614,10 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun confirmPayment(orderId: Long, orderNo: String, amount: Int?) {
+    private fun confirmPayment(orderId: Long, orderNo: String, amount: Int?, proofInvocationId: Int? = null) {
         executor.execute {
             try {
-                api.confirmPayment(orderId, orderNo, amount)
+                api.confirmPayment(orderId, orderNo, amount, proofInvocationId)
                 runOnUiThread {
                     if (destroyed) return@runOnUiThread
                     toast("已确认付款，回执已写入审计链")
@@ -717,6 +773,10 @@ class MainActivity : ComponentActivity() {
                         if (destroyed) return@runOnUiThread
                         seenCardIds.clear()
                         seenPaymentOrderIds.clear()
+                        calendarData = null
+                        calendarUrl = ""
+                        agentMessages = emptyList()
+                        agentSessionId = null
                         toast("已删除全部数据并生成新匿名身份")
                         refreshData(false)
                     }
@@ -754,6 +814,890 @@ class MainActivity : ComponentActivity() {
         val outFile = File(dir, fileName)
         FileOutputStream(outFile).use { out -> out.write(bytes) }
         return outFile.absolutePath
+    }
+
+    /* ---------- 高级功能：AI 智能体 ---------- */
+
+    private fun sendAgentMessage(textOverride: String? = null) {
+        val text = (textOverride ?: agentInput).trim()
+        if (text.isEmpty() || agentBusy) return
+        if (textOverride == null) agentInput = ""
+        agentMessages = agentMessages + AgentMessage("user", text)
+        agentBusy = true
+        val currentSession = agentSessionId
+        executor.execute {
+            try {
+                val res = api.agentRun(text, currentSession)
+                val reply = res.optString("reply", "").ifBlank { "（智能体暂时没有返回内容）" }
+                val proposals = ArrayList<AgentProposal>()
+                val arr = res.optJSONArray("proposals")
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val p = arr.optJSONObject(i) ?: continue
+                        val pid = p.optString("proposal_id", "")
+                        if (pid.isEmpty()) continue
+                        val summary = p.optString("summary", "").ifBlank { p.optString("action", "待确认方案") }
+                        proposals.add(AgentProposal(pid, summary))
+                    }
+                }
+                val newSession = res.optString("session_id", "")
+                runOnUiThread {
+                    if (destroyed) return@runOnUiThread
+                    if (newSession.isNotEmpty()) agentSessionId = newSession
+                    agentMessages = agentMessages + AgentMessage("assistant", reply, proposals)
+                    agentBusy = false
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    if (destroyed) return@runOnUiThread
+                    agentMessages = agentMessages + AgentMessage("assistant", "调用失败：${messageOf(e)}")
+                    agentBusy = false
+                }
+            }
+        }
+    }
+
+    private fun confirmAgentProposal(proposalId: String) {
+        val sid = agentSessionId ?: return
+        if (agentBusy) return
+        agentBusy = true
+        executor.execute {
+            try {
+                val res = api.agentConfirmProposal(sid, proposalId)
+                val text = res.optString("reply", "").ifBlank {
+                    res.optString("message", "").ifBlank { "已确认并执行待确认方案" }
+                }
+                runOnUiThread {
+                    if (destroyed) return@runOnUiThread
+                    agentBusy = false
+                    agentMessages = agentMessages + AgentMessage("assistant", "已确认执行：$text")
+                    toast("已确认执行")
+                    refreshData(false)
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    if (destroyed) return@runOnUiThread
+                    agentBusy = false
+                    toast(messageOf(e))
+                }
+            }
+        }
+    }
+
+    private fun rejectAgentProposal(proposalId: String) {
+        val sid = agentSessionId ?: return
+        if (agentBusy) return
+        agentBusy = true
+        executor.execute {
+            try {
+                api.agentRejectProposal(sid, proposalId)
+                runOnUiThread {
+                    if (destroyed) return@runOnUiThread
+                    agentBusy = false
+                    agentMessages = agentMessages + AgentMessage("assistant", "已忽略该待确认方案")
+                    toast("已忽略方案")
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    if (destroyed) return@runOnUiThread
+                    agentBusy = false
+                    toast(messageOf(e))
+                }
+            }
+        }
+    }
+
+    private fun newAgentConversation() {
+        if (agentBusy) return
+        agentMessages = emptyList()
+        agentSessionId = null
+    }
+
+    /* ---------- 高级功能：行程规划 / 实时情报 ---------- */
+
+    private fun openTripPlan(order: OrderItem) {
+        tripPlanOrder = order
+        tripPlanNotes = ""
+        tripPlanLoading = true
+        tripPlanText = "正在读取最新行程规划…"
+        executor.execute {
+            try {
+                val res = api.getTripPlan(order.id)
+                val plan = res.optJSONObject("trip_plan")
+                val text = if (plan != null) formatTripPlan(plan)
+                else "还没有行程规划。可填写备注后点击「生成行程规划」，系统会结合航班事实与公开情报给出本地/云端建议。"
+                runOnUiThread {
+                    if (destroyed) return@runOnUiThread
+                    tripPlanLoading = false
+                    tripPlanText = text
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    if (destroyed) return@runOnUiThread
+                    tripPlanLoading = false
+                    tripPlanText = "读取行程规划失败：${messageOf(e)}"
+                }
+            }
+        }
+    }
+
+    private fun generateTripPlan() {
+        val order = tripPlanOrder ?: return
+        if (tripPlanLoading) return
+        tripPlanLoading = true
+        tripPlanText = "AI 正在规划行程…"
+        val notes = tripPlanNotes.trim()
+        executor.execute {
+            try {
+                val res = api.createTripPlan(order.id, notes)
+                val plan = res.optJSONObject("trip_plan")
+                val text = if (plan != null) formatTripPlan(plan) else "生成结果为空"
+                runOnUiThread {
+                    if (destroyed) return@runOnUiThread
+                    tripPlanLoading = false
+                    tripPlanText = text
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    if (destroyed) return@runOnUiThread
+                    tripPlanLoading = false
+                    tripPlanText = "生成行程规划失败：${messageOf(e)}"
+                }
+            }
+        }
+    }
+
+    private fun formatTripPlan(obj: JSONObject): String {
+        val plan = obj.optJSONObject("plan") ?: JSONObject()
+        val facts = obj.optJSONObject("facts") ?: JSONObject()
+        val sb = StringBuilder()
+        val source = plan.optString("source", "")
+        val model = plan.optString("model", "")
+        if (source.isNotEmpty() || model.isNotEmpty()) {
+            sb.append("来源：").append(tripSourceLabel(source))
+            if (model.isNotEmpty()) sb.append(" · ").append(model)
+            sb.append("\n")
+        }
+        val summary = plan.optString("summary", "")
+        if (summary.isNotEmpty()) sb.append(summary).append("\n\n")
+        val factParts = ArrayList<String>()
+        if (!facts.isNull("flight_no") && facts.optString("flight_no", "").isNotEmpty()) factParts.add("航班 ${facts.optString("flight_no")}")
+        if (!facts.isNull("depart_time") && facts.optString("depart_time", "").isNotEmpty()) factParts.add("起飞 ${facts.optString("depart_time")}")
+        val weather = facts.optJSONObject("weather")
+        val weatherBrief = if (weather != null) weather.optString("brief", "") else ""
+        if (weatherBrief.isNotEmpty()) factParts.add("天气 $weatherBrief")
+        if (!facts.isNull("distance_km") && facts.optString("distance_km", "").isNotEmpty()) factParts.add("直线距离约 ${facts.optString("distance_km")} km")
+        if (factParts.isNotEmpty()) sb.append(factParts.joinToString(" · ")).append("\n")
+        val mapNote = facts.optString("map_note", "")
+        if (mapNote.isNotEmpty()) sb.append(mapNote).append("\n")
+        val timeline = plan.optJSONArray("timeline")
+        if (timeline != null && timeline.length() > 0) {
+            sb.append("\n行程时间线\n")
+            for (i in 0 until timeline.length()) {
+                val item = timeline.optJSONObject(i) ?: continue
+                sb.append("· ").append(item.optString("time", "")).append(" ")
+                    .append(item.optString("title", "")).append("\n")
+                val detail = item.optString("detail", "")
+                if (detail.isNotEmpty()) sb.append("  ").append(detail).append("\n")
+            }
+        }
+        val tips = plan.optJSONArray("tips")
+        if (tips != null && tips.length() > 0) {
+            sb.append("\nAI 建议\n")
+            for (i in 0 until tips.length()) {
+                val tip = tips.optString(i, "")
+                if (tip.isNotEmpty()) sb.append("· ").append(tip).append("\n")
+            }
+        }
+        val checks = plan.optJSONArray("checklist_additions")
+        if (checks != null && checks.length() > 0) {
+            sb.append("\n建议加入出行清单\n")
+            for (i in 0 until checks.length()) {
+                val c = checks.optString(i, "")
+                if (c.isNotEmpty()) sb.append("＋ ").append(c).append("\n")
+            }
+        }
+        val disclaimer = obj.optString("disclaimer", "")
+        if (disclaimer.isNotEmpty()) sb.append("\n").append(disclaimer)
+        return sb.toString().trim()
+    }
+
+    private fun tripSourceLabel(source: String): String = when (source) {
+        "cloud_llm" -> "云端 AI 叙述（数字事实已校验）"
+        "local" -> "本地行程规划器"
+        else -> source.ifEmpty { "本地规划" }
+    }
+
+    private fun openOrderIntel(order: OrderItem) {
+        intelTitle = "实时情报 · #${order.id} ${order.target}"
+        intelText = "正在查询天气、机场气象与地面交通…"
+        intelDialog = true
+        executor.execute {
+            try {
+                val res = api.getOrderIntel(order.id)
+                val intel = res.optJSONObject("intel")
+                val text = if (intel == null) {
+                    "暂无实时情报（数据源未配置或暂不可用）"
+                } else {
+                    formatIntel(intel)
+                }
+                runOnUiThread {
+                    if (destroyed) return@runOnUiThread
+                    intelText = text
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    if (destroyed) return@runOnUiThread
+                    intelText = "读取实时情报失败：${messageOf(e)}"
+                }
+            }
+        }
+    }
+
+    private fun formatIntel(intel: JSONObject): String {
+        val sb = StringBuilder()
+        val sources = intel.optJSONArray("sources")
+        if (sources != null && sources.length() > 0) {
+            val list = ArrayList<String>()
+            for (i in 0 until sources.length()) list.add(sources.optString(i, ""))
+            sb.append("来源：").append(list.filter { it.isNotEmpty() }.joinToString(" · ")).append("\n\n")
+        }
+        val dest = intel.optJSONObject("destination") ?: JSONObject()
+        val destWeather = dest.optJSONObject("weather")
+        val forecast = destWeather?.optJSONObject("forecast")
+        val air = destWeather?.optJSONObject("air_quality")
+        val city = dest.optString("city", "")
+        val brief = destWeather?.optString("brief", "") ?: ""
+        sb.append("目的地天气与空气\n")
+        if (city.isNotEmpty()) sb.append("目的地 ").append(city).append(" · ")
+        if (brief.isNotEmpty()) sb.append(brief)
+        if (forecast != null) {
+            val precip = forecast.optString("precipitation_probability", "")
+            val wind = forecast.optString("wind_speed_max", "")
+            if (precip.isNotEmpty() && precip != "null") sb.append(" · 降水概率 ").append(precip).append("%")
+            if (wind.isNotEmpty() && wind != "null") sb.append(" · 风速 ").append(wind).append(" km/h")
+        }
+        sb.append("\n")
+        if (air != null) {
+            val pm = air.optString("pm2_5", "")
+            val aqi = air.optString("us_aqi", "")
+            if ((pm.isNotEmpty() && pm != "null") || (aqi.isNotEmpty() && aqi != "null")) {
+                sb.append("空气质量：PM2.5 ").append(pm.ifEmpty { "—" }).append(" · US AQI ")
+                    .append(aqi.ifEmpty { "—" }).append("（").append(air.optString("level", "未知")).append("）\n")
+            }
+        }
+        val destAirport = dest.optJSONObject("airport")
+        val metar = dest.optJSONObject("metar")
+        val taf = dest.optJSONObject("taf")
+        val airportName = destAirport?.optString("name", "") ?: ""
+        if (airportName.isNotEmpty() || !metar?.optString("raw", "").isNullOrEmpty() || !taf?.optString("raw", "").isNullOrEmpty()) {
+            sb.append("\n机场与航空气象\n")
+            if (airportName.isNotEmpty()) {
+                sb.append(airportName)
+                val iata = destAirport?.optString("iata", "") ?: ""
+                val icao = destAirport?.optString("icao", "") ?: ""
+                if (iata.isNotEmpty()) sb.append("（").append(iata)
+                if (icao.isNotEmpty()) sb.append(" / ").append(icao)
+                if (iata.isNotEmpty()) sb.append("）")
+                sb.append("\n")
+            }
+            val metarRaw = metar?.optString("raw", "") ?: ""
+            if (metarRaw.isNotEmpty()) sb.append("METAR：").append(metarRaw).append("\n")
+            val tafRaw = taf?.optString("raw", "") ?: ""
+            if (tafRaw.isNotEmpty()) sb.append("TAF：").append(tafRaw).append("\n")
+        }
+        val flightStatus = intel.optJSONObject("flight_status")
+        if (flightStatus != null) {
+            val count = flightStatus.optString("count", "")
+            if (count.isNotEmpty() && count != "null") sb.append("附近航班动态：").append(count).append(" 架\n")
+        }
+        val transfer = intel.optJSONObject("ground_transfer")
+        val route = transfer?.optJSONObject("route")
+        if (route != null) {
+            val dist = route.optString("distance_km", "")
+            if (dist.isNotEmpty() && dist != "null") {
+                sb.append("\n机场 ↔ 市区接驳\n")
+                sb.append(transfer?.optString("city", "") ?: "").append(" 机场到市区约 ").append(dist).append(" km")
+                val dur = route.optString("duration_minutes", "")
+                if (dur.isNotEmpty() && dur != "null") sb.append(" · 驾车约 ").append(dur).append(" 分钟")
+                sb.append("（").append(route.optString("source_label", "高德地图")).append("）\n")
+            }
+        }
+        val holiday = intel.optJSONObject("holiday")
+        if (holiday != null && holiday.optString("date", "").isNotEmpty()) {
+            sb.append("\n节假日提示\n").append(holiday.optString("date", "")).append(" · ")
+                .append(holiday.optString("local_name", holiday.optString("name", ""))).append("\n")
+        }
+        val fx = intel.optJSONObject("fx")
+        if (fx != null && fx.optString("rate", "").isNotEmpty() && fx.optString("rate", "") != "null") {
+            sb.append("\n汇率参考\n1 ").append(fx.optString("base", "")).append(" ≈ ")
+                .append(fx.optString("rate", "")).append(" ").append(fx.optString("quote", "")).append("\n")
+        }
+        val disclaimer = intel.optString("disclaimer", "")
+        if (disclaimer.isNotEmpty()) sb.append("\n").append(disclaimer)
+        return sb.toString().trim()
+    }
+
+    /* ---------- 高级功能：付款截图 AI 核验 ---------- */
+
+    private fun analyzeProofImage(orderId: Long, uri: Uri) {
+        toast("正在上传并核验付款截图…")
+        executor.execute {
+            try {
+                val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    ?: throw IllegalStateException("无法读取图片")
+                var data = bytes
+                var mediaType = contentResolver.getType(uri) ?: "image/png"
+                if (mediaType !in listOf("image/png", "image/jpeg", "image/jpg", "image/webp", "image/gif")) {
+                    mediaType = "image/png"
+                }
+                if (data.size > 1_500_000) {
+                    val bmp = BitmapFactory.decodeByteArray(data, 0, data.size)
+                    if (bmp != null) {
+                        val out = ByteArrayOutputStream()
+                        bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 80, out)
+                        data = out.toByteArray()
+                        mediaType = "image/jpeg"
+                    }
+                }
+                if (data.size > 2_000_000) throw IllegalStateException("图片过大，请压缩后再试")
+                val base64 = Base64.encodeToString(data, Base64.NO_WRAP)
+                val res = api.analyzePaymentProof(orderId, base64, mediaType)
+                val fields = res.optJSONObject("fields") ?: JSONObject()
+                val orderNo = if (fields.isNull("order_no")) "" else fields.optString("order_no", "")
+                val paidAmount = if (fields.isNull("paid_amount")) null else fields.optInt("paid_amount")
+                val invocationId = if (res.isNull("invocation_id")) null else res.optInt("invocation_id")
+                val text = formatProofResult(res)
+                runOnUiThread {
+                    if (destroyed) return@runOnUiThread
+                    proofResult = ProofResult(orderId, text, orderNo, paidAmount, invocationId)
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    if (!destroyed) toast("核验失败：${messageOf(e)}")
+                }
+            }
+        }
+    }
+
+    private fun formatProofResult(res: JSONObject): String {
+        val sb = StringBuilder()
+        val verified = res.optBoolean("verified", false)
+        sb.append(if (verified) "核验通过" else "核验未通过 / 需人工确认").append("\n")
+        val confidence = res.optString("confidence_label", "")
+        if (confidence.isNotEmpty()) sb.append("可信度：").append(confidence).append("\n")
+        val fields = res.optJSONObject("fields") ?: JSONObject()
+        sb.append("\n识别字段\n")
+        sb.append("订单号：").append(fieldText(fields, "order_no")).append("\n")
+        sb.append("实付金额：").append(fieldText(fields, "paid_amount")).append("\n")
+        sb.append("支付状态：").append(fieldText(fields, "payment_status")).append("\n")
+        sb.append("平台：").append(fieldText(fields, "platform")).append("\n")
+        val checks = res.optJSONObject("checks")
+        if (checks != null && checks.length() > 0) {
+            sb.append("\n校验项\n")
+            val keys = checks.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                sb.append("· ").append(checkLabel(key)).append("：").append(checks.optString(key, "")).append("\n")
+            }
+        }
+        val notes = res.optJSONArray("notes")
+        if (notes != null && notes.length() > 0) {
+            sb.append("\n说明\n")
+            for (i in 0 until notes.length()) {
+                val note = notes.optString(i, "")
+                if (note.isNotEmpty()) sb.append("· ").append(note).append("\n")
+            }
+        }
+        val disclaimer = res.optString("disclaimer", "")
+        if (disclaimer.isNotEmpty()) sb.append("\n").append(disclaimer)
+        return sb.toString().trim()
+    }
+
+    private fun fieldText(obj: JSONObject, key: String): String =
+        if (obj.isNull(key)) "未识别" else obj.optString(key, "未识别").ifEmpty { "未识别" }
+
+    private fun checkLabel(key: String): String = when (key) {
+        "order_no_present" -> "识别到订单号"
+        "order_no_format_valid" -> "订单号格式有效"
+        "amount_present" -> "识别到金额"
+        "amount_matches" -> "金额与锁价一致"
+        "status_paid" -> "显示已支付"
+        "platform_recognized" -> "平台识别"
+        "prompt_injection_detected" -> "疑似提示注入"
+        else -> key
+    }
+
+    /* ---------- 高级功能：搭子共享委托 ---------- */
+
+    private fun openOrderShare(order: OrderItem) {
+        shareDialogVisible = true
+        shareData = null
+        shareMediationText = ""
+        shareBusy = true
+        shareOrderId = order.id
+        executor.execute {
+            try {
+                val res = api.createShare(order.id)
+                val share = res.optJSONObject("share")
+                runOnUiThread {
+                    if (destroyed) return@runOnUiThread
+                    shareBusy = false
+                    shareData = share
+                    if (share == null) toast("开启共享返回为空")
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    if (destroyed) return@runOnUiThread
+                    shareBusy = false
+                    shareDialogVisible = false
+                    toast(messageOf(e))
+                }
+            }
+        }
+    }
+
+    private fun refreshShareData() {
+        val orderId = shareOrderId
+        val code = shareData?.optString("code", "") ?: ""
+        if (shareBusy) return
+        shareBusy = true
+        executor.execute {
+            try {
+                val res = if (orderId != null) api.getShare(orderId) else api.getShareByCode(code)
+                val share = res.optJSONObject("share")
+                runOnUiThread {
+                    if (destroyed) return@runOnUiThread
+                    shareBusy = false
+                    if (share != null) shareData = share
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    if (destroyed) return@runOnUiThread
+                    shareBusy = false
+                    toast(messageOf(e))
+                }
+            }
+        }
+    }
+
+    private fun mediateShare() {
+        val code = shareData?.optString("code", "") ?: ""
+        if (code.isEmpty() || shareBusy) return
+        shareBusy = true
+        executor.execute {
+            try {
+                val res = api.mediateShareByCode(code)
+                val mediation = res.optJSONObject("mediation")
+                val text = if (mediation != null) formatMediation(mediation) else ""
+                runOnUiThread {
+                    if (destroyed) return@runOnUiThread
+                    shareBusy = false
+                    shareMediationText = text
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    if (destroyed) return@runOnUiThread
+                    shareBusy = false
+                    toast(messageOf(e))
+                }
+            }
+        }
+    }
+
+    private fun formatMediation(m: JSONObject): String {
+        val sb = StringBuilder()
+        val headline = m.optString("headline", "")
+        if (headline.isNotEmpty()) sb.append(headline).append("\n")
+        val summary = m.optString("summary", "")
+        if (summary.isNotEmpty()) sb.append(summary).append("\n")
+        val impacts = m.optJSONArray("member_impacts")
+        if (impacts != null && impacts.length() > 0) {
+            sb.append("\n成员影响\n")
+            for (i in 0 until impacts.length()) {
+                val item = impacts.optJSONObject(i) ?: continue
+                sb.append("· ").append(item.optString("display_name", "")).append("：")
+                    .append(item.optString("impact", "")).append("\n")
+            }
+        }
+        val suggestions = m.optJSONArray("suggestions")
+        if (suggestions != null && suggestions.length() > 0) {
+            sb.append("\n协调建议\n")
+            for (i in 0 until suggestions.length()) {
+                val s = suggestions.optString(i, "")
+                if (s.isNotEmpty()) sb.append(i + 1).append(". ").append(s).append("\n")
+            }
+        }
+        val source = m.optString("source", "")
+        if (source.isNotEmpty()) {
+            sb.append("\n来源：").append(if (source == "cloud_llm") "云端 AI 叙述（数字事实已校验）" else "本地协调模板")
+            val fallback = m.optString("fallback_reason", "")
+            if (fallback.isNotEmpty()) sb.append(" · ").append(fallback)
+        }
+        val disclaimer = m.optString("disclaimer", "")
+        if (disclaimer.isNotEmpty()) sb.append("\n").append(disclaimer)
+        return sb.toString().trim()
+    }
+
+    private fun shareInfoText(data: JSONObject): String {
+        val sb = StringBuilder()
+        val code = data.optString("code", "")
+        val role = data.optString("viewer_role", "")
+        sb.append("#").append(data.optLong("order_id")).append(" ").append(data.optString("order_target", ""))
+        sb.append(" · ").append(if (role == "owner") "发起人" else if (role == "member") "成员" else role)
+        sb.append("\n邀请码：").append(code)
+        val expires = data.optString("expires_at_local", "")
+        if (expires.isNotEmpty()) sb.append(" · ").append(expires).append(" 前有效")
+        sb.append("\n\n成员\n")
+        val members = data.optJSONArray("members")
+        if (members != null) {
+            for (i in 0 until members.length()) {
+                val m = members.optJSONObject(i) ?: continue
+                sb.append("· ").append(m.optString("display_name", "")).append("（")
+                    .append(if (m.optString("role") == "owner") "发起人" else "成员").append("）")
+                val budget = if (m.isNull("budget_max")) "不限" else "¥${m.optInt("budget_max")}"
+                sb.append(" 预算 ").append(budget)
+                val timePref = m.optString("time_pref", "")
+                if (timePref.isNotEmpty()) sb.append(" · ").append(timeLabel(timePref))
+                if (m.optBoolean("direct_only", false)) sb.append(" · 必须直飞")
+                val airline = m.optString("airline", "")
+                if (airline.isNotEmpty()) sb.append(" · ").append(airline)
+                sb.append("\n")
+            }
+        }
+        val consensus = data.optJSONObject("consensus")
+        if (consensus != null) {
+            sb.append("\n多人偏好共识\n")
+            sb.append("预算：¥").append(if (consensus.isNull("budget_max")) "不限" else consensus.optInt("budget_max"))
+            sb.append(" · 时段：").append(consensus.optString("time_pref", "").ifEmpty { "不限/冲突" })
+            sb.append(" · 直飞：").append(if (consensus.optBoolean("direct_only", false)) "必须" else "不限")
+            val cabin = consensus.optString("cabin", "")
+            if (cabin.isNotEmpty()) sb.append(" · 舱等：").append(cabinLabel(cabin))
+            val airline = consensus.optString("airline", "")
+            if (airline.isNotEmpty()) sb.append(" · 航司：").append(airline)
+            sb.append("\n")
+            val conflicts = consensus.optJSONArray("conflicts")
+            if (conflicts != null && conflicts.length() > 0) {
+                val list = ArrayList<String>()
+                for (i in 0 until conflicts.length()) list.add(conflicts.optString(i, ""))
+                sb.append("冲突：").append(list.joinToString("；")).append("\n")
+            }
+            val advice = consensus.optString("advice", "")
+            if (advice.isNotEmpty()) sb.append(advice).append("\n")
+            if (!consensus.optBoolean("needs_update", false)) sb.append("当前委托条件已符合共识，无需更新。\n")
+        }
+        val disclaimer = data.optString("disclaimer", "")
+        if (disclaimer.isNotEmpty()) sb.append("\n").append(disclaimer)
+        return sb.toString().trim()
+    }
+
+    private fun timeLabel(value: String): String = when (value) {
+        "早" -> "早班"
+        "午" -> "午间"
+        "晚" -> "晚班"
+        "红眼" -> "凌晨/红眼"
+        else -> value
+    }
+
+    private fun cabinLabel(value: String): String = when (value) {
+        "economy" -> "经济舱"
+        "business" -> "商务舱"
+        "first" -> "头等舱"
+        else -> value
+    }
+
+    private fun applyShareConsensus() {
+        val orderId = shareOrderId ?: return
+        if (shareBusy) return
+        shareBusy = true
+        executor.execute {
+            try {
+                val res = api.applyShare(orderId)
+                val share = res.optJSONObject("share")
+                runOnUiThread {
+                    if (destroyed) return@runOnUiThread
+                    shareBusy = false
+                    if (share != null) shareData = share
+                    toast("已按共识更新委托")
+                    refreshData(false)
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    if (destroyed) return@runOnUiThread
+                    shareBusy = false
+                    toast(messageOf(e))
+                }
+            }
+        }
+    }
+
+    private fun closeShareForOrder() {
+        val orderId = shareOrderId ?: return
+        confirmDialog = ConfirmDialogState(
+            "关闭共享委托",
+            "关闭后邀请码立即失效，搭子将无法继续查看或投票。确定关闭吗？",
+            "确定关闭"
+        ) {
+            executor.execute {
+                try {
+                    api.closeShare(orderId)
+                    runOnUiThread {
+                        if (destroyed) return@runOnUiThread
+                        shareDialogVisible = false
+                        shareData = null
+                        shareMediationText = ""
+                        toast("已关闭共享委托")
+                    }
+                } catch (e: Exception) {
+                    runOnUiThread {
+                        if (!destroyed) toast(messageOf(e))
+                    }
+                }
+            }
+        }
+    }
+
+    private fun leaveShareByCode() {
+        val code = shareData?.optString("code", "") ?: return
+        confirmDialog = ConfirmDialogState(
+            "退出共享委托",
+            "确定退出该共享委托吗？",
+            "确定退出"
+        ) {
+            executor.execute {
+                try {
+                    api.leaveShare(code)
+                    runOnUiThread {
+                        if (destroyed) return@runOnUiThread
+                        shareDialogVisible = false
+                        shareData = null
+                        shareMediationText = ""
+                        toast("已退出共享委托")
+                        refreshData(false)
+                    }
+                } catch (e: Exception) {
+                    runOnUiThread {
+                        if (!destroyed) toast(messageOf(e))
+                    }
+                }
+            }
+        }
+    }
+
+    private fun voteShareCard(cardId: Long, vote: String) {
+        val code = shareData?.optString("code", "") ?: return
+        if (shareBusy) return
+        shareBusy = true
+        executor.execute {
+            try {
+                api.voteShareCard(code, cardId, vote)
+                val res = if (shareOrderId != null) api.getShare(shareOrderId!!) else api.getShareByCode(code)
+                val share = res.optJSONObject("share")
+                runOnUiThread {
+                    if (destroyed) return@runOnUiThread
+                    shareBusy = false
+                    if (share != null) shareData = share
+                    toast(if (vote == "agree") "已投票：同意购买" else "已投票：再等等")
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    if (destroyed) return@runOnUiThread
+                    shareBusy = false
+                    toast(messageOf(e))
+                }
+            }
+        }
+    }
+
+    private fun joinShareFromHub() {
+        val code = shareJoinCode.trim().uppercase(Locale.ROOT)
+        val name = shareJoinName.trim()
+        if (code.length < 4) {
+            toast("请输入邀请码")
+            return
+        }
+        if (name.isEmpty()) {
+            toast("请填写你的昵称")
+            return
+        }
+        shareBusy = true
+        executor.execute {
+            try {
+                val res = api.joinShare(code, name)
+                val share = res.optJSONObject("share")
+                runOnUiThread {
+                    if (destroyed) return@runOnUiThread
+                    shareBusy = false
+                    shareData = share
+                    shareOrderId = share?.optLong("order_id")
+                    shareMediationText = ""
+                    shareJoinCode = ""
+                    shareDialogVisible = true
+                    toast("已加入共享委托")
+                    refreshData(false)
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    if (destroyed) return@runOnUiThread
+                    shareBusy = false
+                    toast(messageOf(e))
+                }
+            }
+        }
+    }
+
+    private fun openShareByCodeFromHub() {
+        val code = shareJoinCode.trim().uppercase(Locale.ROOT)
+        if (code.length < 4) {
+            toast("请输入邀请码")
+            return
+        }
+        shareBusy = true
+        executor.execute {
+            try {
+                val res = api.getShareByCode(code)
+                val share = res.optJSONObject("share")
+                runOnUiThread {
+                    if (destroyed) return@runOnUiThread
+                    shareBusy = false
+                    if (share != null) {
+                        shareData = share
+                        shareOrderId = share.optLong("order_id")
+                        shareMediationText = ""
+                        shareDialogVisible = true
+                    } else {
+                        toast("未找到共享委托")
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    if (destroyed) return@runOnUiThread
+                    shareBusy = false
+                    toast(messageOf(e))
+                }
+            }
+        }
+    }
+
+    private fun showMyShares() {
+        executor.execute {
+            try {
+                val res = api.listShares()
+                val arr = res.optJSONArray("shares")
+                val sb = StringBuilder()
+                if (arr == null || arr.length() == 0) {
+                    sb.append("还没有参与任何共享委托。\n可在委托卡片点击「搭子」，或在「我的」输入邀请码加入。")
+                } else {
+                    for (i in 0 until arr.length()) {
+                        val s = arr.optJSONObject(i) ?: continue
+                        sb.append("#").append(s.optLong("order_id")).append(" ")
+                            .append(s.optString("order_target", "")).append("\n邀请码：")
+                            .append(s.optString("code", "")).append(" · ")
+                            .append(if (s.optString("role") == "owner") "我是发起人" else "我是成员").append("\n")
+                        if (i < arr.length() - 1) sb.append("\n")
+                    }
+                }
+                val text = sb.toString()
+                runOnUiThread {
+                    if (destroyed) return@runOnUiThread
+                    messageDialog = MessageDialogState("我参与的共享", text)
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    if (!destroyed) toast(messageOf(e))
+                }
+            }
+        }
+    }
+
+    /* ---------- 高级功能：系统日历订阅 ---------- */
+
+    private fun loadCalendarStatus() {
+        if (serverUrl.isEmpty() || screen != "main") return
+        executor.execute {
+            try {
+                val res = api.getCalendarStatus()
+                val sub = res.optJSONObject("subscription")
+                runOnUiThread {
+                    if (destroyed) return@runOnUiThread
+                    calendarData = sub
+                    if (sub == null || !sub.optBoolean("active", false)) {
+                        calendarUrl = ""
+                    }
+                }
+            } catch (_: Exception) {
+                // 状态加载失败静默，不影响主流程
+            }
+        }
+    }
+
+    private fun createCalendarSubscription() {
+        toast("正在生成日历订阅链接…")
+        executor.execute {
+            try {
+                val res = api.createCalendar("我的望航行程")
+                val sub = res.optJSONObject("subscription")
+                val path = sub?.optString("path", "").orEmpty()
+                val url = if (path.isNotEmpty()) webcalUrl(path) else ""
+                runOnUiThread {
+                    if (destroyed) return@runOnUiThread
+                    calendarData = sub
+                    calendarUrl = url
+                    toast(if (url.isNotEmpty()) "日历订阅链接已生成" else "日历订阅已开启")
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    if (!destroyed) toast(messageOf(e))
+                }
+            }
+        }
+    }
+
+    private fun revokeCalendarSubscription() {
+        confirmDialog = ConfirmDialogState(
+            "撤销日历订阅",
+            "撤销后旧的 webcal 订阅链接立即失效，确定继续吗？",
+            "确定撤销"
+        ) {
+            executor.execute {
+                try {
+                    api.revokeCalendar()
+                    runOnUiThread {
+                        if (destroyed) return@runOnUiThread
+                        calendarData = JSONObject().put("active", false)
+                        calendarUrl = ""
+                        toast("已撤销日历订阅")
+                    }
+                } catch (e: Exception) {
+                    runOnUiThread {
+                        if (!destroyed) toast(messageOf(e))
+                    }
+                }
+            }
+        }
+    }
+
+    private fun webcalUrl(path: String): String {
+        val base = try {
+            val uri = Uri.parse(serverUrl)
+            val host = uri.host ?: ""
+            val port = if (uri.port != -1) ":${uri.port}" else ""
+            "webcal://$host$port"
+        } catch (_: Exception) {
+            "webcal://"
+        }
+        return base + path
+    }
+
+    private fun copyToClipboard(text: String, label: String) {
+        if (text.isEmpty()) return
+        try {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            cm?.setPrimaryClip(ClipData.newPlainText("wingwatch", text))
+            toast("$label 已复制")
+        } catch (_: Exception) {
+            toast("复制失败")
+        }
     }
 
     /* ---------- 原生系统通知 ---------- */
@@ -973,6 +1917,7 @@ class MainActivity : ComponentActivity() {
         if (::prefs.isInitialized) {
             notifyPerm = currentNotificationPermission()
             if (screen == "main" && serverUrl.isNotEmpty()) startPolling()
+            if (screen == "main" && currentTab == 3) loadCalendarStatus()
         }
     }
 
@@ -987,6 +1932,14 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun AppContent() {
+        val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+            val pendingOrderId = proofOrderId
+            proofOrderId = null
+            if (uri != null && pendingOrderId != null) {
+                analyzeProofImage(pendingOrderId, uri)
+            }
+        }
+        launchImagePicker = { imagePicker.launch("image/*") }
         BackHandler(enabled = (screen == "setup" && serverUrl.isNotEmpty()) || (screen == "main" && currentTab != 0)) {
             if (screen == "setup") {
                 screen = "main"
@@ -1056,8 +2009,10 @@ class MainActivity : ComponentActivity() {
                             return@TextButton
                         }
                         val no = payOrderNo.trim()
+                        val pid = proofInvocationId
+                        proofInvocationId = null
                         paymentOrder = null
-                        confirmPayment(order.id, no, amount)
+                        confirmPayment(order.id, no, amount, pid)
                     }) { Text("确认已付款") }
                 },
                 dismissButton = {
@@ -1105,6 +2060,210 @@ class MainActivity : ComponentActivity() {
                 }
             )
         }
+        tripPlanOrder?.let { order ->
+            AlertDialog(
+                onDismissRequest = { tripPlanOrder = null },
+                title = { Text("AI 行程规划 · #${order.id} ${order.target}", fontWeight = FontWeight.Bold, fontSize = 16.sp) },
+                text = {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        OutlinedTextField(
+                            value = tripPlanNotes,
+                            onValueChange = { tripPlanNotes = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            placeholder = { Text("补充备注：住哪里、和谁去、想吃什么…（可选）", fontSize = 12.sp) },
+                            maxLines = 3,
+                            shape = RoundedCornerShape(10.dp)
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = { generateTripPlan() },
+                                enabled = !tripPlanLoading,
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp)
+                            ) { Text(if (tripPlanLoading) "规划中…" else "生成 AI 行程规划", fontSize = 12.sp) }
+                            OutlinedButton(
+                                onClick = { openTripPlan(order) },
+                                enabled = !tripPlanLoading,
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp)
+                            ) { Text("刷新最新", fontSize = 12.sp) }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Text(tripPlanText, fontSize = 13.sp, lineHeight = 20.sp, color = WwTextPrimary)
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { tripPlanOrder = null }) { Text("关闭") }
+                }
+            )
+        }
+        if (intelDialog) {
+            AlertDialog(
+                onDismissRequest = { intelDialog = false },
+                title = { Text(intelTitle, fontWeight = FontWeight.Bold, fontSize = 16.sp) },
+                text = {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        Text(intelText, fontSize = 13.sp, lineHeight = 20.sp, color = WwTextPrimary)
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { intelDialog = false }) { Text("关闭") }
+                }
+            )
+        }
+        proofResult?.let { proof ->
+            AlertDialog(
+                onDismissRequest = { proofResult = null },
+                title = { Text("付款截图 AI 核验结果", fontWeight = FontWeight.Bold, fontSize = 16.sp) },
+                text = {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        Text(proof.text, fontSize = 13.sp, lineHeight = 20.sp, color = WwTextPrimary)
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        val order = orders.firstOrNull { it.id == proof.orderId }
+                        proofResult = null
+                        if (order == null) {
+                            toast("委托列表已更新，请刷新后重试")
+                        } else {
+                            proofInvocationId = proof.invocationId
+                            payOrderNo = proof.orderNo
+                            payAmount = proof.paidAmount?.toString() ?: ""
+                            paymentOrder = order
+                        }
+                    }) { Text("回填到付款表单") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { proofResult = null }) { Text("关闭") }
+                }
+            )
+        }
+        if (shareDialogVisible) ShareDialog()
+    }
+
+    @Composable
+    private fun ShareDialog() {
+        val data = shareData
+        AlertDialog(
+            onDismissRequest = { shareDialogVisible = false },
+            title = { Text("搭子共享委托", fontWeight = FontWeight.Bold, fontSize = 16.sp) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    if (shareBusy && data == null) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = WwPrimary)
+                            Spacer(Modifier.width(8.dp))
+                            Text("正在加载共享信息…", fontSize = 13.sp, color = WwTextSecondary)
+                        }
+                    } else if (data == null) {
+                        Text("暂无共享信息", fontSize = 13.sp, color = WwTextSecondary)
+                    } else {
+                        Text(shareInfoText(data), fontSize = 13.sp, lineHeight = 20.sp, color = WwTextPrimary)
+                        val code = data.optString("code", "")
+                        val cardsArr = data.optJSONArray("cards")
+                        if (cardsArr != null && cardsArr.length() > 0) {
+                            Spacer(Modifier.height(8.dp))
+                            Text("决策卡投票（仅参考）", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = WwTextPrimary)
+                            for (i in 0 until cardsArr.length()) {
+                                val c = cardsArr.optJSONObject(i) ?: continue
+                                val votes = c.optJSONObject("votes")
+                                val cardId = c.optLong("id")
+                                Spacer(Modifier.height(6.dp))
+                                Text("· ${c.optString("title", "")} ¥${c.optInt("price")} × ${c.optInt("quantity")}", fontSize = 12.sp, color = WwTextSecondary)
+                                if (votes != null) {
+                                    Text("  同意 ${votes.optInt("agree")} · 再等等 ${votes.optInt("wait")}", fontSize = 11.sp, color = WwTextMuted)
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    OutlinedButton(
+                                        onClick = { voteShareCard(cardId, "agree") },
+                                        enabled = !shareBusy,
+                                        contentPadding = PaddingValues(horizontal = 8.dp),
+                                        modifier = Modifier.height(34.dp),
+                                        shape = RoundedCornerShape(8.dp)
+                                    ) { Text("同意", fontSize = 11.sp) }
+                                    OutlinedButton(
+                                        onClick = { voteShareCard(cardId, "wait") },
+                                        enabled = !shareBusy,
+                                        contentPadding = PaddingValues(horizontal = 8.dp),
+                                        modifier = Modifier.height(34.dp),
+                                        shape = RoundedCornerShape(8.dp)
+                                    ) { Text("再等等", fontSize = 11.sp) }
+                                }
+                            }
+                        }
+                        if (shareMediationText.isNotEmpty()) {
+                            Spacer(Modifier.height(10.dp))
+                            Surface(color = Color(0xFFF1F5F9), shape = RoundedCornerShape(10.dp)) {
+                                Text(shareMediationText, fontSize = 12.sp, lineHeight = 18.sp, color = WwTextSecondary, modifier = Modifier.padding(10.dp))
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedButton(
+                                onClick = { copyToClipboard(code, "邀请码") },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 4.dp)
+                            ) { Text("复制邀请码", fontSize = 11.sp) }
+                            OutlinedButton(
+                                onClick = { refreshShareData() },
+                                enabled = !shareBusy,
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 4.dp)
+                            ) { Text("刷新", fontSize = 11.sp) }
+                            OutlinedButton(
+                                onClick = { mediateShare() },
+                                enabled = !shareBusy,
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 4.dp)
+                            ) { Text("AI 协调", fontSize = 11.sp) }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (data.optBoolean("can_apply", false)) {
+                                Button(
+                                    onClick = { applyShareConsensus() },
+                                    enabled = !shareBusy,
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 4.dp)
+                                ) { Text("应用共识", fontSize = 11.sp) }
+                            }
+                            val role = data.optString("viewer_role", "")
+                            if (role == "member") {
+                                OutlinedButton(
+                                    onClick = { leaveShareByCode() },
+                                    enabled = !shareBusy,
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 4.dp),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = WwDanger)
+                                ) { Text("退出共享", fontSize = 11.sp) }
+                            }
+                            if (role == "owner" || role == "admin") {
+                                OutlinedButton(
+                                    onClick = { closeShareForOrder() },
+                                    enabled = !shareBusy,
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 4.dp),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = WwDanger)
+                                ) { Text("关闭共享", fontSize = 11.sp) }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { shareDialogVisible = false }) { Text("关闭") }
+            }
+        )
     }
 
     @Composable
@@ -1263,7 +2422,18 @@ class MainActivity : ComponentActivity() {
                     )
                     NavigationBarItem(
                         selected = currentTab == 2,
-                        onClick = { currentTab = 2 },
+                        onClick = {
+                            currentTab = 2
+                        },
+                        icon = { Text("AI", fontWeight = FontWeight.Bold, fontSize = 12.sp) },
+                        label = { Text("AI") }
+                    )
+                    NavigationBarItem(
+                        selected = currentTab == 3,
+                        onClick = {
+                            currentTab = 3
+                            loadCalendarStatus()
+                        },
                         icon = { Icon(Icons.Filled.Person, contentDescription = null) },
                         label = { Text("我的") }
                     )
@@ -1281,6 +2451,7 @@ class MainActivity : ComponentActivity() {
                 when (currentTab) {
                     0 -> OrdersTab()
                     1 -> CardsTab()
+                    2 -> AgentTab()
                     else -> MineTab()
                 }
             }
@@ -1394,6 +2565,7 @@ class MainActivity : ComponentActivity() {
                                 ) { Text("去官方付款", fontSize = 13.sp) }
                                 OutlinedButton(
                                     onClick = {
+                                        proofInvocationId = null
                                         payOrderNo = ""
                                         payAmount = if (pay.total > 0) pay.total.toString() else ""
                                         paymentOrder = order
@@ -1403,13 +2575,25 @@ class MainActivity : ComponentActivity() {
                                     shape = RoundedCornerShape(10.dp)
                                 ) { Text("我已付款", fontSize = 13.sp) }
                             }
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                TextButton(onClick = { abandonPayment(order.id) }, modifier = Modifier.weight(1f)) {
-                                    Text("没付，继续盯", fontSize = 12.sp)
-                                }
-                                TextButton(onClick = { showReceipts(order.id) }, modifier = Modifier.weight(1f)) {
-                                    Text("回执", fontSize = 12.sp)
-                                }
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                TextButton(
+                                    onClick = {
+                                        proofOrderId = order.id
+                                        launchImagePicker?.invoke()
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    contentPadding = PaddingValues(horizontal = 2.dp)
+                                ) { Text("截图核验", fontSize = 12.sp) }
+                                TextButton(
+                                    onClick = { abandonPayment(order.id) },
+                                    modifier = Modifier.weight(1f),
+                                    contentPadding = PaddingValues(horizontal = 2.dp)
+                                ) { Text("没付继续盯", fontSize = 12.sp) }
+                                TextButton(
+                                    onClick = { showReceipts(order.id) },
+                                    modifier = Modifier.weight(1f),
+                                    contentPadding = PaddingValues(horizontal = 2.dp)
+                                ) { Text("回执", fontSize = 12.sp) }
                             }
                         }
                     }
@@ -1438,6 +2622,27 @@ class MainActivity : ComponentActivity() {
                             ) { Text("取消委托", fontSize = 13.sp) }
                         }
                     }
+                }
+                Spacer(Modifier.height(4.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedButton(
+                        onClick = { openTripPlan(order) },
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 4.dp),
+                        shape = RoundedCornerShape(10.dp)
+                    ) { Text("行程规划", fontSize = 12.sp) }
+                    OutlinedButton(
+                        onClick = { openOrderIntel(order) },
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 4.dp),
+                        shape = RoundedCornerShape(10.dp)
+                    ) { Text("实时情报", fontSize = 12.sp) }
+                    OutlinedButton(
+                        onClick = { openOrderShare(order) },
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 4.dp),
+                        shape = RoundedCornerShape(10.dp)
+                    ) { Text("搭子", fontSize = 12.sp) }
                 }
             }
         }
@@ -1516,6 +2721,138 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
+    private fun AgentTab() {
+        val listState = rememberLazyListState()
+        LaunchedEffect(agentMessages.size, agentBusy) {
+            if (agentMessages.isNotEmpty()) {
+                listState.animateScrollToItem(agentMessages.size - 1)
+            }
+        }
+        Column(Modifier.fillMaxSize()) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "AI 智能体 · 多轮工具调用与待确认方案",
+                    fontSize = 12.sp,
+                    color = WwTextSecondary,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(onClick = { newAgentConversation() }, enabled = !agentBusy) {
+                    Text("新对话", fontSize = 12.sp)
+                }
+            }
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                val quickPrompts = listOf(
+                    "我的委托",
+                    "帮我蹲明天福州飞成都的机票，预算800，两张",
+                    "今天有什么要提醒的？"
+                )
+                quickPrompts.forEach { prompt ->
+                    OutlinedButton(
+                        onClick = { sendAgentMessage(prompt) },
+                        enabled = !agentBusy,
+                        contentPadding = PaddingValues(horizontal = 10.dp),
+                        shape = RoundedCornerShape(50)
+                    ) { Text(prompt, fontSize = 11.sp, maxLines = 1) }
+                }
+            }
+            LazyColumn(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                state = listState,
+                contentPadding = PaddingValues(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (agentMessages.isEmpty()) {
+                    item {
+                        EmptyCard("你好，我是望航 AI 智能体。\n可以问我「我的委托」、让我帮你蹲机票、查询/修改委托；修改类动作只会生成待确认方案，需你点击确认后才会执行。")
+                    }
+                }
+                items(agentMessages) { msg ->
+                    AgentBubble(msg)
+                }
+                if (agentBusy) {
+                    item {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = WwPrimary)
+                            Spacer(Modifier.width(8.dp))
+                            Text("智能体思考中…", fontSize = 12.sp, color = WwTextSecondary)
+                        }
+                    }
+                }
+            }
+            Row(
+                Modifier.fillMaxWidth().padding(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedTextField(
+                    value = agentInput,
+                    onValueChange = { agentInput = it },
+                    modifier = Modifier.weight(1f),
+                    placeholder = { Text("问智能体：我的委托 / 帮我蹲…", fontSize = 12.sp) },
+                    maxLines = 3,
+                    shape = RoundedCornerShape(12.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Button(
+                    onClick = { sendAgentMessage() },
+                    enabled = !agentBusy && agentInput.isNotBlank(),
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp)
+                ) { Text("发送", fontSize = 13.sp) }
+            }
+        }
+    }
+
+    @Composable
+    private fun AgentBubble(msg: AgentMessage) {
+        val isUser = msg.role == "user"
+        Box(Modifier.fillMaxWidth(), contentAlignment = if (isUser) Alignment.CenterEnd else Alignment.CenterStart) {
+            Surface(
+                color = if (isUser) WwPrimary else Color.White,
+                contentColor = if (isUser) Color.White else WwTextPrimary,
+                shape = RoundedCornerShape(14.dp),
+                tonalElevation = if (isUser) 0.dp else 1.dp,
+                shadowElevation = if (isUser) 0.dp else 1.dp,
+                modifier = Modifier.widthIn(max = 310.dp)
+            ) {
+                Column(Modifier.padding(12.dp)) {
+                    Text(msg.content, fontSize = 13.sp, lineHeight = 19.sp)
+                    msg.proposals.forEach { proposal ->
+                        Spacer(Modifier.height(8.dp))
+                        Surface(
+                            color = Color(0xFFF1F5F9),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(Modifier.padding(8.dp)) {
+                                Text("待确认方案：${proposal.summary}", fontSize = 12.sp, color = WwTextPrimary, lineHeight = 17.sp)
+                                Row {
+                                    TextButton(
+                                        onClick = { confirmAgentProposal(proposal.id) },
+                                        enabled = !agentBusy,
+                                        contentPadding = PaddingValues(horizontal = 6.dp)
+                                    ) { Text("确认执行", fontSize = 12.sp) }
+                                    TextButton(
+                                        onClick = { rejectAgentProposal(proposal.id) },
+                                        enabled = !agentBusy,
+                                        contentPadding = PaddingValues(horizontal = 6.dp),
+                                        colors = ButtonDefaults.textButtonColors(contentColor = WwTextMuted)
+                                    ) { Text("忽略", fontSize = 12.sp) }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
     private fun MineTab() {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
@@ -1556,7 +2893,7 @@ class MainActivity : ComponentActivity() {
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        "开启后，App 运行或后台存活时收到决策卡、待付款提醒会弹出系统通知；App 被系统彻底杀掉后需依赖后端外部通知通道。",
+                        "开启后，App 运行或后台存活时收到决策卡、待付款提醒会弹出系统通知；App 被系统彻底杀掉后需依赖后端外部通知通道。Web Push 仅浏览器 HTTPS 可用，原生端使用本机系统通知。",
                         fontSize = 12.sp,
                         color = WwTextMuted,
                         lineHeight = 18.sp
@@ -1593,6 +2930,120 @@ class MainActivity : ComponentActivity() {
                             contentPadding = PaddingValues(horizontal = 8.dp)
                         ) { Text("通知设置", fontSize = 13.sp) }
                     }
+                }
+            }
+            item {
+                SectionCard("搭子共享") {
+                    Text(
+                        "有邀请码？加入搭子的共享委托；也可以打开已有共享查看成员偏好共识、AI 协调建议与决策卡投票。",
+                        fontSize = 12.sp,
+                        color = WwTextMuted,
+                        lineHeight = 18.sp
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = shareJoinCode,
+                        onValueChange = { shareJoinCode = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("邀请码", fontSize = 12.sp) },
+                        singleLine = true,
+                        placeholder = { Text("8 位邀请码") },
+                        shape = RoundedCornerShape(10.dp)
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedTextField(
+                        value = shareJoinName,
+                        onValueChange = { shareJoinName = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("你的昵称（加入时填写）", fontSize = 12.sp) },
+                        singleLine = true,
+                        placeholder = { Text("如 小王") },
+                        shape = RoundedCornerShape(10.dp)
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Button(
+                            onClick = { joinShareFromHub() },
+                            enabled = !shareBusy,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 4.dp)
+                        ) { Text("加入共享", fontSize = 12.sp) }
+                        OutlinedButton(
+                            onClick = { openShareByCodeFromHub() },
+                            enabled = !shareBusy,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 4.dp)
+                        ) { Text("打开共享", fontSize = 12.sp) }
+                    }
+                    TextButton(onClick = { showMyShares() }, modifier = Modifier.fillMaxWidth()) {
+                        Text("查看我参与的共享", fontSize = 12.sp)
+                    }
+                }
+            }
+            item {
+                SectionCard("系统日历订阅") {
+                    val active = calendarData?.optBoolean("active", false) == true
+                    Text(
+                        "当前状态：${if (active) "已开启" else "未开启"}",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (active) WwSuccess else WwTextSecondary
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    if (active) {
+                        val label = calendarData?.optString("label", "").orEmpty()
+                        if (label.isNotEmpty()) {
+                            Text("订阅名称：$label", fontSize = 12.sp, color = WwTextSecondary)
+                        }
+                        if (calendarUrl.isNotEmpty()) {
+                            Spacer(Modifier.height(6.dp))
+                            Surface(color = Color(0xFFF1F5F9), shape = RoundedCornerShape(8.dp)) {
+                                Text(
+                                    calendarUrl,
+                                    fontSize = 11.sp,
+                                    color = WwTextSecondary,
+                                    modifier = Modifier.padding(8.dp)
+                                )
+                            }
+                            TextButton(onClick = { copyToClipboard(calendarUrl, "日历订阅链接") }) {
+                                Text("复制订阅链接", fontSize = 12.sp)
+                            }
+                        } else {
+                            Text(
+                                "只读链接仅在生成/重新生成时显示；如需新链接请点击下方重新生成（旧链接立即失效）。",
+                                fontSize = 12.sp,
+                                color = WwTextMuted,
+                                lineHeight = 18.sp
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Button(
+                            onClick = { createCalendarSubscription() },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 4.dp)
+                        ) { Text(if (active) "重新生成链接" else "生成订阅链接", fontSize = 12.sp) }
+                        if (active) {
+                            OutlinedButton(
+                                onClick = { revokeCalendarSubscription() },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = WwDanger),
+                                contentPadding = PaddingValues(horizontal = 4.dp)
+                            ) { Text("撤销订阅", fontSize = 12.sp) }
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "生成只读 webcal 链接，可添加到系统日历；行程与盯守状态会自动同步。",
+                        fontSize = 12.sp,
+                        color = WwTextMuted,
+                        lineHeight = 18.sp
+                    )
                 }
             }
             item {

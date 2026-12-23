@@ -105,12 +105,95 @@ class ApiClient(context: Context) {
     fun rejectCard(cardId: Long): JSONObject =
         request("POST", "/api/cards/$cardId/reject", JSONObject(), auth = true)
 
-    fun confirmPayment(orderId: Long, orderNo: String?, paidAmount: Int?): JSONObject {
+    fun confirmPayment(
+        orderId: Long,
+        orderNo: String?,
+        paidAmount: Int?,
+        proofInvocationId: Int? = null
+    ): JSONObject {
         val body = JSONObject()
         if (!orderNo.isNullOrBlank()) body.put("order_no", orderNo.trim())
         if (paidAmount != null) body.put("paid_amount", paidAmount)
+        if (proofInvocationId != null) body.put("proof_invocation_id", proofInvocationId)
         return request("POST", "/api/orders/$orderId/payment/confirm", body, auth = true)
     }
+
+    fun analyzePaymentProof(orderId: Long, imageBase64: String, mediaType: String): JSONObject {
+        val body = JSONObject()
+            .put("image_base64", imageBase64)
+            .put("image_media_type", mediaType)
+        return request("POST", "/api/orders/$orderId/payment/proof-analyze", body, auth = true)
+    }
+
+    fun getTripPlan(orderId: Long): JSONObject =
+        request("GET", "/api/orders/$orderId/trip-plan", null, auth = true)
+
+    fun createTripPlan(orderId: Long, notes: String): JSONObject {
+        val body = JSONObject().put("notes", notes)
+        return request("POST", "/api/orders/$orderId/trip-plan", body, auth = true)
+    }
+
+    fun getOrderIntel(orderId: Long): JSONObject =
+        request("GET", "/api/intel/orders/$orderId", null, auth = true)
+
+    fun agentRun(text: String, sessionId: String?): JSONObject {
+        val body = JSONObject().put("text", text)
+        if (!sessionId.isNullOrBlank()) body.put("session_id", sessionId)
+        return request("POST", "/api/agent/run", body, auth = true)
+    }
+
+    fun agentConfirmProposal(sessionId: String, proposalId: String): JSONObject =
+        request("POST", "/api/agent/sessions/${enc(sessionId)}/proposals/${enc(proposalId)}/confirm", JSONObject(), auth = true)
+
+    fun agentRejectProposal(sessionId: String, proposalId: String): JSONObject =
+        request("POST", "/api/agent/sessions/${enc(sessionId)}/proposals/${enc(proposalId)}/reject", JSONObject(), auth = true)
+
+    fun createShare(orderId: Long): JSONObject =
+        request("POST", "/api/orders/$orderId/share", JSONObject(), auth = true)
+
+    fun getShare(orderId: Long): JSONObject =
+        request("GET", "/api/orders/$orderId/share", null, auth = true)
+
+    fun applyShare(orderId: Long): JSONObject =
+        request("POST", "/api/orders/$orderId/share/apply", JSONObject(), auth = true)
+
+    fun closeShare(orderId: Long): JSONObject =
+        request("DELETE", "/api/orders/$orderId/share", null, auth = true)
+
+    fun mediateShareByCode(code: String): JSONObject =
+        request("POST", "/api/shares/${enc(code)}/mediate", JSONObject(), auth = true)
+
+    fun joinShare(code: String, displayName: String): JSONObject {
+        val body = JSONObject()
+            .put("code", code)
+            .put("display_name", displayName)
+        return request("POST", "/api/shares/join", body, auth = true)
+    }
+
+    fun listShares(): JSONObject =
+        request("GET", "/api/shares", null, auth = true)
+
+    fun getShareByCode(code: String): JSONObject =
+        request("GET", "/api/shares/${enc(code)}", null, auth = true)
+
+    fun leaveShare(code: String): JSONObject =
+        request("POST", "/api/shares/${enc(code)}/leave", JSONObject(), auth = true)
+
+    fun voteShareCard(code: String, cardId: Long, vote: String): JSONObject {
+        val body = JSONObject().put("vote", vote)
+        return request("POST", "/api/shares/${enc(code)}/cards/$cardId/vote", body, auth = true)
+    }
+
+    fun getCalendarStatus(): JSONObject =
+        request("GET", "/api/me/calendar/subscription", null, auth = true)
+
+    fun createCalendar(label: String): JSONObject {
+        val body = JSONObject().put("label", label)
+        return request("POST", "/api/me/calendar/subscription", body, auth = true)
+    }
+
+    fun revokeCalendar(): JSONObject =
+        request("DELETE", "/api/me/calendar/subscription", null, auth = true)
 
     fun abandonPayment(orderId: Long): JSONObject =
         request("POST", "/api/orders/$orderId/payment/abandon", JSONObject(), auth = true)
