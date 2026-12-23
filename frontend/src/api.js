@@ -238,6 +238,40 @@ export async function streamAgentRun(payload, onEvent) {
   return finalResult
 }
 
+function blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => {
+      const result = String(reader.result || '')
+      const idx = result.indexOf(',')
+      resolve(idx >= 0 ? result.slice(idx + 1) : '')
+    }
+    reader.onerror = () => reject(reader.error || new Error('读取文件失败'))
+    reader.readAsDataURL(blob)
+  })
+}
+
+/** 保存 Blob 文件：Android WebView 壳走原生桥接写入系统「下载」目录，浏览器走 a[download]。 */
+async function saveBlobFile(blob, filename) {
+  const bridge =
+    typeof window !== 'undefined' && window.WingWatchAndroid
+      ? window.WingWatchAndroid
+      : null
+  if (bridge && typeof bridge.saveBase64 === 'function') {
+    const base64 = await blobToBase64(blob)
+    bridge.saveBase64(filename, blob.type || 'application/octet-stream', base64)
+    return
+  }
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
 /** 下载已成交委托单的 .ics 日历（需要带用户凭证，故用 fetch + blob 而不是裸链接）。 */
 async function downloadCalendar(orderId) {
   await ensureUser()
@@ -255,14 +289,7 @@ async function downloadCalendar(orderId) {
     throw err
   }
   const blob = await res.blob()
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = `wingwatch-order-${orderId}.ics`
-  document.body.appendChild(a)
-  a.click()
-  a.remove()
-  setTimeout(() => URL.revokeObjectURL(url), 1000)
+  await saveBlobFile(blob, `wingwatch-order-${orderId}.ics`)
 }
 
 /** 下载「我的数据」JSON 审计包（需用户凭证）。 */
@@ -283,14 +310,7 @@ async function downloadMyData() {
   }
   const pkg = await res.json()
   const blob = new Blob([JSON.stringify(pkg, null, 2)], { type: 'application/json' })
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = `wingwatch-audit-${(pkg.user_id || 'me').slice(0, 12)}.json`
-  document.body.appendChild(a)
-  a.click()
-  a.remove()
-  setTimeout(() => URL.revokeObjectURL(url), 1000)
+  await saveBlobFile(blob, `wingwatch-audit-${(pkg.user_id || 'me').slice(0, 12)}.json`)
   return pkg
 }
 

@@ -41,6 +41,8 @@ Copy-Item backend\.env.example backend\.env
 docker compose up -d --build
 # 可选：Linux / macOS 直接启动（需已安装 Python 3.12 + Node 22；可设 WINGWATCH_PYTHON / WINGWATCH_NPM）
 bash scripts/start.sh
+# 可选：打包 Android WebView 壳 APK（使用项目内 tools\android-sdk，产物 dist\wingwatch-v4.7.apk）
+powershell -ExecutionPolicy Bypass -File .\构建APK.ps1
 ```
 
 - 用户端（真实模式，手机）：`http://<本机IP>:8000/u`（HTTPS 时为 `https://`）
@@ -158,7 +160,7 @@ C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\load_probe.py --base-url htt
 - 手机通过局域网 HTTP 访问时不是安全上下文：Service Worker/PWA 分享目标/Web Push 系统通知需使用 `-Https` 并信任自签名证书（或受信任的反向代理证书）；未启用 HTTPS 时仅普通页面浏览与 WS/轮询提醒；`REQUIRE_HTTPS=true` 可强制拒绝明文请求（可信代理 `X-Forwarded-Proto=https` 放行）。
 - Web Push 依赖浏览器推送服务（FCM/APNs/Mozilla 等）与 HTTPS 安全上下文；自托管部署默认自动生成并持久化 VAPID 密钥到 `web_push_keys`，生产建议改用环境变量并妥善保管；通知仍以官方页面/飞书卡片/站内为最终依据。
 - 语音输入优先使用本机离线识别（浏览器录制 16k 单声道 WAV → 本机后端调用 Windows System.Speech 离线转写，音频仅临时处理并即时删除，不联网/不落库），浏览器 Web Speech API 作为回退（部分网络环境会报 `network`；不支持时提示改用文字/截图）；识别结果只回填草稿不自动提交，需用户核对确认。
-- 原生 Android/TWA 壳与系统级快捷通知**经过评估暂未引入**（避免新增构建工具链/签名与商店依赖）；当前以 PWA + Web Push + 飞书交互卡片 + Webhook/系统通知覆盖移动端触达。
+- **Android APK 已提供原生 WebView 壳**（`android/` + `构建APK.ps1`，产物 `dist\wingwatch-v4.7.apk`）：手机端入口加载电脑后端地址（首次填写并记住），同源页面在 WebView 内、飞猪等外部链接/官方下单页交给系统浏览器，支持文件选择与 JSON/.ics 导出；APK 不内置 Python 后端、不引入 TWA/系统级常驻通知/商店依赖，详见 [`docs/APK打包说明.md`](docs/APK打包说明.md)。当前移动触达仍以 PWA + Web Push + 飞书交互卡片 + Webhook/系统通知为主。
 - 真实品类仍只有机票（多品类统一引擎仅在自动化测试中覆盖，不接真实第三方票务/餐厅接口）；72 小时长稳与多实例压测未在仓库内固化结果，需要按文档命令在目标环境执行。
 - 通知补通道（企业微信/钉钉群机器人、Bark）依赖用户自己持有并配置的推送地址，属于尽力投递（失败写 outbox 重试；最近投递结果事件与自检可见，但不保证厂商 SLA）；Web Push 仍受浏览器推送服务与 HTTPS 安全上下文约束；通道投递事件保留 90 天并随用户删除清理，仅记录结果摘要不含通知正文。
 - AI 反馈回流只自动重放「已确认的建单提案」；拒绝/失败与其他动作进入人工复核队列，不把用户拒绝直接当错误标签；导出前文本脱敏但上线前仍建议抽样复核。
@@ -171,8 +173,10 @@ C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\load_probe.py --base-url htt
 ```
 backend/     FastAPI 后端：engines / api / services / models / data（机场离线数据）/ tests（639 项）/ scripts（迁移、冒烟、备份、备份演练、审计锚点、AI 评测、提案反馈导出、Python 依赖审计、端侧模型同步、参考数据同步、TOTP/VAPID 工具、训练、探活、压测、lint、密钥扫描、覆盖率）/ requirements.lock
 frontend/    Vue3 + Vite 双端：views（UserView/AdminView）、composables（useDataCenter）、components（NewOrderSheet/DiagnosticsSheet/DailyBriefCard/ShareSheet/InsightSheet/TripPlanSheet/TravelIntelSheet/ForecastSheet/FareProbeSheet/AlternativesSheet/AgentChatSheet/UserDataSheet 等）、utils（order/options/voice/push/localIntent/sse/dataCenter）、ai（本地意图模型权重模块）、tests、scripts（e2e/lint）
-docs/        项目计划书 / 设计方案（历史稿）/ 智能体架构 / 工程化说明 / 演示与验收 / 隐私说明 / 一页纸介绍
+android/     Android WebView 壳源码（AndroidManifest / res / MainActivity.java）；本地 SDK 在 tools/android-sdk（不入库）
+docs/        项目计划书 / 设计方案（历史稿）/ 智能体架构 / 工程化说明 / 演示与验收 / 隐私说明 / 一页纸介绍 / APK打包说明 / 真机测试报告
 scripts/     quality.ps1 本地一键门禁；start.sh Linux/macOS 启动脚本
+构建APK.ps1  Android APK 一键构建脚本（aapt2 + javac + d8 + zipalign + apksigner，产物 dist\wingwatch-v4.7.apk）
 启动服务.ps1 一键启动（支持 -Https，可参数化 Python/npm 路径）
 Dockerfile / docker-compose.yml  单镜像交付（Node 构建前端 + Python 运行时，数据命名卷）
 环境说明.txt conda dasai 环境与依赖说明
@@ -186,5 +190,6 @@ Dockerfile / docker-compose.yml  单镜像交付（Node 构建前端 + Python �
 | [`docs/演示与验收.md`](docs/演示与验收.md) | 真实模式 + 飞书/智能体/AI 开关的已验证使用流程与验收命令 |
 | [`docs/隐私说明.md`](docs/隐私说明.md) | 保存的数据、外部服务边界、仅本地 AI 开关、导出/删除/保留期权利 |
 | [`docs/一页纸介绍.md`](docs/一页纸介绍.md) | 面向评委的一页纸概览 |
+| [`docs/APK打包说明.md`](docs/APK打包说明.md) | Android WebView 壳 APK 的构建、签名、安装与边界 |
 | [`docs/设计方案.md`](docs/设计方案.md) | v0.3 历史设计稿（已由项目计划书取代，仅保留早期思路） |
 | [`环境说明.txt`](环境说明.txt) | conda `dasai` 环境、依赖版本、常用命令与可选配置 |

@@ -1230,8 +1230,18 @@ function isHttpUrl(url) {
   return /^https?:\/\//i.test(String(url || ''))
 }
 
+function isAndroidShell() {
+  try {
+    return /WingWatchAndroid\//.test((navigator && navigator.userAgent) || '')
+  } catch {
+    return false
+  }
+}
+
 // 点击确认时同步预开新窗口（保留用户手势，避免 await 后弹窗被浏览器拦截）
 function prepareJumpWindow() {
+  // Android WebView 壳不支持弹窗，直接由 jumpToPlatform 当前页跳转，再由原生层交给系统浏览器
+  if (isAndroidShell()) return null
   let win = null
   try {
     win = window.open('', '_blank')
