@@ -41,36 +41,42 @@ REQUIRED_TERMS: dict[str, list[str]] = {
     "README.md": [
         "Web Push", "TOTP", "锚点", "回滚", "多品类", "离线 AI 评测",
         "AI_DAILY_CLOUD_CALL_LIMIT", "支付回执", "未命中诊断", "通知通道自检",
-        "webcal", "ADMIN_OPERATOR_TOKENS", "Docker",
+        "webcal", "ADMIN_OPERATOR_TOKENS", "Docker", "notification_channel_events",
+        "export_ai_feedback", "audit_python_deps", "useDataCenter",
     ],
     "环境说明.txt": [
         "Web Push", "TOTP", "REQUIRE_HTTPS", "anchor_audit_chain", "backup_drill",
         "eval_ai", "回滚", "多品类", "AI_DAILY_CLOUD_CALL_LIMIT",
         "NOTIFY_WECOM_WEBHOOK_URL", "ADMIN_OPERATOR_TOKENS", "webcal",
+        "0021_notification_channel_events", "export_ai_feedback", "audit_python_deps",
     ],
     "项目计划书.md": [
-        "第二十一章", "Web Push", "TOTP", "锚点", "回滚", "多品类", "AI 离线评测",
-        "未命中诊断", "webcal", "ADMIN_OPERATOR_TOKENS", "ww-ai-eval-v3",
+        "第二十一章", "第二十二章", "Web Push", "TOTP", "锚点", "回滚", "多品类",
+        "AI 离线评测", "未命中诊断", "webcal", "ADMIN_OPERATOR_TOKENS", "ww-ai-eval-v3",
+        "last_event", "export_ai_feedback", "audit_python_deps", "useDataCenter",
     ],
     "工程化说明.md": [
         "Web Push", "离线锚点", "回滚", "文档一致性", "TOTP", "备份恢复演练",
-        "check_secrets", "未命中诊断", "webcal", "12 步",
+        "check_secrets", "未命中诊断", "webcal", "12 步", "OSV",
+        "notification_channel_events", "export_ai_feedback", "useDataCenter",
     ],
     "演示与验收.md": [
         "Web Push", "多品类", "恢复码", "支付回执", "eval_ai", "backup_drill",
-        "未命中诊断", "通知通道自检", "系统日历订阅",
+        "未命中诊断", "通知通道自检", "系统日历订阅", "export_ai_feedback",
+        "audit_python_deps",
     ],
     "隐私说明.md": [
         "Web Push", "恢复码", "会话令牌", "锚点", "延迟事件",
         "未命中诊断", "日历只读订阅", "admin_action_logs",
+        "notification_channel_events", "export_ai_feedback",
     ],
     "一页纸介绍.md": [
         "Web Push", "TOTP", "锚点", "多品类", "回滚", "离线 AI 评测",
-        "v4.6", "未命中诊断", "webcal",
+        "v4.6", "v4.7", "未命中诊断", "webcal", "0021_notification_channel_events",
     ],
     "智能体架构.md": [
         "AI_DAILY_CLOUD_CALL_LIMIT", "eval_ai", "离线评测", "护栏",
-        "ww-ai-eval-v3", "proposal_feedback", "heldout",
+        "ww-ai-eval-v3", "proposal_feedback", "heldout", "export_ai_feedback",
     ],
 }
 
@@ -237,11 +243,12 @@ def run_checks() -> list[str]:
                 errors.append(
                     f"{name}: 测试文件数不一致（写 {match.group(1)}，实际 {backend_file_count}）"
                 )
-    # v4.6 新迁移必须出现在核心文档中
+    # 新迁移必须出现在核心文档中
     for version in (
         "0018_order_poll_diagnostics",
         "0019_calendar_subscriptions",
         "0020_admin_action_logs",
+        "0021_notification_channel_events",
     ):
         for name in ("README.md", "环境说明.txt", "工程化说明.md", "项目计划书.md"):
             if version not in texts.get(name, ""):

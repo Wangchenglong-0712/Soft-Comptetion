@@ -1,5 +1,8 @@
 「望航」(WingWatch) 项目环境说明
 ====================================================
+更新日期: 2026-12-23（v4.7 续增强：通知通道最近投递结果事件/失败回退判定（迁移 0021_notification_channel_events）/
+          AI 提案反馈脱敏回流脚本 export_ai_feedback.py / Python 依赖 OSV 漏洞扫描 audit_python_deps.py（CI，34 包 0 漏洞）/
+          前端 UserView「我的数据」抽为 useDataCenter composable 并补单测；无新增 pip/npm 下载）
 更新日期: 2026-12-23（v4.6 交付与可信增强：国内补通知通道 企业微信/钉钉/Bark +「通知通道自检」逐通道测试；
           真实巡检「未命中诊断」漏斗（迁移 0018_order_poll_diagnostics）/ 系统日历只读 webcal 订阅（迁移 0019_calendar_subscriptions）/
           具名管理员令牌与写操作归属审计（迁移 0020_admin_action_logs）/ 离线 AI 评测集 v3（开发+留出+红队 61 条）/ 方案确认率回流；
@@ -29,7 +32,7 @@ Python   : 3.12.16
   - pydantic-settings 2.16.4 配置管理
   - sqlalchemy 2.1.10        ORM (SQLite 存储)
   - httpx 0.29.0             HTTP 客户端 (DeepSeek / 高德 / Webhook / 核价 / 压测脚本)
-  - pytest 9.2.0             单元测试 (当前 629 项后端 / 80 个测试文件 + 41 项前端 node:test（含组件 SSR 渲染）+ 浏览器 E2E，零网络)
+  - pytest 9.2.0             单元测试 (当前 639 项后端 / 83 个测试文件 + 42 项前端 node:test（含组件 SSR 渲染）+ 浏览器 E2E，零网络)
   - cryptography 51.0.1      飞书加密事件 AES-256-CBC 解密 + 本地 HTTPS 自签名证书生成 + Web Push VAPID/内容加密
   - python-dotenv 1.2.4       .env 密钥管理 (API Key 不入库)
   - nodejs 22.24.0 (conda-forge)  前端构建工具链
@@ -99,6 +102,8 @@ Python   : 3.12.16
   C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\anchor_audit_chain.py export --output data\anchors\anchor.json
   C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\anchor_audit_chain.py verify --input data\anchors\anchor.json
   C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\eval_ai.py --min-accuracy 0.9
+  C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\export_ai_feedback.py --output data\ai_feedback\feedback_report.json --eval-out data\ai_feedback\eval_feedback.json --replay
+  C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\audit_python_deps.py
   C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\sync_local_model.py
   C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\admin_totp.py generate
   C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\gen_vapid_keys.py
@@ -116,7 +121,7 @@ Python   : 3.12.16
 公开数据源接口: GET /api/intel/status · /api/intel/weather · /api/intel/airport-weather · /api/intel/route ·
   /api/intel/fx · /api/intel/holidays · /api/intel/travel-advice · /api/intel/orders/{id}（其余见 /docs）
 运维指标: GET /metrics (需请求头 X-Admin-Token) · GET /ready · GET /health
-数据库迁移与回滚 (backend/ 目录; 启动也会自动 upgrade; 当前最新 0020_admin_action_logs):
+数据库迁移与回滚 (backend/ 目录; 启动也会自动 upgrade; 当前最新 0021_notification_channel_events):
   C:\miniconda3\envs\dasai\python.exe -X utf8 -m app.migrate status|upgrade|check
   C:\miniconda3\envs\dasai\python.exe -X utf8 -m app.migrate rollback --to 0019_calendar_subscriptions --yes
   (回滚会删除后续迁移新增的表/列，执行前先用 backup_db.py 备份)
@@ -172,9 +177,9 @@ Python   : 3.12.16
   * 每个用户可在用户端「我的数据 → AI 数据边界」开启「仅本地 AI」：AI 帮填/行程规划/智能体/核价
     跳过云端调用，强制本地模型/规划器/规则（GET/PUT /api/me/ai-policy，迁移 0014）
   * 语音输入：优先本机离线识别（浏览器录制短 WAV → 后端 /api/voice/transcribe 调用 Windows System.Speech，零云端；临时音频请求结束即删，不落库），不可用时回退浏览器 Web Speech API（仅回填草稿输入框，不自动提交）；不支持或网络不可用（Chrome 常见 network）自动提示改用文字/截图；相关开关 VOICE_LOCAL_ASR_* / VOICE_RATE_LIMIT_PER_MINUTE（见 backend/.env.example）
-- 数据表/迁移：迁移当前最新 0020_admin_action_logs（0013 outbox user_id、0014 user_ai_settings、
+- 数据表/迁移：迁移当前最新 0021_notification_channel_events（0013 outbox user_id、0014 user_ai_settings、
   0015 报价时长/到达时间、0016 Web Push 订阅与 VAPID 密钥表、0017 AI 守候日报表 daily_briefs、
-  0018_order_poll_diagnostics 巡检未命中诊断 order_poll_diagnostics、0019_calendar_subscriptions 日历只读订阅 calendar_subscriptions、0020_admin_action_logs 管理员写操作归属审计 admin_action_logs）；
+  0018_order_poll_diagnostics 巡检未命中诊断 order_poll_diagnostics、0019_calendar_subscriptions 日历只读订阅 calendar_subscriptions、0020_admin_action_logs 管理员写操作归属审计 admin_action_logs、0021_notification_channel_events 通知通道最近投递结果事件 notification_channel_events）；
   启动时自动建表/迁移，无需手工执行；
   每个迁移定义 revert，可用 `python -X utf8 -m app.migrate rollback --to <version> --yes` 回滚（先备份）
 - 支付回执：/api/orders/{id}/payment/confirm 可回填飞猪订单号（6–32 位字母/数字/短横线）与实付金额（须等于锁定金额），
@@ -186,6 +191,11 @@ Python   : 3.12.16
   FX_RATES_ENABLED / HOLIDAYS_ENABLED / TRAVEL_ADVISORIES_ENABLED（各子源独立开关）
   说明：天气/机场气象/地面交通/节假日/汇率/旅行建议/匿名航班状态仅作行程辅助，均带来源标识；
   任何超时/限流/解析失败返回空并静默降级，不阻塞主链路；机场目录来自本地 OurAirports+OpenFlights 数据文件。
+- 通知通道最近结果（v4.7）：notification_channel_events 记录每次真实扇出/自检的通道成功失败摘要（不含通知正文），
+  GET /api/me/notifications/status 返回每通道 last_event 与 fallback（partial_fallback/all_failed/degraded/unverified）；
+  失败回退：其他外部通道继续尝试接管，全部失败回退站内实时提醒；事件随 90 天保留期清理，随用户导出/删除；
+- AI 提案反馈回流：scripts/export_ai_feedback.py 聚合真实确认/拒绝/失败并输出脱敏报告与可重放用例（--replay 重放）；
+- Python 依赖漏洞扫描：scripts/audit_python_deps.py 查询 OSV.dev（需网络，CI 执行；不改环境、不安装依赖）；
 - 文档一致性：`scripts/check_docs.py` 校验 README/环境说明/计划书中的迁移版本、测试基线与关键能力口径；已纳入质量门禁与 CI
 
 五、环境使用约束
