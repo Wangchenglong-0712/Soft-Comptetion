@@ -1,12 +1,16 @@
 「望航」(WingWatch) 项目环境说明
 ====================================================
+更新日期: 2026-12-23（v4.6 交付与可信增强：国内补通知通道 企业微信/钉钉/Bark +「通知通道自检」逐通道测试；
+          真实巡检「未命中诊断」漏斗（迁移 0018_order_poll_diagnostics）/ 系统日历只读 webcal 订阅（迁移 0019_calendar_subscriptions）/
+          具名管理员令牌与写操作归属审计（迁移 0020_admin_action_logs）/ 离线 AI 评测集 v3（开发+留出+红队 61 条）/ 方案确认率回流；
+          Docker/Compose 与 Linux 启动脚本 / 密钥扫描门禁 / npm audit / Dependabot；无新增 pip/npm 下载）
 更新日期: 2026-12-23（v4.5 免 Key / 复用已有 Key 公开数据源接入：Open-Meteo 天气/空气质量/地理编码、NOAA 机场
           METAR/TAF、OpenSky 匿名航班状态、高德 Web 路径规划/POI/地理编码、Frankfurter/open.er-api 汇率、
           Nager.Date 节假日、GOV.UK 旅行建议、OurAirports+OpenFlights 离线机场/时区目录；
           行程规划/决策卡/出行提醒融合 + 用户端「实时情报」弹层；无新增 pip/npm 下载）
 更新日期: 2026-12-23（v4.4 AI 深度增强：多模态付款截图 AI 核验 / AI 主动守候日报 / 校准概率预测与 AI 决策解释 /
           AI 搭子协调员 / 本地长期记忆检索与会话压缩 / 前端端侧模型离线推理 / 智能体 SSE 流式+语音对话+澄清追问 /
-          AI 运营面板 / 离线评测集 v2 / 迁移 0017_daily_briefs；无新增 pip/npm 下载）
+          AI 运营面板 / 离线评测集 v3 / 迁移 0020_admin_action_logs；无新增 pip/npm 下载）
 操作系统: Windows (用户终端为 PowerShell 环境)
 品牌说明: 产品名称为「望航」WingWatch；历史 SQLite 文件名 data\wait4you.db 与旧 localStorage 键保留向后兼容
 
@@ -25,7 +29,7 @@ Python   : 3.12.16
   - pydantic-settings 2.16.4 配置管理
   - sqlalchemy 2.1.10        ORM (SQLite 存储)
   - httpx 0.29.0             HTTP 客户端 (DeepSeek / 高德 / Webhook / 核价 / 压测脚本)
-  - pytest 9.2.0             单元测试 (当前 609 项后端 / 74 个测试文件 + 35 项前端 node:test（含组件 SSR 渲染）+ 浏览器 E2E，零网络)
+  - pytest 9.2.0             单元测试 (当前 629 项后端 / 80 个测试文件 + 41 项前端 node:test（含组件 SSR 渲染）+ 浏览器 E2E，零网络)
   - cryptography 51.0.1      飞书加密事件 AES-256-CBC 解密 + 本地 HTTPS 自签名证书生成 + Web Push VAPID/内容加密
   - python-dotenv 1.2.4       .env 密钥管理 (API Key 不入库)
   - nodejs 22.24.0 (conda-forge)  前端构建工具链
@@ -81,8 +85,11 @@ Python   : 3.12.16
   C:\miniconda3\envs\dasai\npm.cmd run build
 浏览器 E2E 冒烟 (frontend/ 目录; 自动启动临时后端与无头 Chrome/Edge, 含手机视口真实模式; 无浏览器时 SKIP):
   C:\miniconda3\envs\dasai\npm.cmd run e2e
-本地质量门禁 (项目根目录; 11 步: 编译 + 临时库迁移 + 后端 lint + AI 离线评测 + 备份恢复演练 + 文档一致性 + pytest/覆盖率 + 前端 lint + 单测覆盖率 + 构建 + E2E):
+本地质量门禁 (项目根目录; 12 步: 编译 + 临时库迁移 + 后端 lint + 密钥扫描 + AI 离线评测 + 备份恢复演练 + 文档一致性 + pytest/覆盖率 + 前端 lint + 单测覆盖率 + 构建 + E2E):
   powershell -ExecutionPolicy Bypass -File scripts\quality.ps1
+容器 / Linux 启动 (可选; 不新增本机依赖):
+  docker compose up -d --build
+  bash scripts/start.sh
 数据库备份/恢复与演练 (backend/ 目录; 恢复前请先停服务, 自动生成 pre_restore 安全备份):
   C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\backup_db.py backup --output data\backups\manual.db
   C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\backup_db.py restore --input data\backups\manual.db --yes
@@ -96,6 +103,7 @@ Python   : 3.12.16
   C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\admin_totp.py generate
   C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\gen_vapid_keys.py
   C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\check_docs.py
+  C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\check_secrets.py
 数据保留期清理 (backend/ 目录; 默认已自动周期清理, 也可手动 dry-run 评估):
   C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\prune_data.py --days 90 --dry-run
   C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\prune_data.py --days 90
@@ -108,9 +116,9 @@ Python   : 3.12.16
 公开数据源接口: GET /api/intel/status · /api/intel/weather · /api/intel/airport-weather · /api/intel/route ·
   /api/intel/fx · /api/intel/holidays · /api/intel/travel-advice · /api/intel/orders/{id}（其余见 /docs）
 运维指标: GET /metrics (需请求头 X-Admin-Token) · GET /ready · GET /health
-数据库迁移与回滚 (backend/ 目录; 启动也会自动 upgrade; 当前最新 0017_daily_briefs):
+数据库迁移与回滚 (backend/ 目录; 启动也会自动 upgrade; 当前最新 0020_admin_action_logs):
   C:\miniconda3\envs\dasai\python.exe -X utf8 -m app.migrate status|upgrade|check
-  C:\miniconda3\envs\dasai\python.exe -X utf8 -m app.migrate rollback --to 0015_offer_duration_columns --yes
+  C:\miniconda3\envs\dasai\python.exe -X utf8 -m app.migrate rollback --to 0019_calendar_subscriptions --yes
   (回滚会删除后续迁移新增的表/列，执行前先用 backup_db.py 备份)
 真实模式自检 (需先启动后端; 自动创建并清理临时匿名用户, 默认连 127.0.0.1:8000):
   C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\smoke_real.py
@@ -141,6 +149,10 @@ Python   : 3.12.16
 - AUDIT_CHAIN_HMAC_KEY : 可选回执审计链 HMAC-SHA256 签名密钥（生产建议配置）
 - NOTIFICATION_OUTBOX_MAX_ATTEMPTS / NOTIFICATION_OUTBOX_BASE_BACKOFF_SECONDS : 外部通知失败重试 outbox
 - NOTIFY_WEBHOOK_URL : 可选群机器人/自建网关推送（决策卡/待付款/出行提醒）
+- NOTIFY_WECOM_WEBHOOK_URL / NOTIFY_DINGTALK_WEBHOOK_URL / NOTIFY_BARK_URL : 国内补通道（企业微信/钉钉群机器人、Bark iOS；失败入 outbox 重试，可在用户端「我的数据 → 通知通道自检」逐通道测试，GET/POST /api/me/notifications/status|test）
+- ADMIN_OPERATOR_TOKENS : 可选具名管理员令牌映射（"alice:tokenA,bob:tokenB"；写操作记录 actor 归属，GET /api/ops/admin-actions 查询；不改变主管理员/TOTP/会话令牌逻辑）
+- 未命中诊断：GET /api/orders/{id}/diagnostics 查看每轮报价数/偏好过滤原因/预算漏斗，保留期自动清理并纳入导出删除
+- 系统日历订阅：GET/POST/DELETE /api/me/calendar/subscription（只读 webcal，GET /api/calendar/{token}.ics；仅存 token SHA-256 摘要，轮换/撤销即失效）
 - FEISHU_VERIFICATION_TOKEN / FEISHU_ENCRYPT_KEY / FEISHU_APP_ID / FEISHU_APP_SECRET / FEISHU_API_BASE_URL :
   飞书应用机器人入站回调 + 主动私聊 + 交互卡片按钮；生产环境未配置验签/加密会 fail-closed 403
 - GENERIC_ADAPTER_ENABLED / GENERIC_ADAPTER_SECRET : 通用 HMAC 签名入站参考适配器（默认关闭）
@@ -160,8 +172,10 @@ Python   : 3.12.16
   * 每个用户可在用户端「我的数据 → AI 数据边界」开启「仅本地 AI」：AI 帮填/行程规划/智能体/核价
     跳过云端调用，强制本地模型/规划器/规则（GET/PUT /api/me/ai-policy，迁移 0014）
   * 语音输入：优先本机离线识别（浏览器录制短 WAV → 后端 /api/voice/transcribe 调用 Windows System.Speech，零云端；临时音频请求结束即删，不落库），不可用时回退浏览器 Web Speech API（仅回填草稿输入框，不自动提交）；不支持或网络不可用（Chrome 常见 network）自动提示改用文字/截图；相关开关 VOICE_LOCAL_ASR_* / VOICE_RATE_LIMIT_PER_MINUTE（见 backend/.env.example）
-- 数据表/迁移：迁移当前最新 0017_daily_briefs（含 0013 outbox user_id、0014 user_ai_settings、
-  0015 报价时长/到达时间、0016 Web Push 订阅与 VAPID 密钥表、0017 AI 守候日报表 daily_briefs）；启动时自动建表/迁移，无需手工执行；
+- 数据表/迁移：迁移当前最新 0020_admin_action_logs（0013 outbox user_id、0014 user_ai_settings、
+  0015 报价时长/到达时间、0016 Web Push 订阅与 VAPID 密钥表、0017 AI 守候日报表 daily_briefs、
+  0018_order_poll_diagnostics 巡检未命中诊断 order_poll_diagnostics、0019_calendar_subscriptions 日历只读订阅 calendar_subscriptions、0020_admin_action_logs 管理员写操作归属审计 admin_action_logs）；
+  启动时自动建表/迁移，无需手工执行；
   每个迁移定义 revert，可用 `python -X utf8 -m app.migrate rollback --to <version> --yes` 回滚（先备份）
 - 支付回执：/api/orders/{id}/payment/confirm 可回填飞猪订单号（6–32 位字母/数字/短横线）与实付金额（须等于锁定金额），
   回执写入 payment_proof（格式/金额一致性/验证等级）并进入审计链，响应返回 payment_receipt（含链哈希）

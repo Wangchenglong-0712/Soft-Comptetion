@@ -40,18 +40,38 @@ REQUIRED_DOCS = [
 REQUIRED_TERMS: dict[str, list[str]] = {
     "README.md": [
         "Web Push", "TOTP", "锚点", "回滚", "多品类", "离线 AI 评测",
-        "AI_DAILY_CLOUD_CALL_LIMIT", "支付回执",
+        "AI_DAILY_CLOUD_CALL_LIMIT", "支付回执", "未命中诊断", "通知通道自检",
+        "webcal", "ADMIN_OPERATOR_TOKENS", "Docker",
     ],
     "环境说明.txt": [
         "Web Push", "TOTP", "REQUIRE_HTTPS", "anchor_audit_chain", "backup_drill",
         "eval_ai", "回滚", "多品类", "AI_DAILY_CLOUD_CALL_LIMIT",
+        "NOTIFY_WECOM_WEBHOOK_URL", "ADMIN_OPERATOR_TOKENS", "webcal",
     ],
-    "项目计划书.md": ["第十八章", "Web Push", "TOTP", "锚点", "回滚", "多品类", "AI 离线评测"],
-    "工程化说明.md": ["Web Push", "离线锚点", "回滚", "文档一致性", "TOTP", "备份恢复演练"],
-    "演示与验收.md": ["Web Push", "多品类", "恢复码", "支付回执", "eval_ai", "backup_drill"],
-    "隐私说明.md": ["Web Push", "恢复码", "会话令牌", "锚点", "延迟事件"],
-    "一页纸介绍.md": ["Web Push", "TOTP", "锚点", "多品类", "回滚", "离线 AI 评测"],
-    "智能体架构.md": ["AI_DAILY_CLOUD_CALL_LIMIT", "eval_ai", "离线评测", "护栏"],
+    "项目计划书.md": [
+        "第二十一章", "Web Push", "TOTP", "锚点", "回滚", "多品类", "AI 离线评测",
+        "未命中诊断", "webcal", "ADMIN_OPERATOR_TOKENS", "ww-ai-eval-v3",
+    ],
+    "工程化说明.md": [
+        "Web Push", "离线锚点", "回滚", "文档一致性", "TOTP", "备份恢复演练",
+        "check_secrets", "未命中诊断", "webcal", "12 步",
+    ],
+    "演示与验收.md": [
+        "Web Push", "多品类", "恢复码", "支付回执", "eval_ai", "backup_drill",
+        "未命中诊断", "通知通道自检", "系统日历订阅",
+    ],
+    "隐私说明.md": [
+        "Web Push", "恢复码", "会话令牌", "锚点", "延迟事件",
+        "未命中诊断", "日历只读订阅", "admin_action_logs",
+    ],
+    "一页纸介绍.md": [
+        "Web Push", "TOTP", "锚点", "多品类", "回滚", "离线 AI 评测",
+        "v4.6", "未命中诊断", "webcal",
+    ],
+    "智能体架构.md": [
+        "AI_DAILY_CLOUD_CALL_LIMIT", "eval_ai", "离线评测", "护栏",
+        "ww-ai-eval-v3", "proposal_feedback", "heldout",
+    ],
 }
 
 ENV_REQUIRED_KEYS = [
@@ -59,6 +79,7 @@ ENV_REQUIRED_KEYS = [
     "REQUIRE_HTTPS",
     "ADMIN_TOTP_SECRET",
     "ADMIN_TOTP_WINDOW",
+    "ADMIN_OPERATOR_TOKENS",
     "ADMIN_AUTH_FAILURE_LIMIT_PER_MINUTE",
     "AUDIT_CHAIN_HMAC_KEY_PREVIOUS",
     "AI_DAILY_CLOUD_CALL_LIMIT",
@@ -70,13 +91,29 @@ ENV_REQUIRED_KEYS = [
     "FLYAI_TIMEOUT_SECONDS",
     "FLYAI_RETRIES",
     "FLYAI_PARSE_FAILURE_ALERT_THRESHOLD",
+    "NOTIFY_WECOM_WEBHOOK_URL",
+    "NOTIFY_DINGTALK_WEBHOOK_URL",
+    "NOTIFY_BARK_URL",
 ]
 
 FORBIDDEN_STALE_PHRASES = [
     "522",
     "487",
+    "609",
     "前端 5 项",
     "前端 **5** 项",
+    "73 个测试文件",
+    "74 个测试文件",
+    "73 文件",
+    "74 文件",
+    "30 passed",
+    "35 项",
+    "31 条",
+    "ww-ai-eval-v2",
+    "评测集 v2",
+    "评测集v2",
+    "用例集 v2",
+    "11 步",
     "语音转文字未实现",
     "未实现管理员/用户口令校验独立限流",
     "迁移最新 `0015",
@@ -189,11 +226,26 @@ def run_checks() -> list[str]:
         for pattern in stale_patterns:
             if re.search(pattern, text):
                 errors.append(f"{name}: 存在陈旧/矛盾表述「{pattern}」")
-    # 测试文件数量描述（防止 64 个文件口径漂移）
+    # 测试文件数量描述：所有“X 个测试文件”都必须与真实文件数一致
     backend_file_count = len(list((BACKEND_ROOT / "tests").glob("test_*.py")))
     for name in ("README.md", "工程化说明.md", "项目计划书.md"):
         if f"{backend_file_count} 个测试文件" not in texts.get(name, ""):
             errors.append(f"{name}: 未包含后端测试文件数 {backend_file_count} 个测试文件")
+    for name, text in texts.items():
+        for match in re.finditer(r"(?<!\d)(\d+)\s*个测试文件", text):
+            if int(match.group(1)) != backend_file_count:
+                errors.append(
+                    f"{name}: 测试文件数不一致（写 {match.group(1)}，实际 {backend_file_count}）"
+                )
+    # v4.6 新迁移必须出现在核心文档中
+    for version in (
+        "0018_order_poll_diagnostics",
+        "0019_calendar_subscriptions",
+        "0020_admin_action_logs",
+    ):
+        for name in ("README.md", "环境说明.txt", "工程化说明.md", "项目计划书.md"):
+            if version not in texts.get(name, ""):
+                errors.append(f"{name}: 未记录新迁移 {version}")
     return errors
 
 
