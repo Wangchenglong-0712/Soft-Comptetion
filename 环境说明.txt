@@ -1,8 +1,9 @@
 「望航」(WingWatch) 项目环境说明
 ====================================================
-更新日期: 2026-12-23（APK 打包：android/ 原生 WebView 壳 + 根目录 构建APK.ps1；新增项目内 tools\android-sdk 命令行工具链
-          （commandlinetools-win-11076708_latest.zip + platforms;android-34 + build-tools;34.0.0，已 .gitignore），
-          产物 dist\wingwatch-v4.7.apk；aapt2 不支持中文路径，脚本自动在系统 ASCII 临时目录构建并清理；详见 docs\APK打包说明.md）
+更新日期: 2026-12-23（APK 打包：android/ 纯原生 Android 客户端（不使用 WebView）+ 根目录 构建APK.ps1；
+          新增项目内 tools\android-sdk 命令行工具链（commandlinetools-win-11076708_latest.zip + platforms;android-34 +
+          build-tools;34.0.0，已 .gitignore），产物 dist\wingwatch-v4.7.apk；aapt2 不支持中文路径，脚本自动在系统
+          ASCII 临时目录构建并清理；详见 docs\APK打包说明.md）
 更新日期: 2026-12-23（v4.7 续增强：通知通道最近投递结果事件/失败回退判定（迁移 0021_notification_channel_events）/
           AI 提案反馈脱敏回流脚本 export_ai_feedback.py / Python 依赖 OSV 漏洞扫描 audit_python_deps.py（CI，34 包 0 漏洞）/
           前端 UserView「我的数据」抽为 useDataCenter composable 并补单测；无新增 pip/npm 下载）
@@ -208,14 +209,14 @@ Python   : 3.12.16
 - 所有测试在 dasai 环境中执行; 测试过程中产生的新文件(缓存/临时文件)在测试完成后清理干净。
 - 可复现依赖以 backend/requirements.lock + frontend/package-lock.json + 本文件为准（本次未新增任何 pip/npm 依赖）。
 
-六、Android APK 打包与安装（本地 WebView 壳）
+六、Android APK 打包与安装（纯原生 Android 客户端）
 ----------------------------------------------------
-- 形态: android/ 原生 WebView 壳（无 Gradle/AndroidX），首次打开填写后端地址（如 http://电脑IP:8000/u），
-  之后直接进入用户端；同源页面在 WebView 内打开，飞猪等外部链接/确认后的官方下单链接交给系统浏览器；
-  支持截图文件选择、麦克风权限、导出 JSON/.ics 经原生桥接保存到系统「下载/WingWatch」；
-  支持原生系统通知（页面顶部「开启通知」申请 Android 13+ POST_NOTIFICATIONS，notify() 经
-  window.WingWatchAndroid.notify 调用 NotificationManager，渠道「望航提醒」；App 存活/后台时生效，
-  被系统杀掉后需依赖后端外部通道或浏览器 HTTPS PWA Web Push；WebView 本身不支持 Web Push）。
+- 形态: android/ 纯原生 Android 客户端（Java + Android 原生控件，不使用 WebView、无 Gradle/AndroidX）；
+  首次打开填写后端地址（如 http://电脑IP:8000），先探测 /health，后端未开启提示「服务不可用」；
+  原生实现匿名身份、委托列表/一句话新建（解析预览→确认创建→激活）/立即查价/取消/回执、
+  决策卡同意/拒绝、待付款去官方付款/回填凭证/没付继续盯、我的数据导出/删除、原生系统通知
+  （Android 13+ POST_NOTIFICATIONS，渠道「望航提醒」，轮询新决策卡/待付款触发；App 存活/后台时生效，
+  被系统杀掉后需依赖后端外部通道或浏览器 HTTPS PWA Web Push；高级 AI/搭子/日历/Web Push 仍用浏览器端）。
 - 工具链（仅项目内 tools\android-sdk，已 .gitignore，不写全局环境）:
   * commandlinetools-win-11076708_latest.zip（Google 官方命令行工具，解压到 tools\android-sdk\cmdline-tools\latest）
   * platforms;android-34（android.jar）与 build-tools;34.0.0（aapt2/d8/zipalign/apksigner）
@@ -228,5 +229,5 @@ Python   : 3.12.16
 - 说明: aapt2/d8 在中文路径下读取 android.jar 会失败，构建脚本自动在系统 ASCII 临时目录
   （%TEMP%\wingwatch-apk-build）中编译打包并清理；build-tools 34 的 d8 配 JDK 25 需 javac -parameters（脚本已带）。
 - 安装使用: 电脑先运行 .\启动服务.ps1；手机同 Wi-Fi 执行 adb install -r dist\wingwatch-v4.7.apk
-  或拷贝 APK 点击安装；首次打开填后端地址（只填 IP:端口 会自动补 http:// 与 /u）；
-  右上角菜单可刷新/更改服务器地址/在浏览器中打开。完整说明见 docs\APK打包说明.md。
+  或拷贝 APK 点击安装；首次打开填后端地址（只填 IP:端口 会自动补 http://）；
+  底部/顶部页签为 委托 / 决策卡 / 我的，右上角刷新/设置。完整说明见 docs\APK打包说明.md。

@@ -1,6 +1,6 @@
-# Android APK 打包说明
+# Android APK 打包说明（纯原生客户端）
 
-> 「望航」WingWatch 的 Android 安装包是**原生 WebView 壳**：APK 只负责手机端入口与 WebView 能力，真实的盯票、定时巡检、AI 与推送服务运行在电脑后端（`启动服务.ps1` / uvicorn）。不引入 Gradle、AndroidX 或应用商店依赖，使用项目内 Android SDK 命令行工具直接构建。
+> 「望航」WingWatch 的 Android 安装包是**纯原生 Android 应用**：不使用 WebView，全部界面由 Android 原生控件（`Activity` / `LinearLayout` / `ScrollView` / `AlertDialog` / `Button` / `EditText` 等）构建，网络层使用 `HttpURLConnection` + `org.json`，不使用 Gradle/AndroidX，使用项目内 Android SDK 命令行工具直接构建。真实的盯票、定时巡检、AI 与数据存储仍运行在电脑/服务器后端（`启动服务.ps1` / uvicorn），APK 不内置 Python 后端。
 
 ## 一、产物
 
@@ -36,24 +36,27 @@ powershell -ExecutionPolicy Bypass -File .\构建APK.ps1 `
 - `tools/android-sdk/platforms/android-34/android.jar`
 - `tools/android-sdk/build-tools/34.0.0/`（aapt2、d8、zipalign、apksigner）
 - JDK：使用本机已有 JDK 25（`C:\Developer\jdk-25.0.5.0.3`，`JAVA_HOME`），不修改全局配置
-- 未下载 Gradle / Android Studio；`android/build/`、`tools/`、`dist/` 均不提交
+- 未下载 Gradle / AndroidX / Android Studio；`android/build/`、`tools/`、`dist/` 均不提交
 
 ## 四、安装与使用
 
 1. 电脑运行 `.\启动服务.ps1`（或 `-Https`；手机与电脑连接同一 Wi-Fi）。
 2. 安装 APK：`adb install -r dist\wingwatch-v4.7.apk`，或把文件拷到手机点击安装（允许「未知来源应用」安装）。
-3. 首次打开填写后端地址，例如 `http://192.168.1.100:8000/u`；只填 `192.168.1.100:8000` 会自动补全 `http://` 与 `/u`。地址保存在本机，下次直接进入。
-4. 右上角菜单：**刷新** / **更改服务器地址** / **在浏览器中打开**。
+3. 首次打开填写后端地址（如 `http://192.168.1.100:8000`，只填 `IP:端口` 会自动补全 `http://`）；App 先探测 `/health`，后端未启动会提示「服务不可用」并提供重试/更改服务器地址。地址保存在本机，下次直接进入。
+4. 原生界面三个页签：
+   - **委托**：顶部「＋ 新建真实机票委托」输入一句话（如「明天福州飞成都的机票，预算800，两张」）→ 调用后端解析预览 → 确认创建并立即开始盯守；委托卡片支持「立即查价」「回执」「取消委托」，待付款卡片支持「去官方付款」（系统浏览器打开飞猪官方页）、「我已付款」（回填飞猪订单号/实付金额）、「没付，继续盯」。
+   - **决策卡**：列出决策卡与理由/来源，待确认卡片支持「同意购买」（真实单锁定意向价并在系统浏览器打开官方页面，AI 不代付）与「不要了」。
+   - **我的**：显示服务器/匿名身份，原生系统通知状态与测试/设置，导出 JSON 审计包到系统「下载/WingWatch」（Android 10+ 使用 MediaStore，无需存储权限），以及删除全部数据并生成新身份。
 5. 行为说明：
-   - 同源页面在 WebView 内打开；飞猪等外部链接、决策卡确认后的官方下单链接交给系统浏览器完成（AI 不代付，需本人操作）。
-   - 支持 `<input type=file>` 选择截图（AI 帮填/付款截图核验）；麦克风权限弹窗按需申请（语音仍需 HTTPS 安全上下文）。
-   - **原生系统通知**：页面顶部「开启通知」或首次提交委托时申请通知权限（Android 13+ 为 `POST_NOTIFICATIONS` 运行时权限），决策卡/待付款/出行提醒等触发 `notify()` 时通过 `window.WingWatchAndroid.notify(title, body)` 调用 Android `NotificationManager` 弹出系统通知（通知渠道「望航提醒」，点击通知回到 App）。App 在前台或退到后台但进程存活时生效；App 被系统彻底杀掉后需依赖后端外部通道（飞书/企业微信/钉钉/Webhook）或浏览器 HTTPS PWA 的 Web Push。Android WebView 本身不支持 Web Push，因此「我的数据 → Web Push」关页推送仍需在浏览器 HTTPS 下使用。
-   - 「导出 JSON 审计包」「加日历 .ics」通过原生桥接（`window.WingWatchAndroid.saveBase64`）保存到系统「下载/WingWatch」目录（Android 10+ 使用 MediaStore，无需存储权限），并弹出保存位置提示。
-   - 使用 `-Https` 自签名证书时，WebView 会提示证书不受信任；仅对私有网段（localhost/10.x/172.16-31.x/192.168.x 等）允许用户确认后继续，公网不受信证书直接阻止。
+   - 匿名身份（`user_id + user_secret`）保存在本机 SharedPreferences，首次自动 `POST /api/users/register`；凭证失效（401）自动重新注册并重试一次。
+   - 原生轮询后端（约 15 秒一次）刷新委托与决策卡；发现新的待确认决策卡或新待付款委托时弹出原生系统通知（通知渠道「望航提醒」，点击回到 App）。顶部横幅与「我的 → 系统通知」可申请 Android 13+ 的 `POST_NOTIFICATIONS` 权限。
+   - 原生网络层仅对私有网段（localhost/10.x/172.16-31.x/192.168.x 等）的 HTTPS 自签名证书放行，兼容 `.\启动服务.ps1 -Https`；公网不受信证书不跳过校验。
+   - 外部官方链接交给系统浏览器完成，App 不内置支付、不代付、不自动下单、不绕过登录/验证码。
 
 ## 五、边界
 
-- APK 不内置 Python 后端与数据库；电脑后端未启动、不在同一 Wi-Fi 或防火墙拦截 8000 端口时，应用会先探测后端并显示「服务不可用」提示（含连接地址与原因），提供重试/更改服务器地址；后端返回 HTTP 5xx 时同样提示服务不可用。
-- WebView 壳不提供原生 TWA（Trusted Web Activity）与系统级常驻通知/分享目标；页面关闭后的提醒仍依赖电脑后端配置的 Web Push / 飞书 / Webhook / Bark，或重新打开 App 后通过 WS 获取。
+- APK 不内置 Python 后端与数据库；电脑后端未启动、不在同一 Wi-Fi 或防火墙拦截 8000 端口时，应用显示「服务不可用」。
+- 原生客户端覆盖**核心真实机票闭环**（建单、盯守列表、查价、决策卡确认/拒绝、待付款回填/放弃、回执、数据导出/删除、原生系统通知）；Web 端的高级 AI 能力（智能体对话、行程规划/截图核验/语音、分享搭子、日历订阅、Web Push、管理员看板等）暂未在原生 APK 中重写，仍可使用浏览器端 `/u`、`/admin` 或后续迭代补齐。
+- App 在前台或退到后台但进程存活时可轮询并弹原生通知；App 被系统彻底杀掉后不会保持连接，此时需依赖后端已配置的外部通知通道（飞书/企业微信/钉钉/Bark/Webhook）或浏览器 HTTPS PWA 的 Web Push。
 - APK 为本地演示自签名安装包，未上架应用商店；更换构建密钥会导致无法覆盖安装，需先卸载旧版。
 - 本次未新增后端/前端依赖；`node_modules` 与 Android SDK 均位于项目本地，不污染全局环境。
