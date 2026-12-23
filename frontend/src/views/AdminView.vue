@@ -493,7 +493,7 @@ onUnmounted(() => {
       <button class="btn primary block" :disabled="loginBusy || !tokenInput.trim()" @click="submitLogin">
         {{ loginBusy ? '正在验证…' : '进入管理员端' }}
       </button>
-      <p class="login-hint">口令来自 backend/.env 的 ADMIN_TOKEN（部署前请修改默认值）；登录后颁发 12 小时短期会话令牌</p>
+      <p class="login-hint">管理员口令由部署时配置；登录后颁发 12 小时短期会话令牌</p>
       <p class="login-hint">普通用户请走 <a href="/u">用户端 →</a></p>
     </div>
   </div>

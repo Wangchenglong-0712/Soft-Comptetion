@@ -2881,7 +2881,7 @@ onUnmounted(() => {
           </div>
           <label class="check-row">
             <input v-model="editForm.notifyExternal" type="checkbox" />
-            <span>允许站外提醒（Webhook / 飞书私聊）</span>
+            <span>允许站外提醒（飞书私聊 / 群通知）</span>
           </label>
           <label class="check-row">
             <input v-model="editForm.priorityHigh" type="checkbox" />

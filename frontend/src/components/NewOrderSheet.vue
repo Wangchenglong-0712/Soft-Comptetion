@@ -58,7 +58,7 @@ const createForm = computed(() => props.form)
         <template v-else-if="serviceStatus.source_state === 'half_open'">（数据源试探恢复中）</template>
       </template>
       <template v-else>
-        ⚠ 真实价格源未启用：请联系管理员在 backend/.env 开启 REAL_FLIGHT_ENABLED=true 并安装 FlyAI CLI 后重启；未启用时不会产生真实提醒，也不会生成模拟委托。
+        ⚠ 真实价格源未启用：请联系管理员确认已开通真实机票数据源并重启服务；未启用时不会产生真实提醒，也不会生成模拟委托。
       </template>
     </div>
 
@@ -337,7 +337,7 @@ const createForm = computed(() => props.form)
       </div>
       <label class="check-row">
         <input v-model="createForm.notifyExternal" type="checkbox" />
-        <span>允许站外提醒（Webhook / 飞书私聊；关闭后仅站内 WS 与页面提醒）</span>
+        <span>允许站外提醒（飞书私聊 / 群通知；关闭后仅站内与页面提醒）</span>
       </label>
       <label class="check-row">
         <input v-model="createForm.priorityHigh" type="checkbox" />
