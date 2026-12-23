@@ -269,11 +269,14 @@ test('NewOrderSheet renders the create-order dialog when mounted', async () => {
     removeCreateLeg: noop,
     setQuickBudget: noop,
     toggleVoiceDraft: noop,
+    aiDraftText: '帮我蹲明天福州飞成都的机票',
   })
   assert.match(html, /role="dialog"/)
   assert.match(html, /aria-modal="true"/)
   assert.match(html, /新建蹲守/)
   assert.match(html, /就按这些条件，开始盯/)
+  assert.match(html, /端侧模型离线预判/)
+  assert.match(html, /ww-local-intent-v1/)
 })
 
 test('UserManualSheet documents the user-facing Feishu bot binding tutorial', async () => {

@@ -363,7 +363,12 @@ def main() -> None:
     out = ROOT / "app" / "ai_assets" / "local_intent_model.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(model, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    # 同步导出前端 ES 模块，保证端侧推理在 PWA 离线也可用且与后端权重一致
+    from scripts.sync_local_model import export_frontend_model
+
+    frontend_out = export_frontend_model(model)
     print(f"local intent model saved: {out}")
+    print(f"frontend local intent model exported: {frontend_out}")
     print(
         f"samples={model['samples']} train_accuracy={model['accuracy']} "
         f"eval_samples={model['eval']['samples']} eval_accuracy={model['eval']['accuracy']} "

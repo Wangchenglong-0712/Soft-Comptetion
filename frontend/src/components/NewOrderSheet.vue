@@ -9,6 +9,7 @@ import {
   SOURCE_LABEL,
   TIME_OPTIONS,
 } from '../utils/options'
+import { intentLabel, predictIntent } from '../utils/localIntent'
 
 const props = defineProps({
   form: { type: Object, required: true },
@@ -39,6 +40,17 @@ const props = defineProps({
 })
 const aiDraftText = defineModel('aiDraftText', { type: String, default: '' })
 const createForm = computed(() => props.form)
+const localIntentPreview = computed(() => {
+  const text = String(aiDraftText.value || '').trim()
+  if (!text) return null
+  const result = predictIntent(text)
+  return {
+    intent: result.intent,
+    label: intentLabel(result.intent),
+    confidence: Math.round(Number(result.confidence || 0) * 100),
+    model: result.model,
+  }
+})
 </script>
 
 <template>
@@ -74,6 +86,9 @@ const createForm = computed(() => props.form)
         maxlength="500"
         placeholder="一句话，例如：明天福州飞成都，预算 800 两张，晚班直飞"
       ></textarea>
+      <p v-if="localIntentPreview" class="ai-draft-meta" data-testid="local-intent-preview">
+        端侧模型离线预判：{{ localIntentPreview.label }}（置信度 {{ localIntentPreview.confidence }}%，{{ localIntentPreview.model }}）· 仅作提示，不会自动提交
+      </p>
       <div class="ai-draft-row">
         <label class="ai-file-btn">
           📷 截图/图片
