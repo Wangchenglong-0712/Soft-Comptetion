@@ -1595,19 +1595,19 @@ class RealFlightPoller:
 
     @staticmethod
     def _is_departed(flight: dict, now_local: datetime | None = None) -> bool:
-        """航班是否已起飞（转发 flight_filters，保留旧调用面）。"""
-        return is_departed(flight, now_local)
+        """航班是否已起飞（转发 flight_filters；保留旧调用面与 shanghai_now monkeypatch 语义）。"""
+        return is_departed(flight, now_local or shanghai_now())
 
     @staticmethod
     def _eligible(flight: dict, leg: dict, now_local: datetime | None = None) -> bool:
-        return ineligible_reason(flight, leg, now_local) is None
+        return RealFlightPoller._ineligible_reason(flight, leg, now_local) is None
 
     @staticmethod
     def _ineligible_reason(
         flight: dict, leg: dict, now_local: datetime | None = None
     ) -> str | None:
         """返回不满足偏好的原因码；None 表示通过全部筛选（供诊断漏斗统计）。"""
-        return ineligible_reason(flight, leg, now_local)
+        return ineligible_reason(flight, leg, now_local or shanghai_now())
 
     @staticmethod
     def _pick_candidate(eligible: list[dict], leg: dict, now: datetime | None = None) -> dict | None:
