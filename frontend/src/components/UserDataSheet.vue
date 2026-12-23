@@ -21,6 +21,9 @@ defineProps({
   notifyStatus: { type: Object, default: null },
   notifyTestBusy: { type: Boolean, default: false },
   notifyTestResults: { type: Object, default: null },
+  calendarStatus: { type: Object, default: null },
+  calendarUrl: { type: String, default: '' },
+  calendarBusy: { type: Boolean, default: false },
 })
 const emit = defineEmits([
   'close',
@@ -34,6 +37,9 @@ const emit = defineEmits([
   'enable-push',
   'disable-push',
   'test-notifications',
+  'create-calendar',
+  'copy-calendar',
+  'revoke-calendar',
   'delete',
 ])
 </script>
@@ -194,6 +200,47 @@ const emit = defineEmits([
         </div>
         <p v-else-if="notifyTestResults && notifyTestResults.hint" class="push-tip">{{ notifyTestResults.hint }}</p>
       </div>
+      <div class="data-block" data-testid="calendar-subscribe-block">
+        <b>系统日历订阅（只读 webcal）</b>
+        <p>
+          把盯守中的委托与已出票行程加入手机/电脑系统日历：状态变化后日历会自动刷新。
+          链接仅可读取行程事件、不包含账号口令；重新生成或撤销后旧链接立即失效。
+        </p>
+        <p v-if="calendarStatus && calendarStatus.active" class="push-tip">
+          当前已启用（仅显示订阅信息，不展示令牌）；下次重新生成时会返回新链接。
+        </p>
+        <div v-if="calendarUrl" class="calendar-link-row" data-testid="calendar-link">
+          <input
+            class="recovery-input"
+            type="text"
+            readonly
+            :value="calendarUrl"
+            aria-label="日历订阅链接"
+          />
+          <button class="btn ghost small" @click="emit('copy-calendar')">复制链接</button>
+        </div>
+        <div class="sheet-actions">
+          <button
+            class="btn ghost grow"
+            data-testid="calendar-create-btn"
+            :disabled="calendarBusy"
+            @click="emit('create-calendar')"
+          >{{
+            calendarBusy
+              ? '处理中…'
+              : calendarStatus && calendarStatus.active
+                ? '重新生成订阅链接'
+                : '生成日历订阅链接'
+          }}</button>
+          <button
+            v-if="calendarStatus && calendarStatus.active"
+            class="btn ghost"
+            data-testid="calendar-revoke-btn"
+            :disabled="calendarBusy"
+            @click="emit('revoke-calendar')"
+          >撤销订阅</button>
+        </div>
+      </div>
       <div class="data-block danger-zone">
         <b>删除我的全部数据</b>
         <p>将清理你的委托、提醒、回执与匿名身份，不可恢复；只保留一条不含原始身份标识的匿名清理审计。</p>
@@ -298,6 +345,7 @@ const emit = defineEmits([
 .channel-state.ok { color: var(--green, #15803d); }
 .channel-name { color: var(--text-2); font-weight: 600; }
 .channel-error { color: var(--red); font-size: 11.5px; word-break: break-word; }
+.calendar-link-row { display: flex; gap: 6px; margin-top: 8px; }
 .data-block.danger-zone { background: var(--red-soft); }
 .data-block.danger-zone b { color: var(--red); }
 .data-confirm { font-size: 13px; color: var(--red); font-weight: 600; line-height: 1.5; }

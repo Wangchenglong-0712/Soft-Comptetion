@@ -316,6 +316,9 @@ const pushBusy = ref(false)
 const notifyStatus = ref(null)
 const notifyTestBusy = ref(false)
 const notifyTestResults = ref(null)
+const calendarStatus = ref(null)
+const calendarUrl = ref('')
+const calendarBusy = ref(false)
 const agentOpen = ref(false)
 // 顶部「✨ AI 智能体」首次引导提示：点开一次后消失并记住
 const AGENT_ENTRY_SEEN_KEY = 'ww_agent_entry_seen_v1'
@@ -861,6 +864,67 @@ async function loadNotifyStatus() {
   }
 }
 
+async function loadCalendarStatus() {
+  try {
+    const res = await api.calendarSubscriptionStatus()
+    calendarStatus.value = res.subscription || null
+  } catch {
+    calendarStatus.value = null
+  }
+}
+
+async function createCalendarSubscription() {
+  if (calendarBusy.value) return
+  if (
+    calendarStatus.value &&
+    calendarStatus.value.active &&
+    !window.confirm('重新生成后旧日历订阅链接立即失效，确定继续吗？')
+  ) {
+    return
+  }
+  calendarBusy.value = true
+  try {
+    const res = await api.createCalendarSubscription()
+    calendarStatus.value = res.subscription || null
+    const path = res.subscription && res.subscription.path
+    if (path) {
+      const absolute = new URL(path, window.location.href).href.replace(/^https?:/, 'webcal:')
+      calendarUrl.value = absolute
+    }
+    showToast('日历订阅链接已生成：请复制后在系统日历中添加只读订阅')
+  } catch (e) {
+    showToast(e.message || '生成日历订阅链接失败')
+  } finally {
+    calendarBusy.value = false
+  }
+}
+
+async function copyCalendarLink() {
+  if (!calendarUrl.value) return
+  try {
+    await navigator.clipboard.writeText(calendarUrl.value)
+    showToast('日历订阅链接已复制')
+  } catch {
+    showToast('复制失败，请长按输入框手动复制')
+  }
+}
+
+async function revokeCalendarSubscription() {
+  if (calendarBusy.value) return
+  if (!window.confirm('撤销后旧日历订阅链接立即失效，确定撤销吗？')) return
+  calendarBusy.value = true
+  try {
+    await api.revokeCalendarSubscription()
+    calendarStatus.value = { active: false, label: null, created_at: null, last_used_at: null }
+    calendarUrl.value = ''
+    showToast('已撤销系统日历订阅，旧链接立即失效')
+  } catch (e) {
+    showToast(e.message || '撤销日历订阅失败')
+  } finally {
+    calendarBusy.value = false
+  }
+}
+
 async function testNotifications() {
   if (notifyTestBusy.value) return
   notifyTestBusy.value = true
@@ -989,9 +1053,11 @@ function openDataSheet() {
   deleteArmed.value = false
   dataSheetOpen.value = true
   notifyTestResults.value = null
+  calendarUrl.value = ''
   loadAiPolicy()
   loadPushStatus()
   loadNotifyStatus()
+  loadCalendarStatus()
 }
 
 function closeDataSheet() {
@@ -3320,6 +3386,9 @@ onUnmounted(() => {
         :notify-status="notifyStatus"
         :notify-test-busy="notifyTestBusy"
         :notify-test-results="notifyTestResults"
+        :calendar-status="calendarStatus"
+        :calendar-url="calendarUrl"
+        :calendar-busy="calendarBusy"
         @close="closeDataSheet"
         @export="exportMyData"
         @copy-recovery="copyRecoveryCode"
@@ -3331,6 +3400,9 @@ onUnmounted(() => {
         @enable-push="enablePushNotify"
         @disable-push="disablePushNotify"
         @test-notifications="testNotifications"
+        @create-calendar="createCalendarSubscription"
+        @copy-calendar="copyCalendarLink"
+        @revoke-calendar="revokeCalendarSubscription"
         @delete="deleteMyData"
       />
     </Transition>

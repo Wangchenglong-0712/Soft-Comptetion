@@ -396,6 +396,12 @@ export const api = {
   // 通知通道自检（群机器人 / Web Push / 飞书 / Bark）
   notificationStatus: () => request('/me/notifications/status', userOpt()),
   testNotifications: () => request('/me/notifications/test', userOpt({ method: 'POST' })),
+  // 系统日历只读订阅（webcal）
+  calendarSubscriptionStatus: () => request('/me/calendar/subscription', userOpt()),
+  createCalendarSubscription: (label = '我的望航行程') =>
+    request('/me/calendar/subscription', userOpt({ method: 'POST', body: { label } })),
+  revokeCalendarSubscription: () =>
+    request('/me/calendar/subscription', userOpt({ method: 'DELETE' })),
   // 出行提醒助手（已成交机票单：乘机必备清单 + 定时提醒）
   getReminders: (id) => request(`/orders/${id}/reminders`, userOpt()),
   addReminderItem: (id, title, note = '') =>

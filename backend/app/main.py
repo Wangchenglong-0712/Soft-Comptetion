@@ -29,6 +29,7 @@ from app.api import (
     agent,
     ai,
     bots,
+    calendar_feed,
     cards,
     demo,
     flight,
@@ -156,6 +157,7 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
     app.include_router(agent.router, prefix="/api")
     app.include_router(voice.router, prefix="/api")
     app.include_router(intel.router, prefix="/api")
+    app.include_router(calendar_feed.router, prefix="/api")
     app.include_router(shares.router, prefix="/api")
     app.include_router(bots.router, prefix="/api")
     app.include_router(adapters.router, prefix="/api")

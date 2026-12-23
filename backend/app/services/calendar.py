@@ -9,8 +9,10 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-from app.enums import OrderCategory
-from app.models import DelegationOrder, Receipt
+from sqlalchemy import select
+
+from app.enums import OrderCategory, OrderStatus
+from app.models import DelegationOrder, Receipt, User
 
 _PROD_ID = "-//wingwatch//望航//CN"
 
@@ -146,5 +148,102 @@ def build_order_ics(
                 "END:VEVENT",
             ]
         )
+    lines.append("END:VCALENDAR")
+    return "\r\n".join(lines) + "\r\n"
+
+
+_STATUS_WATCH_LABELS = {
+    OrderStatus.WATCHING: "盯守中",
+    OrderStatus.TRIGGERED: "待确认",
+    OrderStatus.AWAITING_PAYMENT: "待付款",
+}
+
+
+def _watch_event_lines(order: DelegationOrder) -> list[str]:
+    """进行中委托的日历占位事件：仅标注目标日期/预算，不伪造出票或航班号。"""
+    cond = order.conditions or {}
+    if not (cond.get("date") or cond.get("date_start")):
+        return []
+    start, end = _event_times(order)
+    status_label = _STATUS_WATCH_LABELS.get(order.status, "盯守中")
+    budget = cond.get("budget_max")
+    if budget in (None, ""):
+        budget = getattr(order, "budget_max", None)
+    parts = [f"望航{status_label}：{order.target}"]
+    if budget not in (None, ""):
+        parts.append(f"预算 ¥{budget}")
+    if order.quantity:
+        parts.append(f"{order.quantity} 张")
+    parts.append("尚未出票/未确认，命中后需本人确认并走官方渠道")
+    description = " · ".join(parts)
+    return [
+        "\r\n".join(
+            [
+                "BEGIN:VEVENT",
+                f"UID:watch-{order.id}@wingwatch",
+                f"SUMMARY:{_escape(f'望航{status_label}：{order.target}')}",
+                f"DTSTART:{start}",
+                f"DTEND:{end}",
+                f"DESCRIPTION:{_escape(description)}",
+                "END:VEVENT",
+            ]
+        )
+    ]
+
+
+def build_user_calendar_ics(session_factory, user_id: str) -> str | None:
+    """生成用户级只读 ICS 订阅源：已出票行程 + 进行中盯守占位；用户不存在返回 None。"""
+    from app.services.itinerary import collect_bookings
+
+    with session_factory() as session:
+        if session.get(User, user_id) is None:
+            return None
+        orders = list(
+            session.scalars(
+                select(DelegationOrder)
+                .where(DelegationOrder.user_id == user_id)
+                .order_by(DelegationOrder.id.asc())
+            ).all()
+        )
+        lines = [
+            "BEGIN:VCALENDAR",
+            "VERSION:2.0",
+            f"PRODID:{_PROD_ID}",
+            "CALSCALE:GREGORIAN",
+            "METHOD:PUBLISH",
+            "X-WR-CALNAME:望航行程",
+            "X-WR-CALDESC:望航只读订阅：盯守中委托与已订行程（以官方订单为准）",
+        ]
+        for order in orders:
+            if order.status is OrderStatus.EXECUTED:
+                receipts = list(
+                    session.scalars(
+                        select(Receipt)
+                        .where(Receipt.order_id == order.id)
+                        .order_by(Receipt.id.asc())
+                    ).all()
+                )
+                bookings = collect_bookings(session, order)
+                if order.category is OrderCategory.FLIGHT and bookings:
+                    lines.extend(_flight_events(order, _order_nos(receipts), bookings))
+                else:
+                    order_nos = _order_nos(receipts)
+                    description = (
+                        "官方订单: " + (" / ".join(order_nos) if order_nos else "见回执")
+                    ) + " · 由「望航」监测提醒并在官方渠道完成下单"
+                    start, end = _event_times(order)
+                    lines.extend(
+                        [
+                            "BEGIN:VEVENT",
+                            f"UID:{order.id}@wingwatch",
+                            f"SUMMARY:{_escape(order.target + '（望航已订）')}",
+                            f"DTSTART:{start}",
+                            f"DTEND:{end}",
+                            f"DESCRIPTION:{_escape(description)}",
+                            "END:VEVENT",
+                        ]
+                    )
+            elif order.status in _STATUS_WATCH_LABELS:
+                lines.extend(_watch_event_lines(order))
     lines.append("END:VCALENDAR")
     return "\r\n".join(lines) + "\r\n"

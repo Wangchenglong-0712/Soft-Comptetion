@@ -32,6 +32,7 @@ from app.services.ai_assistant import AIAssistantService
 from app.services.ai_audit import AIAuditService
 from app.services.ai_policy import AIPolicyService
 from app.services.audit_chain import AuditChainService, configure_audit_hmac_key
+from app.services.calendar_subscription import CalendarSubscriptionService
 from app.services.channel_bot import ChannelBotService, FeishuClient
 from app.services.daily_brief import DailyBriefService
 from app.services.event_bus import EventBus
@@ -140,6 +141,7 @@ class Runtime:
     web_push: WebPushService
     intel: TravelIntelService
     local_speech: LocalSpeechService
+    calendar_subscriptions: CalendarSubscriptionService
 
 
 def build_runtime(
@@ -624,6 +626,7 @@ def build_runtime(
         ]
     )
     local_speech = LocalSpeechService(settings)
+    calendar_subscriptions = CalendarSubscriptionService(session_factory)
 
     return Runtime(
         settings=settings,
@@ -680,4 +683,5 @@ def build_runtime(
         web_push=web_push,
         intel=intel,
         local_speech=local_speech,
+        calendar_subscriptions=calendar_subscriptions,
     )

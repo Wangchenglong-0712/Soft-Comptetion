@@ -207,6 +207,48 @@ def test_notification_channels(
     }
 
 
+class CalendarSubscriptionRequest(BaseModel):
+    label: str = Field(default="我的望航行程", min_length=1, max_length=64)
+
+
+@router.get("/calendar/subscription")
+def calendar_subscription_status(
+    auth: AuthContext = Depends(get_auth), rt: Runtime = Depends(get_runtime)
+) -> dict:
+    """查询系统日历只读订阅状态（不返回令牌原文/摘要）。"""
+    if not auth.authenticated or not auth.user_id:
+        raise HTTPException(status_code=401, detail="需要用户凭证")
+    return {"subscription": rt.calendar_subscriptions.status(auth.user_id)}
+
+
+@router.post("/calendar/subscription")
+def create_calendar_subscription(
+    request: Request,
+    body: CalendarSubscriptionRequest | None = None,
+    auth: AuthContext = Depends(get_auth),
+    rt: Runtime = Depends(get_runtime),
+) -> dict:
+    """生成（或轮换）只读 webcal 订阅链接；令牌原文只在本次响应返回。"""
+    if not auth.authenticated or not auth.user_id:
+        raise HTTPException(status_code=401, detail="需要用户凭证")
+    enforce_rate_limit(request, rt, "calendar_subscription", limit=10)
+    label = body.label if body is not None else "我的望航行程"
+    return {"subscription": rt.calendar_subscriptions.create(auth.user_id, label=label)}
+
+
+@router.delete("/calendar/subscription")
+def revoke_calendar_subscription(
+    request: Request,
+    auth: AuthContext = Depends(get_auth),
+    rt: Runtime = Depends(get_runtime),
+) -> dict:
+    """撤销系统日历订阅链接（旧链接立即失效）。"""
+    if not auth.authenticated or not auth.user_id:
+        raise HTTPException(status_code=401, detail="需要用户凭证")
+    enforce_rate_limit(request, rt, "calendar_subscription", limit=10)
+    return {"revoked": rt.calendar_subscriptions.revoke(auth.user_id)}
+
+
 @router.post("/recovery-code/rotate")
 def rotate_recovery_code(
     request: Request,

@@ -4,6 +4,7 @@ from .agent import AgentRun, AgentSession
 from .ai_invocation import AIInvocation
 from .audit_chain import ReceiptAuditChain, ReceiptAuditState
 from .base import Base
+from .calendar_subscription import CalendarSubscription
 from .channel_binding import ChannelBindCode, ChannelBinding
 from .daily_brief import DailyBrief
 from .decision_card import DecisionCard
@@ -61,6 +62,7 @@ __all__ = [
     "OrderMemberVote",
     "ChannelBinding",
     "ChannelBindCode",
+    "CalendarSubscription",
     "DailyBrief",
     "FlightReminder",
     "TripReminderDispatch",

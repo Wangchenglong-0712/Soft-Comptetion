@@ -301,6 +301,20 @@ test('UserDataSheet shows per-channel self-check results and failures', async ()
   assert.match(html, /notify-selfcheck-results/)
 })
 
+test('UserDataSheet renders read-only webcal subscription controls and link', async () => {
+  const html = await renderComponent('UserDataSheet.vue', {
+    calendarStatus: { active: true, label: '我的望航行程', last_used_at: '2026-12-23T02:00:00' },
+    calendarUrl: 'webcal://example.test/api/calendar/secret-token.ics',
+  })
+  assert.match(html, /系统日历订阅（只读 webcal）/)
+  assert.match(html, /calendar-subscribe-block/)
+  assert.match(html, /重新生成订阅链接/)
+  assert.match(html, /撤销订阅/)
+  assert.match(html, /webcal:\/\/example\.test\/api\/calendar\/secret-token\.ics/)
+  assert.match(html, /aria-label="日历订阅链接"/)
+  assert.match(html, /复制链接/)
+})
+
 test('DiagnosticsSheet renders funnel summary, rejected reasons and poll timeline', async () => {
   const html = await renderComponent('DiagnosticsSheet.vue', {
     order: { id: 1, target: '福州-成都' },

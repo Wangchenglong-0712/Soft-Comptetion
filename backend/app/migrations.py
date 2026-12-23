@@ -417,6 +417,37 @@ def _revert_order_poll_diagnostics(conn: Connection) -> None:
     _drop_table_if_exists(conn, "order_poll_diagnostics")
 
 
+def _migrate_calendar_subscriptions(conn: Connection) -> None:
+    """0019：系统日历只读订阅令牌表（仅存 token SHA-256 摘要；新库已由模型建表，幂等）。"""
+    conn.execute(
+        text(
+            "CREATE TABLE IF NOT EXISTS calendar_subscriptions ("
+            "id INTEGER PRIMARY KEY, "
+            "user_id VARCHAR(64) NOT NULL, "
+            "token_hash VARCHAR(64) NOT NULL, "
+            "label VARCHAR(64) NOT NULL DEFAULT '我的望航行程', "
+            "created_at DATETIME, "
+            "last_used_at DATETIME)"
+        )
+    )
+    conn.execute(
+        text(
+            "CREATE UNIQUE INDEX IF NOT EXISTS ix_calendar_subscriptions_user_id "
+            "ON calendar_subscriptions (user_id)"
+        )
+    )
+    conn.execute(
+        text(
+            "CREATE UNIQUE INDEX IF NOT EXISTS ix_calendar_subscriptions_token_hash "
+            "ON calendar_subscriptions (token_hash)"
+        )
+    )
+
+
+def _revert_calendar_subscriptions(conn: Connection) -> None:
+    _drop_table_if_exists(conn, "calendar_subscriptions")
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(version=BASELINE_VERSION, name="baseline schema managed by SQLAlchemy models"),
     Migration(
@@ -520,6 +551,12 @@ MIGRATIONS: tuple[Migration, ...] = (
         name="per-order poll filter funnel diagnostics",
         apply=_migrate_order_poll_diagnostics,
         revert=_revert_order_poll_diagnostics,
+    ),
+    Migration(
+        version="0019_calendar_subscriptions",
+        name="read-only webcal subscription tokens",
+        apply=_migrate_calendar_subscriptions,
+        revert=_revert_calendar_subscriptions,
     ),
 )
 

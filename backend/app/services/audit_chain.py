@@ -27,6 +27,7 @@ from app.models import (
     AgentRun,
     AgentSession,
     AIInvocation,
+    CalendarSubscription,
     ChannelBindCode,
     ChannelBinding,
     DailyBrief,
@@ -737,6 +738,9 @@ class AuditChainService:
                 if order_ids
                 else []
             )
+            calendar_subscription = session.scalars(
+                select(CalendarSubscription).where(CalendarSubscription.user_id == user_id)
+            ).first()
             for order_id in order_ids:
                 verifications.append(
                     _verify_in_session(
@@ -968,6 +972,15 @@ class AuditChainService:
                     }
                     for item in order_diagnostics
                 ],
+                "calendar_subscription": (
+                    {
+                        "label": calendar_subscription.label,
+                        "created_at": _dt(calendar_subscription.created_at),
+                        "last_used_at": _dt(calendar_subscription.last_used_at),
+                    }
+                    if calendar_subscription is not None
+                    else None
+                ),
             }
             verification = {
                 "valid": all(item["valid"] for item in verifications),
@@ -1182,6 +1195,11 @@ class AuditChainService:
                 .where(WebPushSubscription.user_id.in_(ids))
                 .execution_options(synchronize_session=False)
             )
+            session.execute(
+                delete(CalendarSubscription)
+                .where(CalendarSubscription.user_id.in_(ids))
+                .execution_options(synchronize_session=False)
+            )
             if delete_users:
                 session.execute(
                     delete(User)
@@ -1232,6 +1250,7 @@ class AuditChainService:
                 "outbox_deliveries": 0,
                 "ai_policy": 0,
                 "push_subscriptions": 0,
+                "calendar_subscription": 0,
                 "deferred_events": 0,
                 "poll_diagnostics": 0,
             }
@@ -1512,6 +1531,19 @@ class AuditChainService:
             session.execute(
                 delete(WebPushSubscription)
                 .where(WebPushSubscription.user_id == user_id)
+                .execution_options(synchronize_session=False)
+            )
+            counts["calendar_subscription"] = int(
+                session.scalar(
+                    select(func.count())
+                    .select_from(CalendarSubscription)
+                    .where(CalendarSubscription.user_id == user_id)
+                )
+                or 0
+            )
+            session.execute(
+                delete(CalendarSubscription)
+                .where(CalendarSubscription.user_id == user_id)
                 .execution_options(synchronize_session=False)
             )
             # 延迟事件按事件 payload 中可能关联的 order_id 清理（避免残留个人委托信息）
