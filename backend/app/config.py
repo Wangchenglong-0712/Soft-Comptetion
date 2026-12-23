@@ -240,6 +240,14 @@ class Settings(BaseSettings):
     # 认证失败独立限流（每 IP 每分钟）：阻断管理员/用户口令在线暴力尝试
     auth_failure_limit_per_minute: int = Field(default=20, ge=1, le=10_000)
 
+    # 本机离线语音转文字（Windows System.Speech，零联网/零新增依赖）：
+    # 浏览器仅录制短 WAV 上传到本机后端，临时文件在请求结束前删除，不落库、不上传云端
+    voice_local_asr_enabled: bool = True
+    voice_local_asr_timeout_seconds: float = Field(default=20.0, ge=1.0, le=120.0)
+    voice_local_asr_max_seconds: float = Field(default=15.0, ge=1.0, le=60.0)
+    voice_local_asr_max_bytes: int = Field(default=2_000_000, ge=10_000, le=20_000_000)
+    voice_rate_limit_per_minute: int = Field(default=12, ge=1, le=10_000)
+
     # AI 成本护栏：单用户每日云端 AI 调用上限（0 表示不限制；超限自动拒绝并提示改用本地能力）
     ai_daily_cloud_call_limit: int = Field(default=100, ge=0, le=100_000)
 

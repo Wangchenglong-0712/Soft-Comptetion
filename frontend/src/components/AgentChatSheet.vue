@@ -1,12 +1,18 @@
 <script setup>
 import { nextTick, onMounted, onUnmounted, ref } from 'vue'
-import { api, streamAgentRun } from '../api'
+import { api, streamAgentRun, transcribeVoice } from '../api'
 import {
   appendTranscript,
+  canRecordAudio,
   createVoiceRecognizer,
-  getSpeechRecognitionCtor,
+  createWavRecorder,
+  isSpeechSynthesisSupported,
+  normalizeTranscript,
+  resolveVoiceSupport,
   speakText,
   stopSpeaking,
+  voiceErrorMessage,
+  voiceSupportMessage,
 } from '../utils/voice'
 
 const emit = defineEmits(['close', 'changed'])
@@ -111,9 +117,14 @@ const error = ref('')
 const capabilities = ref(null)
 const logEl = ref(null)
 const voiceListening = ref(false)
+const voiceTranscribing = ref(false)
 const voiceSupported = ref(false)
+const voiceHint = ref('')
 const voiceReplyEnabled = ref(false)
+const voiceReplySupported = ref(false)
 let voiceRecognizer = null
+let voiceRecorder = null
+let localAsrAvailable = false
 
 function speakReplyIfEnabled(text) {
   if (!voiceReplyEnabled.value) return
@@ -121,39 +132,107 @@ function speakReplyIfEnabled(text) {
   speakText(window, text)
 }
 
+async function refreshVoiceSupport() {
+  if (typeof window === 'undefined') return
+  try {
+    const res = await api.voiceStatus()
+    localAsrAvailable = Boolean(res && res.local_asr && res.local_asr.available)
+  } catch {
+    localAsrAvailable = false
+  }
+  const info = resolveVoiceSupport(window, localAsrAvailable)
+  voiceSupported.value = info.supported
+  voiceHint.value = voiceSupportMessage(info)
+}
+
+function startLocalAgentVoice() {
+  const recorder = createWavRecorder({
+    win: window,
+    maxSeconds: 15,
+    onStart: () => {
+      voiceListening.value = true
+    },
+    onError: (reason) => {
+      voiceListening.value = false
+      voiceRecorder = null
+      if (reason !== 'aborted') error.value = voiceErrorMessage(reason)
+    },
+    onComplete: async (wav) => {
+      voiceListening.value = false
+      voiceTranscribing.value = true
+      try {
+        const res = await transcribeVoice(wav, 'zh-CN')
+        const text = normalizeTranscript(res && res.text)
+        if (!text) {
+          error.value = voiceErrorMessage('no-speech')
+          return
+        }
+        input.value = appendTranscript(input.value, text, 1000)
+        if (!busy.value) await send()
+      } catch (e) {
+        error.value = e.message || '本机语音识别失败，请改用文字输入'
+      } finally {
+        voiceTranscribing.value = false
+        voiceRecorder = null
+      }
+    },
+  })
+  voiceRecorder = recorder
+  voiceListening.value = true
+  if (!recorder.start()) {
+    voiceListening.value = false
+    voiceRecorder = null
+  }
+}
+
 function toggleAgentVoice() {
-  if (busy.value) return
-  if (voiceListening.value) {
-    if (voiceRecognizer) voiceRecognizer.stop()
+  if (busy.value || voiceTranscribing.value) return
+  if (voiceRecorder) {
+    voiceRecorder.stop()
+    return
+  }
+  if (voiceRecognizer) {
+    voiceRecognizer.stop()
+    voiceRecognizer = null
     voiceListening.value = false
     return
   }
   if (!voiceSupported.value || typeof window === 'undefined') {
-    error.value = '当前浏览器不支持语音识别，请使用文字输入'
+    error.value = voiceHint.value || '当前浏览器不支持语音识别，请使用文字输入'
     return
   }
-  if (!voiceRecognizer) {
-    voiceRecognizer = createVoiceRecognizer({
-      win: window,
-      onResult: (transcript) => {
-        input.value = appendTranscript(input.value, transcript, 1000)
-      },
-      onError: (reason) => {
-        voiceListening.value = false
-        error.value = `语音识别失败：${reason}（可改用文字输入）`
-      },
-      onEnd: async () => {
-        voiceListening.value = false
-        if (input.value.trim() && !busy.value) await send()
-      },
-    })
+  if (localAsrAvailable && canRecordAudio(window)) {
+    error.value = ''
+    startLocalAgentVoice()
+    return
   }
-  if (!voiceRecognizer.supported) {
-    error.value = '当前浏览器不支持语音识别，请使用文字输入'
+  let voiceHadResult = false
+  let voiceHadError = false
+  const rec = createVoiceRecognizer({
+    win: window,
+    onResult: (transcript) => {
+      voiceHadResult = true
+      input.value = appendTranscript(input.value, transcript, 1000)
+    },
+    onError: (reason) => {
+      voiceHadError = true
+      voiceListening.value = false
+      error.value = voiceErrorMessage(reason)
+    },
+    onEnd: async () => {
+      voiceListening.value = false
+      if (voiceRecognizer === rec) voiceRecognizer = null
+      if (voiceHadResult && !voiceHadError && input.value.trim() && !busy.value) await send()
+    },
+  })
+  if (!rec.supported) {
+    error.value = voiceHint.value || '当前浏览器不支持语音识别，请使用文字输入'
     return
   }
   error.value = ''
-  voiceListening.value = voiceRecognizer.start() === true
+  const started = rec.start() === true
+  voiceRecognizer = started ? rec : null
+  voiceListening.value = started
 }
 
 function readStoredSession() {
@@ -479,7 +558,9 @@ async function rejectProposal(p) {
 }
 
 onMounted(async () => {
-  voiceSupported.value = Boolean(getSpeechRecognitionCtor(typeof window !== 'undefined' ? window : null))
+  voiceReplySupported.value =
+    typeof window !== 'undefined' && isSpeechSynthesisSupported(window)
+  refreshVoiceSupport()
   try {
     capabilities.value = await api.agentCapabilities()
   } catch {
@@ -493,12 +574,21 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  if (voiceRecorder) {
+    try {
+      voiceRecorder.cancel()
+    } catch {
+      /* ignore */
+    }
+    voiceRecorder = null
+  }
   if (voiceRecognizer) {
     try {
       voiceRecognizer.stop()
     } catch {
       /* ignore */
     }
+    voiceRecognizer = null
   }
   stopSpeaking(typeof window !== 'undefined' ? window : null)
 })
@@ -610,16 +700,16 @@ onUnmounted(() => {
         <button
           type="button"
           class="voice-agent-btn"
-          :class="{ active: voiceListening }"
-          :disabled="busy || !voiceSupported"
-          :title="voiceSupported ? '语音输入：识别后回填并在结束时发送' : '当前浏览器不支持语音识别'"
+          :class="{ active: voiceListening || voiceTranscribing }"
+          :disabled="busy || voiceTranscribing || !voiceSupported"
+          :title="voiceSupported ? (voiceTranscribing ? '正在识别语音…' : voiceListening ? '点击停止录音并识别' : '语音输入：识别后回填并在结束时发送') : (voiceHint || '当前浏览器不支持语音识别')"
           @click="toggleAgentVoice"
-        >{{ voiceListening ? '停止语音…' : '🎤 语音对话' }}</button>
-        <label class="speak-toggle">
-          <input v-model="voiceReplyEnabled" type="checkbox" />
+        >{{ voiceTranscribing ? '识别中…' : voiceListening ? '停止语音…' : '🎤 语音对话' }}</button>
+        <label class="speak-toggle" :title="voiceReplySupported ? '' : '当前浏览器不支持语音播报，可用文字阅读'">
+          <input v-model="voiceReplyEnabled" type="checkbox" :disabled="!voiceReplySupported" />
           <span>🔊 语音播报回复</span>
         </label>
-        <span v-if="!voiceSupported" class="voice-unsupported">当前浏览器不支持语音识别，可用文字</span>
+        <span v-if="!voiceSupported" class="voice-unsupported">{{ voiceHint || '当前浏览器不支持语音识别，可用文字' }}</span>
       </div>
       <p class="agent-disclaimer">
         AI 只提供查询结果与待确认方案；不会代付、自动下单或替你确认决策卡。所有修改都需你点「确认执行」。

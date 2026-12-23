@@ -278,7 +278,7 @@ test('UserDataSheet renders accessible dialog, Web Push block, recovery rotation
 
 test('NewOrderSheet renders the create-order dialog when mounted', async () => {
   const noop = () => {}
-  const html = await renderComponent('NewOrderSheet.vue', {
+  const baseProps = {
     form: {
       tripType: 'oneway',
       origin: '福州',
@@ -327,13 +327,24 @@ test('NewOrderSheet renders the create-order dialog when mounted', async () => {
     setQuickBudget: noop,
     toggleVoiceDraft: noop,
     aiDraftText: '帮我蹲明天福州飞成都的机票',
-  })
+  }
+  const html = await renderComponent('NewOrderSheet.vue', baseProps)
   assert.match(html, /role="dialog"/)
   assert.match(html, /aria-modal="true"/)
   assert.match(html, /新建蹲守/)
   assert.match(html, /就按这些条件，开始盯/)
   assert.match(html, /端侧模型离线预判/)
   assert.match(html, /ww-local-intent-v1/)
+  // 录音中按钮必须可点击停止（此前被 disabled 导致卡在"停止录音…"）
+  const listeningHtml = await renderComponent('NewOrderSheet.vue', {
+    ...baseProps,
+    voiceSupported: true,
+    voiceListening: true,
+  })
+  const voiceBtn = listeningHtml.match(/<button[^>]*data-testid="voice-draft-btn"[^>]*>[\s\S]*?<\/button>/)
+  assert.ok(voiceBtn, 'voice button should render')
+  assert.match(voiceBtn[0], /停止录音…/)
+  assert.doesNotMatch(voiceBtn[0], /\bdisabled\b/)
 })
 
 test('UserManualSheet documents the user-facing Feishu bot binding tutorial', async () => {

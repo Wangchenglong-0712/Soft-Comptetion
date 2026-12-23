@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
-import { api, ensureUser, getUserCreds, resetUserIdentity, setUserCreds, verifyUserCreds } from '../api'
+import { api, ensureUser, getUserCreds, resetUserIdentity, setUserCreds, transcribeVoice, verifyUserCreds } from '../api'
 import { connectWS, onWSMessage, onWSStatus } from '../ws'
 import StatusBadge from '../components/StatusBadge.vue'
 import DecisionCardItem from '../components/DecisionCardItem.vue'
@@ -39,7 +39,16 @@ import {
   SOURCE_LABEL,
   TIME_OPTIONS,
 } from '../utils/options'
-import { appendTranscript, createVoiceRecognizer, getSpeechRecognitionCtor } from '../utils/voice'
+import {
+  appendTranscript,
+  canRecordAudio,
+  createVoiceRecognizer,
+  createWavRecorder,
+  normalizeTranscript,
+  resolveVoiceSupport,
+  voiceErrorMessage,
+  voiceSupportMessage,
+} from '../utils/voice'
 
 const wsOk = ref(false)
 const orders = ref([])
@@ -59,7 +68,11 @@ const userId = ref('')
 const todayIso = ref('')
 const voiceSupported = ref(false)
 const voiceListening = ref(false)
+const voiceTranscribing = ref(false)
+const voiceHint = ref('')
 let voiceRecognizer = null
+let voiceRecorder = null
+let localAsrAvailable = false
 
 function isoFromDate(d) {
   const pad = (n) => String(n).padStart(2, '0')
@@ -690,9 +703,77 @@ async function openAlternatives(order) {
   }
 }
 
+async function refreshVoiceSupport() {
+  if (typeof window === 'undefined') return
+  try {
+    const res = await api.voiceStatus()
+    localAsrAvailable = Boolean(res && res.local_asr && res.local_asr.available)
+  } catch {
+    localAsrAvailable = false
+  }
+  const info = resolveVoiceSupport(window, localAsrAvailable)
+  voiceSupported.value = info.supported
+  voiceHint.value = voiceSupportMessage(info)
+}
+
+function startLocalVoiceDraft() {
+  const recorder = createWavRecorder({
+    win: window,
+    maxSeconds: 15,
+    onStart: () => {
+      voiceListening.value = true
+    },
+    onError: (reason) => {
+      voiceListening.value = false
+      voiceRecorder = null
+      if (reason !== 'aborted') showToast(voiceErrorMessage(reason))
+    },
+    onComplete: async (wav) => {
+      voiceListening.value = false
+      voiceTranscribing.value = true
+      try {
+        const res = await transcribeVoice(wav, 'zh-CN')
+        const text = normalizeTranscript(res && res.text)
+        if (text) {
+          aiDraftText.value = appendTranscript(aiDraftText.value, text, 500)
+          showToast('语音已转文字并回填草稿，请核对后再点 AI 帮填 / 提交')
+        } else {
+          showToast(voiceErrorMessage('no-speech'))
+        }
+      } catch (e) {
+        showToast(e.message || '本机语音识别失败，请改用文字或截图输入')
+      } finally {
+        voiceTranscribing.value = false
+        voiceRecorder = null
+      }
+    },
+  })
+  voiceRecorder = recorder
+  voiceListening.value = true
+  if (!recorder.start()) {
+    voiceListening.value = false
+    voiceRecorder = null
+  }
+}
+
 function toggleVoiceDraft() {
-  if (voiceListening.value) {
-    voiceRecognizer?.stop()
+  if (voiceTranscribing.value) return
+  if (voiceRecorder) {
+    voiceRecorder.stop()
+    return
+  }
+  if (voiceRecognizer) {
+    voiceRecognizer.stop()
+    voiceRecognizer = null
+    voiceListening.value = false
+    return
+  }
+  if (!voiceSupported.value || typeof window === 'undefined') {
+    showToast(voiceHint.value || '当前浏览器不支持语音识别，请使用文字或截图输入')
+    return
+  }
+  if (localAsrAvailable && canRecordAudio(window)) {
+    startLocalVoiceDraft()
     return
   }
   const rec = createVoiceRecognizer({
@@ -702,10 +783,12 @@ function toggleVoiceDraft() {
       showToast('语音已转文字并回填草稿，请核对后再点 AI 帮填 / 提交')
     },
     onError: (err) => {
-      showToast(`语音识别失败：${err}（可改用文字或截图）`)
+      voiceListening.value = false
+      showToast(voiceErrorMessage(err))
     },
     onEnd: () => {
       voiceListening.value = false
+      if (voiceRecognizer === rec) voiceRecognizer = null
     },
   })
   if (!rec.supported) {
@@ -713,8 +796,9 @@ function toggleVoiceDraft() {
     return
   }
   voiceRecognizer = rec
-  voiceListening.value = true
-  rec.start()
+  const started = rec.start() === true
+  voiceListening.value = started
+  if (!started) voiceRecognizer = null
 }
 
 function onManualKeydown(event) {
@@ -2462,7 +2546,7 @@ async function handleSharedPayload() {
 
 onMounted(async () => {
   document.addEventListener('keydown', onManualKeydown)
-  voiceSupported.value = Boolean(getSpeechRecognitionCtor(window))
+  refreshVoiceSupport()
   loadServiceStatus()
   notifyPerm.value = detectNotifyPerm()
   try {
@@ -2596,7 +2680,10 @@ onMounted(async () => {
 
 onUnmounted(() => {
   document.removeEventListener('keydown', onManualKeydown)
+  voiceRecorder?.cancel()
+  voiceRecorder = null
   voiceRecognizer?.stop()
+  voiceRecognizer = null
   offMsg?.()
   offStatus?.()
   if (pollTimer) clearInterval(pollTimer)
@@ -2809,6 +2896,8 @@ onUnmounted(() => {
       :ai-draft-image-name="aiDraftImageName"
       :voice-supported="voiceSupported"
       :voice-listening="voiceListening"
+      :voice-transcribing="voiceTranscribing"
+      :voice-hint="voiceHint"
       :close-sheet="closeSheet"
       :submit-order="submitOrder"
       :swap-route="swapRoute"

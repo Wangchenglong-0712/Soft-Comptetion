@@ -26,6 +26,8 @@ const props = defineProps({
   aiDraftImageName: { type: String, default: '' },
   voiceSupported: { type: Boolean, default: false },
   voiceListening: { type: Boolean, default: false },
+  voiceTranscribing: { type: Boolean, default: false },
+  voiceHint: { type: String, default: '' },
   closeSheet: { type: Function, required: true },
   submitOrder: { type: Function, required: true },
   swapRoute: { type: Function, required: true },
@@ -40,6 +42,11 @@ const props = defineProps({
 })
 const aiDraftText = defineModel('aiDraftText', { type: String, default: '' })
 const createForm = computed(() => props.form)
+const voiceButtonTitle = computed(() => {
+  if (props.voiceTranscribing) return '正在识别语音…'
+  if (props.voiceSupported) return '语音输入：识别后仅回填草稿，请核对确认'
+  return props.voiceHint || '当前浏览器不支持语音识别，请使用文字或截图'
+})
 const localIntentPreview = computed(() => {
   const text = String(aiDraftText.value || '').trim()
   if (!text) return null
@@ -100,10 +107,10 @@ const localIntentPreview = computed(() => {
           type="button"
           class="btn ghost small"
           data-testid="voice-draft-btn"
-          :disabled="voiceListening || !voiceSupported"
-          :title="voiceSupported ? '使用浏览器语音识别，仅回填草稿输入框' : '当前浏览器不支持语音识别，请使用文字或截图'"
+          :disabled="!voiceSupported || voiceTranscribing"
+          :title="voiceButtonTitle"
           @click="toggleVoiceDraft"
-        >{{ voiceListening ? '停止录音…' : '🎤 语音输入' }}</button>
+        >{{ voiceTranscribing ? '识别中…' : voiceListening ? '停止录音…' : '🎤 语音输入' }}</button>
         <button type="button" class="btn ghost small" @click="applyPreferenceDefaultsToForm">按 AI 记忆预填</button>
       </div>
       <p v-if="aiDraftError" class="err">{{ aiDraftError }}</p>

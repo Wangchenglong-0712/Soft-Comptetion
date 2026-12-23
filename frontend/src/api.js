@@ -297,6 +297,40 @@ async function downloadMyData() {
 const q = encodeURIComponent
 const userOpt = (extra = {}) => ({ ...extra, user: true })
 
+/** 上传短 WAV 到本机后端离线识别（不落库；401 时自动重新注册匿名身份后重试一次）。 */
+export async function transcribeVoice(audio, lang = 'zh-CN') {
+  await ensureUser()
+  const send = () => {
+    const headers = authHeaders()
+    headers['Content-Type'] = 'audio/wav'
+    return fetch(`${BASE}/voice/transcribe?lang=${q(lang)}`, {
+      method: 'POST',
+      headers,
+      body: audio,
+    })
+  }
+  let res = await send()
+  if (res.status === 401 && !adminToken) {
+    clearUserCreds()
+    await ensureUser()
+    res = await send()
+  }
+  const text = await res.text()
+  let data = null
+  try {
+    data = text ? JSON.parse(text) : null
+  } catch {
+    data = null
+  }
+  if (!res.ok) {
+    const detail = data && data.detail ? data.detail : res.statusText
+    const err = new Error(typeof detail === 'string' ? detail : JSON.stringify(detail))
+    err.status = res.status
+    throw err
+  }
+  return data || {}
+}
+
 export const api = {
   // 委托单
   parseOrder: (text) => request('/orders/parse', userOpt({ method: 'POST', body: { text } })),
@@ -393,6 +427,7 @@ export const api = {
   pollRealFlights: () => request('/flight/poll', { method: 'POST' }),
   // ---- AI+ 能力（P1/P2） ----
   aiStatus: () => request('/ai/status'),
+  voiceStatus: () => request('/voice/status'),
   aiDraft: (payload) => request('/ai/draft', userOpt({ method: 'POST', body: payload })),
   dailyBrief: () => request('/ai/daily-brief', userOpt()),
   generateDailyBrief: () => request('/ai/daily-brief/generate', userOpt({ method: 'POST' })),

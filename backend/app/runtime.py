@@ -48,6 +48,7 @@ from app.services.interaction_adapters import (
 )
 from app.services.llm_client import DeepSeekClient, VisionClient
 from app.services.local_ai import LocalAIEngine
+from app.services.local_speech import LocalSpeechService
 from app.services.notifier import MultiNotifier
 from app.services.order_service import OrderService
 from app.services.outbox import OutboxService
@@ -136,6 +137,7 @@ class Runtime:
     interaction_adapters: AdapterRegistry
     web_push: WebPushService
     intel: TravelIntelService
+    local_speech: LocalSpeechService
 
 
 def build_runtime(
@@ -596,6 +598,7 @@ def build_runtime(
             GenericWebhookAdapter(settings),
         ]
     )
+    local_speech = LocalSpeechService(settings)
 
     return Runtime(
         settings=settings,
@@ -650,4 +653,5 @@ def build_runtime(
         interaction_adapters=interaction_adapters,
         web_push=web_push,
         intel=intel,
+        local_speech=local_speech,
     )
