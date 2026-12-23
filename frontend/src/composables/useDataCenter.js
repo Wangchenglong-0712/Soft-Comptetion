@@ -91,7 +91,9 @@ export function useDataCenter({ showToast, refresh, onIdentityChanged }) {
     calendarBusy.value = true
     try {
       const res = await api.createCalendarSubscription()
-      calendarStatus.value = res.subscription || null
+      calendarStatus.value = res.subscription
+        ? { ...res.subscription, active: res.subscription.active !== false }
+        : null
       const path = res.subscription && res.subscription.path
       if (path) {
         calendarUrl.value = buildWebcalUrl(path, window.location.href)

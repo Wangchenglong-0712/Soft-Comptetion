@@ -55,6 +55,8 @@ class CalendarSubscriptionService:
             session.flush()
             data = self._out(row, token=token)
         data["token"] = token
+        # 与 status() 契约一致：生成后即处于启用状态，前端无需再请求状态即可显示撤销/重新生成。
+        data["active"] = True
         return data
 
     def status(self, user_id: str) -> dict:

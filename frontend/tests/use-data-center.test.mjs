@@ -50,8 +50,9 @@ test('useDataCenter loads sheet status, tests channels, toggles AI policy and cr
         return jsonResponse({ subscription: { active: false } })
       }
       if (path.endsWith('/me/calendar/subscription') && method === 'POST') {
+        // 真实历史响应可能缺少 active 字段：前端应据此仍判定为已启用
         return jsonResponse({
-          subscription: { active: true, path: '/api/calendar/token-123.ics' },
+          subscription: { path: '/api/calendar/token-123.ics' },
         })
       }
       if (path.endsWith('/me/notifications/test') && method === 'POST') {

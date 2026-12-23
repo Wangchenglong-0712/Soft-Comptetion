@@ -52,6 +52,7 @@ def test_calendar_subscription_token_storage_rotation_and_feed(runtime, user_cli
     path = created["path"]
     assert token and path.startswith("/api/calendar/") and path.endswith(".ics")
     assert created["label"] == "我的机票"
+    assert created["active"] is True
 
     with runtime.session_factory() as session:
         row = session.scalars(select(CalendarSubscription)).one()
