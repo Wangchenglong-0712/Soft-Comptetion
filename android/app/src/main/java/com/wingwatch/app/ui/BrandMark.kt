@@ -11,20 +11,20 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.unit.Dp
 
 /**
- * 望航品牌标：翼眼雷达（与 Web/PWA 图标 frontend/public/icon.svg 一致）。
- * 眼形双翼 + 青色雷达虹膜，表达「盯守价格、注视航程」。
+ * 望航品牌标：航迹飞机 + 雷达环（与 Web/PWA 图标 frontend/public/icon.svg 一致）。
+ * 白色客机从蓝色圆角底上斜向爬升，外圈青色弧线表示持续盯守。
  */
 @Composable
 fun WwBrandMark(size: Dp) {
     Canvas(modifier = Modifier.size(size)) {
         val s = this.size.minDimension
         fun px(v: Float) = v * s / 512f
+        val center = Offset(px(256f), px(256f))
         val corner = CornerRadius(px(112f), px(112f))
 
         drawRoundRect(
@@ -46,39 +46,49 @@ fun WwBrandMark(size: Dp) {
             cornerRadius = corner
         )
 
-        rotate(degrees = -6f, pivot = Offset(px(256f), px(256f))) {
-            val eye = Stroke(width = px(44f), cap = StrokeCap.Round, join = StrokeJoin.Round)
-            val upper = Path().apply {
-                moveTo(px(100f), px(286f))
-                cubicTo(px(176f), px(184f), px(296f), px(146f), px(414f), px(202f))
-            }
-            val lower = Path().apply {
-                moveTo(px(100f), px(286f))
-                cubicTo(px(194f), px(362f), px(314f), px(360f), px(414f), px(202f))
-            }
-            drawPath(upper, Color.White, style = eye)
-            drawPath(lower, Color.White, style = eye)
+        // 外圈航程雷达环与青色盯守弧
+        drawCircle(
+            color = Color.White.copy(alpha = 0.22f),
+            radius = px(162f),
+            center = center,
+            style = Stroke(px(14f))
+        )
+        val arcRadius = px(166f)
+        drawArc(
+            color = Color(0xFF62D5FF).copy(alpha = 0.8f),
+            startAngle = 201.9f,
+            sweepAngle = 104.7f,
+            useCenter = false,
+            topLeft = Offset(center.x - arcRadius, center.y - arcRadius),
+            size = Size(arcRadius * 2f, arcRadius * 2f),
+            style = Stroke(width = px(16f), cap = StrokeCap.Round)
+        )
 
-            val iris = Offset(px(270f), px(264f))
-            drawCircle(Color(0xFF62D5FF), radius = px(62f), center = iris)
-            drawCircle(
-                Color.White.copy(alpha = 0.5f),
-                radius = px(62f),
-                center = iris,
-                style = Stroke(px(6f))
-            )
-            drawCircle(
-                Color.White.copy(alpha = 0.55f),
-                radius = px(42f),
-                center = iris,
-                style = Stroke(px(5f))
-            )
-            drawCircle(Color(0xFF0A1E52), radius = px(24f), center = iris)
-            drawCircle(
-                Color.White.copy(alpha = 0.95f),
-                radius = px(9f),
-                center = Offset(px(290f), px(242f))
-            )
+        // 斜向爬升的白色客机
+        rotate(degrees = 42f, pivot = center) {
+            val plane = Path().apply {
+                moveTo(px(256f), px(118f))
+                cubicTo(px(272f), px(118f), px(282f), px(148f), px(284f), px(192f))
+                lineTo(px(284f), px(234f))
+                lineTo(px(408f), px(320f))
+                cubicTo(px(414f), px(325f), px(414f), px(338f), px(406f), px(342f))
+                lineTo(px(288f), px(302f))
+                lineTo(px(284f), px(352f))
+                lineTo(px(330f), px(384f))
+                cubicTo(px(336f), px(388f), px(334f), px(400f), px(326f), px(402f))
+                lineTo(px(256f), px(382f))
+                lineTo(px(186f), px(402f))
+                cubicTo(px(178f), px(400f), px(176f), px(388f), px(182f), px(384f))
+                lineTo(px(228f), px(352f))
+                lineTo(px(224f), px(302f))
+                lineTo(px(106f), px(342f))
+                cubicTo(px(98f), px(338f), px(98f), px(325f), px(104f), px(320f))
+                lineTo(px(228f), px(234f))
+                lineTo(px(228f), px(192f))
+                cubicTo(px(230f), px(148f), px(240f), px(118f), px(256f), px(118f))
+                close()
+            }
+            drawPath(plane, Color.White)
         }
     }
 }

@@ -15,16 +15,14 @@
   <g clip-path="url(#wwClip)">
     <rect width="512" height="512" fill="url(#wwBg)"/>
     <rect width="512" height="512" fill="url(#wwGlow)"/>
-    <g transform="rotate(-6 256 256)">
-      <g fill="none" stroke="#fff" stroke-linecap="round">
-        <path d="M100 286 C176 184 296 146 414 202" stroke-width="44"/>
-        <path d="M100 286 C194 362 314 360 414 202" stroke-width="44"/>
-      </g>
-      <circle cx="270" cy="264" r="62" fill="#62D5FF"/>
-      <circle cx="270" cy="264" r="62" fill="none" stroke="#fff" stroke-opacity=".5" stroke-width="6"/>
-      <circle cx="270" cy="264" r="42" fill="none" stroke="#fff" stroke-opacity=".55" stroke-width="5"/>
-      <circle cx="270" cy="264" r="24" fill="#0A1E52"/>
-      <circle cx="290" cy="242" r="9" fill="#fff" fill-opacity=".95"/>
+    <!-- 航程雷达环 -->
+    <circle cx="256" cy="256" r="162" fill="none" stroke="#fff" stroke-opacity=".22" stroke-width="14"/>
+    <path d="M112 198 A 166 166 0 0 1 360 116" fill="none" stroke="#62D5FF" stroke-opacity=".8"
+          stroke-width="16" stroke-linecap="round"/>
+    <!-- 爬升中的客机 -->
+    <g transform="rotate(42 256 256)">
+      <path d="M256 118 C272 118 282 148 284 192 L284 234 L408 320 C414 325 414 338 406 342 L288 302 L284 352 L330 384 C336 388 334 400 326 402 L256 382 L186 402 C178 400 176 388 182 384 L228 352 L224 302 L106 342 C98 338 98 325 104 320 L228 234 L228 192 C230 148 240 118 256 118 Z"
+            fill="#fff"/>
     </g>
   </g>
 </svg>
