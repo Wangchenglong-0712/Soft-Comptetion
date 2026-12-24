@@ -64,6 +64,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.wingwatch.app.ui.WwBackgroundSoft
 import com.wingwatch.app.ui.WwBorder
+import com.wingwatch.app.ui.WwBrandMark
 import com.wingwatch.app.ui.WwDanger
 import com.wingwatch.app.ui.WwPageBg
 import com.wingwatch.app.ui.WwPrimary
@@ -139,11 +140,7 @@ private fun MainActivity.DiscoveryScreen() {
             modifier = Modifier.fillMaxWidth().padding(32.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Surface(color = WwPrimary, shape = RoundedCornerShape(14.dp), modifier = Modifier.size(52.dp)) {
-                Box(contentAlignment = Alignment.Center) {
-                    Text("望", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
-                }
-            }
+            WwBrandMark(52.dp)
             Spacer(Modifier.height(12.dp))
             Text("望航 WingWatch", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = WwTextPrimary)
             Spacer(Modifier.height(4.dp))
@@ -374,11 +371,7 @@ private fun MainActivity.computeTripBanner(): TripBannerInfo? {
 private fun MainActivity.MainHeader() {
     Column {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Surface(color = WwPrimary, shape = RoundedCornerShape(12.dp), modifier = Modifier.size(40.dp)) {
-                Box(contentAlignment = Alignment.Center) {
-                    Text("望", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                }
-            }
+            WwBrandMark(40.dp)
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {

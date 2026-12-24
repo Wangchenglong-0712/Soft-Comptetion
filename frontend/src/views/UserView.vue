@@ -2580,7 +2580,7 @@ onUnmounted(() => {
   <div class="m-page">
     <header class="m-head">
       <div class="m-brand">
-        <span class="logo">望</span>
+        <img class="logo" src="/icon.svg" alt="" width="40" height="40" />
         <div class="m-brand-text">
           <h1>望航 <span class="role-tag">用户端</span></h1>
           <p>真实机票盯守 · 你选条件，剩下的交给我</p>

@@ -111,17 +111,12 @@ textarea, input {
 
 /* 品牌标 */
 .logo {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+  display: block;
   width: 40px;
   height: 40px;
-  border-radius: 12px;
-  background: var(--primary);
-  color: #fff;
-  font-size: 20px;
-  font-weight: 700;
   flex: none;
+  object-fit: contain;
+  filter: drop-shadow(0 4px 10px rgba(47, 109, 246, 0.16));
 }
 
 .panel {

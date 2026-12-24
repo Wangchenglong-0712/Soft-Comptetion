@@ -473,7 +473,7 @@ onUnmounted(() => {
   <div v-if="!authed" class="login-page">
     <div class="login-card">
       <div class="login-brand">
-        <span class="logo">望</span>
+        <img class="logo" src="/icon.svg" alt="" width="40" height="40" />
         <div>
           <h1>望航 · 管理员端</h1>
           <p>查看所有用户的任务、实时动态与审计记录</p>
@@ -515,7 +515,7 @@ onUnmounted(() => {
   <div v-else class="b-page">
     <header class="b-head">
       <div class="b-brand">
-        <span class="logo">望</span>
+        <img class="logo" src="/icon.svg" alt="" width="40" height="40" />
         <div class="b-brand-text">
           <h1>望航 · 管理员端 <span class="role-tag">管理员</span></h1>
           <p>全部用户的蹲守任务、实时动态与审计记录</p>
