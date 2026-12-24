@@ -1,8 +1,8 @@
-// 语音辅助（P-02）：浏览器 Web Speech API + 本机离线录音转文字兜底。
+// 语音辅助（P-02）：浏览器 Web Speech API + 服务端离线录音转文字兜底。
 // 说明：
 // - 识别文本只回填输入框/草稿，不自动提交委托，仍需用户预览确认；
 // - 浏览器 Web Speech API 在部分地区/浏览器（Chrome 在线识别依赖 Google 服务）会报 network，
-//   因此支持"浏览器录制 WAV → 本机后端离线识别（System.Speech）"作为优先/兜底路径；
+//   因此支持"浏览器录制 WAV → 后端服务离线识别（Windows System.Speech）"作为优先/兜底路径；
 // - 语音播报使用浏览器 SpeechSynthesis API，不支持或异常时优雅降级。
 
 export function normalizeTranscript(raw) {
@@ -22,7 +22,7 @@ export function getSpeechRecognitionCtor(win) {
   return win.SpeechRecognition || win.webkitSpeechRecognition || null
 }
 
-/** 是否处于安全上下文（麦克风/Web Speech API 在非 HTTPS 局域网地址不可用）。 */
+/** 是否处于安全上下文（麦克风/Web Speech API 在非 HTTPS 地址不可用；服务器部署请使用 HTTPS 域名）。 */
 export function isSecureVoiceContext(win) {
   if (!win) return false
   if (typeof win.isSecureContext === 'boolean') return win.isSecureContext
@@ -51,7 +51,7 @@ export function canRecordAudio(win) {
 }
 
 /**
- * 汇总语音输入能力：浏览器在线识别 / 本机离线录音识别。
+ * 汇总语音输入能力：浏览器在线识别 / 服务端离线录音识别。
  * localAsrAvailable 来自后端 /api/voice/status 的 local_asr.available。
  */
 export function resolveVoiceSupport(win, localAsrAvailable = false) {
@@ -102,7 +102,7 @@ export function voiceErrorMessage(reason) {
     case 'no-speech':
       return '没有听到语音，请靠近麦克风说清楚后重试'
     case 'network':
-      return '语音识别失败：浏览器在线语音识别网络不可用（常见于 Chrome 无法访问语音服务）；请刷新使用本机离线识别或改用文字/截图'
+      return '语音识别失败：浏览器在线语音识别网络不可用（常见于 Chrome 无法访问语音服务）；请刷新使用服务端离线识别或改用文字/截图'
     case 'language-not-supported':
       return '语音识别失败：当前浏览器不支持中文语音识别，请改用文字/截图输入'
     case 'aborted':
@@ -243,7 +243,7 @@ export function mergeFloat32(chunks) {
 }
 
 /**
- * 录制麦克风为 16k 单声道 WAV（供本机后端离线识别上传）。
+ * 录制麦克风为 16k 单声道 WAV（供后端服务离线识别上传）。
  * 返回 { start(), stop(), cancel(), state }：
  * - start(): 请求麦克风并开始采集；失败通过 onError(错误码) 回调；
  * - stop(): 停止并产出 WAV ArrayBuffer（onComplete(wav, meta)）；录音过短回调 no-speech；

@@ -2,12 +2,14 @@ package com.wingwatch.app
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.Uri
 import java.net.HttpURLConnection
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.NetworkInterface
 import java.net.URL
 import java.util.Collections
+import java.util.Locale
 import java.util.concurrent.ExecutorCompletionService
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
@@ -17,11 +19,12 @@ import javax.net.ssl.HostnameVerifier
 import org.json.JSONObject
 
 /**
- * 望航 WingWatch 服务自动发现：
- * 1. 优先复用上次识别成功的服务地址（若仍可用）；
- * 2. 检查本机 / Android 模拟器宿主地址（adb reverse、10.0.2.2）；
- * 3. 扫描手机当前所在局域网（同网段 HTTP/HTTPS 8000 端口），通过 /health 服务标识确认是望航后端；
- * 4. 全程无需用户填写地址；发现结果持久化，下次打开直接进入。
+ * 望航 WingWatch 服务连接地址解析（服务器部署优先，局域网仅作本机演示模拟）：
+ * 1. 优先复用用户填写 / 上次连接成功的服务器地址（公网 HTTPS 域名或局域网演示地址）；
+ * 2. 其次使用构建时注入的默认服务器地址（BuildConfig.DEFAULT_SERVER_URL）；
+ * 3. 演示模式兜底：检查本机 / Android 模拟器宿主地址（adb reverse、10.0.2.2）；
+ * 4. 演示模式兜底：扫描手机当前所在局域网（同网段 HTTP/HTTPS 8000 端口）模拟服务器运行；
+ * 5. 所有候选地址均通过 /health 的 service=wingwatch 确认是望航后端，发现结果持久化。
  */
 class ServerDiscovery(context: Context) {
     data class Outcome(
@@ -35,6 +38,7 @@ class ServerDiscovery(context: Context) {
 
     fun discover(
         savedUrl: String?,
+        defaultServerUrl: String? = "",
         onProgress: (String) -> Unit,
         isCancelled: () -> Boolean
     ): Outcome {
@@ -42,13 +46,23 @@ class ServerDiscovery(context: Context) {
         var scanned = 0
 
         if (!savedUrl.isNullOrBlank() && !isCancelled()) {
-            onProgress("正在检查上次识别的服务地址…")
+            onProgress("正在连接服务器 $savedUrl…")
             scanned += 1
-            if (probe(savedUrl, 1500, 1500)) {
-                return Outcome(savedUrl, "已连接上次识别的望航服务", scanned, System.currentTimeMillis() - startedAt)
+            if (probe(savedUrl, 4000, 4000)) {
+                return Outcome(savedUrl, "已连接服务器 $savedUrl", scanned, System.currentTimeMillis() - startedAt)
             }
         }
 
+        val defaultUrl = defaultServerUrl?.trim()?.trimEnd('/').orEmpty()
+        if (defaultUrl.isNotEmpty() && defaultUrl != savedUrl?.trim()?.trimEnd('/') && !isCancelled()) {
+            onProgress("正在连接默认服务器 $defaultUrl…")
+            scanned += 1
+            if (probe(defaultUrl, 5000, 5000)) {
+                return Outcome(defaultUrl, "已连接默认服务器 $defaultUrl", scanned, System.currentTimeMillis() - startedAt)
+            }
+        }
+
+        // 以下为本机 / 模拟器 / 局域网演示兜底：仅用于本地演示时模拟服务器运行。
         // 本机 / 模拟器场景：10.0.2.2 是 Android 模拟器访问电脑宿主机的固定地址；
         // 127.0.0.1 适配 adb reverse tcp:8000 tcp:8000；10.0.3.2 适配 Genymotion。
         val localHosts = listOf("127.0.0.1", "10.0.2.2", "10.0.3.2")
@@ -56,11 +70,11 @@ class ServerDiscovery(context: Context) {
             listOf("http://$host:8000", "https://$host:8000")
         }
         if (!isCancelled()) {
-            onProgress("正在识别本机 / 模拟器服务…")
+            onProgress("正在识别本机 / 模拟器演示服务…")
             val found = scan(localCandidates, 900, 9, isCancelled)
             scanned += localCandidates.size
             if (found != null) {
-                return Outcome(found, "已自动识别到望航服务", scanned, System.currentTimeMillis() - startedAt)
+                return Outcome(found, "已连接本机 / 模拟器演示服务 $found", scanned, System.currentTimeMillis() - startedAt)
             }
         }
 
@@ -80,32 +94,35 @@ class ServerDiscovery(context: Context) {
             val labels = subnets.map { it.cidrLabel() }.distinct().joinToString("、")
             val total = hostIps.size
             val httpTargets = hostIps.map { "http://$it:8000" }
-            onProgress("正在扫描局域网 $labels（HTTP，$total 个地址）…")
+            onProgress("正在扫描局域网演示服务 $labels（HTTP，$total 个地址）…")
             val httpFound = scan(httpTargets, 650, 48, isCancelled, onEach = { scanned += 1 })
             if (httpFound != null) {
-                return Outcome(httpFound, "已在局域网自动识别到望航服务", scanned, System.currentTimeMillis() - startedAt)
+                return Outcome(httpFound, "已连接局域网演示服务（模拟服务器运行）$httpFound", scanned, System.currentTimeMillis() - startedAt)
             }
             if (!isCancelled()) {
                 val httpsTargets = hostIps.map { "https://$it:8000" }
-                onProgress("正在扫描局域网 $labels（HTTPS，$total 个地址）…")
+                onProgress("正在扫描局域网演示服务 $labels（HTTPS，$total 个地址）…")
                 val httpsFound = scan(httpsTargets, 1000, 32, isCancelled, onEach = { scanned += 1 })
                 if (httpsFound != null) {
-                    return Outcome(httpsFound, "已在局域网自动识别到望航服务（HTTPS）", scanned, System.currentTimeMillis() - startedAt)
+                    return Outcome(httpsFound, "已连接局域网演示服务（HTTPS，模拟服务器运行）$httpsFound", scanned, System.currentTimeMillis() - startedAt)
                 }
             }
         }
 
         val detail = buildString {
-            append("没有自动识别到望航服务")
+            append("没有连接到望航服务器")
             if (scanned > 0) append("（已探测 $scanned 个地址）")
             append("。\n\n请确认：\n")
-            append("• 电脑已运行「启动服务.ps1」\n")
-            append("• 手机与电脑连接同一 Wi-Fi\n")
-            append("• 电脑防火墙允许 8000 端口\n\n")
-            append("应用会自动重试；也可以点击下方按钮立即重新识别。")
+            append("• 已在服务器上部署并启动望航后端（见 docs/服务器部署.md）\n")
+            append("• 下方填写的服务器地址正确且手机可访问（正式环境请用 HTTPS 域名）\n")
+            append("• 若使用本机 / 局域网演示（模拟服务器运行）：电脑已运行「启动服务.ps1」、手机与电脑连接同一 Wi-Fi、电脑防火墙允许 8000 端口\n\n")
+            append("请在下方填写服务器地址并点「保存并连接」；应用也会自动重试。")
         }
         return Outcome(null, detail, scanned, System.currentTimeMillis() - startedAt)
     }
+
+    /** 手动连接前校验服务器地址（/health 返回 service=wingwatch）。 */
+    fun check(baseUrl: String): Boolean = probe(baseUrl.trimEnd('/'), 4000, 4000)
 
     private fun probe(baseUrl: String, connectTimeoutMs: Int, readTimeoutMs: Int): Boolean {
         var conn: HttpURLConnection? = null
@@ -310,5 +327,45 @@ class ServerDiscovery(context: Context) {
         if (first == 192 && second == 168) return true
         if (first == 172 && second in 16..31) return true
         return false
+    }
+
+    companion object {
+        /** 规范化用户输入的服务器地址：无协议时公网域名默认 https，本机/私网地址默认 http。 */
+        fun normalizeServerUrl(raw: String): String {
+            val text = raw.trim().trimEnd('/')
+            if (text.isEmpty()) return ""
+            val withScheme = if (text.contains("://")) text else {
+                val hostPart = text.substringBefore("/").substringBefore(":").lowercase(Locale.ROOT)
+                val scheme = if (isPrivateOrLocalHost(hostPart)) "http" else "https"
+                "$scheme://$text"
+            }
+            val uri = try {
+                Uri.parse(withScheme)
+            } catch (_: Exception) {
+                throw IllegalArgumentException("服务器地址格式不正确")
+            }
+            val scheme = uri.scheme?.lowercase(Locale.ROOT).orEmpty()
+            if (scheme != "http" && scheme != "https") {
+                throw IllegalArgumentException("服务器地址需以 https:// 或 http:// 开头")
+            }
+            val host = uri.host
+            if (host.isNullOrBlank()) throw IllegalArgumentException("服务器地址格式不正确")
+            val hostText = if (host.contains(":") && !host.startsWith("[")) "[$host]" else host
+            val port = if (uri.port != -1) ":${uri.port}" else ""
+            val path = (uri.path ?: "").trimEnd('/')
+            return "$scheme://$hostText$port$path"
+        }
+
+        private fun isPrivateOrLocalHost(host: String): Boolean {
+            val h = host.lowercase(Locale.ROOT).removePrefix("[").removeSuffix("]")
+            if (h == "localhost" || h == "127.0.0.1" || h == "::1") return true
+            val parts = h.split(".")
+            if (parts.size != 4) return false
+            val octets = parts.map { it.toIntOrNull() ?: return false }
+            if (octets.any { it !in 0..255 }) return false
+            return octets[0] == 10 ||
+                (octets[0] == 192 && octets[1] == 168) ||
+                (octets[0] == 172 && octets[1] in 16..31)
+        }
     }
 }

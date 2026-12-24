@@ -1,6 +1,7 @@
 # syntax=docker/dockerfile:1
 # 望航 WingWatch 单镜像交付（多阶段：Node 构建前端 → Python 运行时 + dist）
-# 用法：docker compose up -d --build（默认 8000 端口；数据放命名卷 wingwatch-data）
+# 本地演示：docker compose up -d --build（8000 端口；数据放命名卷 wingwatch-data）
+# 服务器生产部署：docker compose -f docker-compose.prod.yml --env-file .env.production up -d --build（见 docs/服务器部署.md）
 
 FROM node:22-bookworm-slim AS frontend-build
 WORKDIR /app/frontend
@@ -25,7 +26,8 @@ USER wingwatch
 WORKDIR /app/backend
 EXPOSE 8000
 VOLUME ["/app/backend/data"]
+# 健康检查走容器内回环并携带可信代理头：生产 REQUIRE_HTTPS=true 时，TRUSTED_PROXIES 含 127.0.0.1 即可通过
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
-    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"
+    CMD python -c "import urllib.request; req=urllib.request.Request('http://127.0.0.1:8000/health', headers={'X-Forwarded-Proto':'https'}); urllib.request.urlopen(req, timeout=3)"
 # 单 worker 启动：运行时默认拒绝多 worker（T-06）
 CMD ["python", "-X", "utf8", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]

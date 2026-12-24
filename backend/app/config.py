@@ -242,8 +242,8 @@ class Settings(BaseSettings):
     # 认证失败独立限流（每 IP 每分钟）：阻断管理员/用户口令在线暴力尝试
     auth_failure_limit_per_minute: int = Field(default=20, ge=1, le=10_000)
 
-    # 本机离线语音转文字（Windows System.Speech，零联网/零新增依赖）：
-    # 浏览器仅录制短 WAV 上传到本机后端，临时文件在请求结束前删除，不落库、不上传云端
+    # 服务端离线语音转文字（后端服务器 Windows System.Speech，零联网/零新增依赖；Linux 服务器/容器禁用并回退浏览器 Web Speech API）：
+    # 浏览器仅录制短 WAV 上传到后端服务，临时文件在请求结束前删除，不落库、不上传云端
     voice_local_asr_enabled: bool = True
     voice_local_asr_timeout_seconds: float = Field(default=20.0, ge=1.0, le=120.0)
     voice_local_asr_max_seconds: float = Field(default=15.0, ge=1.0, le=60.0)

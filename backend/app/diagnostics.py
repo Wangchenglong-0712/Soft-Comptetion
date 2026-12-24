@@ -81,7 +81,7 @@ def collect_config_warnings(settings) -> list[str]:
         if workers > 1:
             warnings.append("检测到多 worker 配置，默认会被启动校验拒绝（ALLOW_MULTI_WORKER=false）")
     if not bool(getattr(settings, "require_https", False)):
-        warnings.append("未强制 HTTPS（REQUIRE_HTTPS=false）：局域网 HTTP 为明文传输，敏感环境请启用 HTTPS 与反向代理")
+        warnings.append("未强制 HTTPS（REQUIRE_HTTPS=false）：HTTP 明文传输；服务器部署请在 HTTPS 反向代理后设置 REQUIRE_HTTPS=true 与 TRUSTED_PROXIES（见 docs/服务器部署.md）")
     if settings.admin_totp_secret and not settings.admin_totp_configured:
         warnings.append("ADMIN_TOTP_SECRET 格式无效（需 Base32），动态口令未生效")
     if (settings.feishu_app_id or settings.feishu_verification_token) and not settings.feishu_encrypt_key:

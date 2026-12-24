@@ -1233,8 +1233,9 @@ class RealFlightPoller:
         self, *, force: bool = False, order_ids: set[int] | None = None
     ) -> list[dict]:
         legs: list[dict] = []
-        today_iso = shanghai_now().date().isoformat()
         now = self._now_fn()
+        # 以注入时钟（生产默认 now_utc）换算上海本地日期，避免自适应轮询的 fake clock 与真实日期漂移
+        today_iso = utc_to_local(now).date().isoformat()
         skipped_not_due = 0
         with self._session_factory() as session:
             stmt = select(DelegationOrder).where(

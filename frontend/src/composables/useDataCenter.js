@@ -183,7 +183,7 @@ export function useDataCenter({ showToast, refresh, onIdentityChanged }) {
       const payload = subscriptionToPayload(subscription)
       await api.pushSubscribe(payload)
       await loadPushStatus()
-      showToast('本机系统通知已开启：页面关闭后也会收到决策卡/提醒（需浏览器保持允许通知）')
+      showToast('系统通知已开启：页面关闭后也会收到决策卡/提醒（需浏览器保持允许通知）')
     } catch (e) {
       showToast(e.message || '开启系统通知失败')
     } finally {
@@ -204,7 +204,7 @@ export function useDataCenter({ showToast, refresh, onIdentityChanged }) {
         }
       }
       await loadPushStatus()
-      showToast('已关闭本机系统通知')
+      showToast('已关闭系统通知')
     } catch (e) {
       showToast(e.message || '关闭系统通知失败')
     } finally {

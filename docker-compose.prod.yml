@@ -1,0 +1,68 @@
+# 服务器生产部署编排：Caddy 自动 HTTPS 反向代理 + 望航后端（不直接暴露 8000）
+# 用法：
+#   cp deploy/env.production.example .env.production
+#   编辑 .env.production（至少修改 DOMAIN 与 ADMIN_TOKEN）
+#   docker compose -f docker-compose.prod.yml --env-file .env.production up -d --build
+# 说明：详细步骤、宿主机部署与运维清单见 docs/服务器部署.md
+name: wingwatch
+services:
+  wingwatch:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: wingwatch:prod
+    restart: unless-stopped
+    env_file:
+      - .env.production
+    environment:
+      DATABASE_URL: sqlite:///data/wait4you.db
+      # 容器（Linux）内无 Windows System.Speech，语音输入回退浏览器 Web Speech API
+      VOICE_LOCAL_ASR_ENABLED: "false"
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-127.0.0.1,172.28.0.0/24}
+    expose:
+      - "8000"
+    volumes:
+      - wingwatch-data:/app/backend/data
+    networks:
+      - wingwatch-net
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; req=urllib.request.Request('http://127.0.0.1:8000/health', headers={'X-Forwarded-Proto':'https'}); urllib.request.urlopen(req, timeout=3)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      wingwatch:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      DOMAIN: ${DOMAIN:?请在 .env.production 中设置 DOMAIN}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks:
+      - wingwatch-net
+
+networks:
+  wingwatch-net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24
+
+volumes:
+  wingwatch-data:
+  caddy-data:
+  caddy-config:

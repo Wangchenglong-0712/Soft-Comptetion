@@ -1,0 +1,18 @@
+# 望航 WingWatch 生产反向代理（Caddy 2，自动申请/续期 HTTPS 证书）
+# 与 docker-compose.prod.yml 配套：容器内上游为 wingwatch:8000；DOMAIN 由 .env.production 注入。
+{$DOMAIN} {
+	encode zstd gzip
+	request_body {
+		# 截图/语音上传等接口留足余量（应用自身仍有更小的业务上限）
+		max_size 12MB
+	}
+	reverse_proxy wingwatch:8000 {
+		# 保留 SSE 流式回复（/api/agent/run/stream）实时刷新
+		flush_interval -1
+		header_up X-Forwarded-Proto {scheme}
+	}
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		-Server
+	}
+}

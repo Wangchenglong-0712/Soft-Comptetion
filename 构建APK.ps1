@@ -3,7 +3,8 @@
     [string]$JdkHome = "",
     [string]$VersionName = "4.7",
     [string]$VersionCode = "1",
-    [string]$OutputPath = ""
+    [string]$OutputPath = "",
+    [string]$ServerUrl = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -143,6 +144,7 @@ $gradleArgs = @(
     "-Pwingwatch.storePass=$storePass",
     "-PversionName=$VersionName",
     "-PversionCode=$VersionCode",
+    "-Pwingwatch.serverUrl=$ServerUrl",
     "--console=plain"
 )
 Invoke-Native -FilePath $gradleBat -Arguments $gradleArgs -Description "Gradle assembleRelease"

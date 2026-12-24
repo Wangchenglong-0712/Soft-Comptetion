@@ -793,7 +793,7 @@ function startLocalVoiceDraft() {
           showToast(voiceErrorMessage('no-speech'))
         }
       } catch (e) {
-        showToast(e.message || '本机语音识别失败，请改用文字或截图输入')
+        showToast(e.message || '语音识别失败，请改用文字或截图输入')
       } finally {
         voiceTranscribing.value = false
         voiceRecorder = null
@@ -972,7 +972,7 @@ async function enableNotify() {
     return
   }
   if (notifyPerm.value === 'unsupported' || !('Notification' in window)) {
-    showToast('当前访问方式不支持系统通知（HTTPS 下可用），页面打开时仍会提醒你')
+    showToast('当前访问方式不支持系统通知（服务器部署请通过 HTTPS 域名访问），页面打开时仍会提醒你')
     return
   }
   try {
@@ -2605,7 +2605,7 @@ onUnmounted(() => {
     <div v-if="notifyPerm !== 'granted'" class="notify-bar" :class="notifyPerm">
       <span v-if="notifyPerm === 'default'">开启系统通知，蹲到票第一时间弹给你</span>
       <span v-else-if="notifyPerm === 'denied'">系统通知未授权：页面打开时仍会提醒你</span>
-      <span v-else>当前访问方式不支持系统通知（HTTPS 下可用）：页面打开时仍会提醒</span>
+      <span v-else>当前访问方式不支持系统通知（服务器部署请通过 HTTPS 域名访问）：页面打开时仍会提醒</span>
       <button v-if="notifyPerm === 'default'" class="notify-btn" @click="enableNotify">开启通知</button>
     </div>
 

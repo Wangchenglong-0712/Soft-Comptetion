@@ -170,7 +170,7 @@ function startLocalAgentVoice() {
         input.value = appendTranscript(input.value, text, 1000)
         if (!busy.value) await send()
       } catch (e) {
-        error.value = e.message || '本机语音识别失败，请改用文字输入'
+        error.value = e.message || '语音识别失败，请改用文字输入'
       } finally {
         voiceTranscribing.value = false
         voiceRecorder = null

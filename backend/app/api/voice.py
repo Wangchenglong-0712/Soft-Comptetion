@@ -1,4 +1,4 @@
-"""本机离线语音转文字路由：能力探测 + 短 WAV 上传识别（不持久化音频）。"""
+"""服务端离线语音转文字路由：能力探测 + 短 WAV 上传识别（不持久化音频）。"""
 
 from __future__ import annotations
 
@@ -26,12 +26,12 @@ _ALLOWED_CONTENT_TYPES = {
     "audio/vnd.wave",
     "application/octet-stream",
 }
-_PRIVACY_NOTE = "本机离线识别：音频仅在本机临时处理并已即时删除，不上传云端、不落库"
+_PRIVACY_NOTE = "服务端离线识别：音频仅在后端服务器临时处理并已即时删除，不上传云端、不落库"
 
 
 @router.get("/status")
 def voice_status(rt: Runtime = Depends(get_runtime)) -> dict:
-    """公开语音能力状态（不含凭证/密钥；用户端据此决定是否启用本机识别）。"""
+    """公开语音能力状态（不含凭证/密钥；用户端据此决定是否启用服务端离线识别）。"""
     return {
         "local_asr": rt.local_speech.status(),
         "privacy": _PRIVACY_NOTE,
@@ -45,7 +45,7 @@ async def voice_transcribe(
     auth: AuthContext = Depends(get_auth),
     rt: Runtime = Depends(get_runtime),
 ) -> dict:
-    """上传短 WAV 并返回本机离线识别文本；只回填草稿，不直接提交任何委托。"""
+    """上传短 WAV 并返回服务端离线识别文本；只回填草稿，不直接提交任何委托。"""
     if not auth.authenticated:
         raise HTTPException(status_code=401, detail="需要用户凭证（X-User-Id / X-User-Secret）")
     if not _LANG_RE.match(lang or ""):

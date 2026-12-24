@@ -68,7 +68,7 @@ const emit = defineEmits([
       </div>
       <div class="data-block">
         <b>身份恢复码（换设备 / 清缓存前备份）</b>
-        <p>匿名身份保存在本机浏览器；复制恢复码可在其他设备恢复同一身份和全部委托数据。恢复码等同于登录凭证，请勿泄露。</p>
+        <p>匿名身份保存在当前浏览器本地；复制恢复码可在其他设备恢复同一身份和全部委托数据。恢复码等同于登录凭证，请勿泄露。</p>
         <button class="btn ghost block" :disabled="!!dataBusy" @click="emit('copy-recovery')">
           {{ recoveryCopied ? '已复制 ✓' : '复制身份恢复码' }}
         </button>
@@ -151,11 +151,11 @@ const emit = defineEmits([
           不依赖飞书。当前已订阅 {{ (pushStatus && pushStatus.subscriptions && pushStatus.subscriptions.length) || 0 }} 台设备。
         </p>
         <p v-if="androidShell" class="push-tip" data-testid="android-native-notify-tip">
-          当前为 Android App：WebView 不支持 Web Push 关页推送；请使用页面顶部「开启通知」启用原生系统通知（App 运行/后台存活时生效）。
+          当前为 Android App：原生客户端请使用页面顶部「开启通知」启用原生系统通知（App 运行/后台存活时生效），不依赖浏览器 Web Push。
         </p>
         <p v-else-if="pushStatus && !pushStatus.enabled" class="push-tip">服务端未启用 Web Push（WEB_PUSH_ENABLED=false）。</p>
         <p v-else-if="!windowSecureContext" class="push-tip">
-          当前不是 HTTPS 安全上下文：请使用 .\启动服务.ps1 -Https 或受信任反向代理后再开启。
+          当前不是 HTTPS 安全上下文：服务器部署请通过 HTTPS 域名访问后再开启（本地演示可用 .\启动服务.ps1 -Https 或受信任反向代理）。
         </p>
         <div class="sheet-actions">
           <button

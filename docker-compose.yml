@@ -1,3 +1,5 @@
+# 本地演示 / 开发编排（直接暴露 8000 端口，默认 dev 配置）
+# 服务器生产部署（Caddy 自动 HTTPS、强制 HTTPS、不暴露 8000）请使用 docker-compose.prod.yml（见 docs/服务器部署.md）
 services:
   wingwatch:
     build:

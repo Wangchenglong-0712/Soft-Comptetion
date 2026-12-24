@@ -282,10 +282,40 @@ private fun MainActivity.DataSheet() {
             modifier = Modifier.padding(bottom = 8.dp)
         )
 
-        WwBlock(title = "身份与连接（自动识别）") {
-            Text("服务地址：$serverUrl", fontSize = 12.5.sp, color = WwTextSecondary, lineHeight = 18.sp)
+        WwBlock(title = "服务器连接（服务器部署 / 局域网演示）") {
+            Text("当前服务器：${serverUrl.ifEmpty { "未连接" }}", fontSize = 12.5.sp, color = WwTextSecondary, lineHeight = 18.sp)
             Text("用户 ID：${api.userId.ifEmpty { "未注册" }}", fontSize = 12.5.sp, color = WwTextSecondary, lineHeight = 18.sp)
-            Text("匿名身份凭证保存在本机，应用打开时自动识别后端服务，无需手动填写地址。", fontSize = 12.sp, color = WwTextMuted, lineHeight = 17.sp)
+            Spacer(Modifier.height(4.dp))
+            OutlinedTextField(
+                value = serverInput,
+                onValueChange = { serverInput = it },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                placeholder = { Text("服务器地址，如 https://wingwatch.example.com", fontSize = 12.sp, color = WwTextMuted) },
+                shape = RoundedCornerShape(10.dp),
+                textStyle = androidx.compose.ui.text.TextStyle(fontSize = 12.5.sp)
+            )
+            Spacer(Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                WwButton(
+                    if (serverBusy) "正在连接…" else "保存并连接",
+                    onClick = { connectToServer(serverInput) },
+                    modifier = Modifier.weight(1f),
+                    kind = WwButtonKind.GHOST,
+                    small = true,
+                    enabled = !serverBusy && serverInput.isNotBlank()
+                )
+                WwButton(
+                    "重新自动识别",
+                    onClick = { clearServerAddressAndRediscover() },
+                    modifier = Modifier.weight(1f),
+                    kind = WwButtonKind.GHOST,
+                    small = true,
+                    enabled = !serverBusy
+                )
+            }
+            Spacer(Modifier.height(4.dp))
+            Text("正式部署请填写服务器 HTTPS 域名；本机 / 模拟器 / 局域网自动扫描仅用于本地演示（模拟服务器运行）。匿名身份凭证保存在本机。", fontSize = 12.sp, color = WwTextMuted, lineHeight = 17.sp)
         }
         Spacer(Modifier.height(8.dp))
 

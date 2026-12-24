@@ -1,0 +1,21 @@
+[Unit]
+Description=WingWatch backend (server deployment, single worker)
+After=network.target
+
+[Service]
+Type=simple
+User=wingwatch
+Group=wingwatch
+WorkingDirectory=/opt/wingwatch/backend
+EnvironmentFile=/opt/wingwatch/backend/.env
+# 仅监听本机回环，由同机 Caddy/Nginx 以 HTTPS 反向代理对外提供服务
+ExecStart=/opt/wingwatch/.venv/bin/python -X utf8 -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ReadWritePaths=/opt/wingwatch/backend/data
+
+[Install]
+WantedBy=multi-user.target

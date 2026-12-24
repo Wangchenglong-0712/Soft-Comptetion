@@ -1,5 +1,10 @@
 「望航」(WingWatch) 项目环境说明
 ====================================================
+更新日期: 2026-12-24（服务器部署最终形态：后端最终运行在服务器上，局域网仅用于本地演示模拟服务器运行；
+          docker-compose.prod.yml + deploy/Caddyfile 自动 HTTPS + deploy/nginx.conf + deploy/wingwatch.service +
+          deploy/env.production.example + docs/服务器部署.md；Dockerfile 健康检查兼容 REQUIRE_HTTPS=true；
+          Android 客户端服务器优先连接（构建 -ServerUrl 注入默认服务器地址 / App 内填写保存服务器地址），
+          局域网自动发现仅演示兜底；无新增 pip/npm 下载）
 更新日期: 2026-12-23（APK 打包：android/ 纯原生 Jetpack Compose + Material 3 客户端（不使用 WebView）+ 根目录
           构建APK.ps1；项目内工具链 tools\gradle\gradle-9.9.4 + tools\android-sdk（platforms;android-36 +
           build-tools;36.0.0）+ tools\gradle-home 依赖缓存（均 .gitignore）；AGP 9.5.3 / Kotlin Compose 插件 2.2.10 /
@@ -36,7 +41,7 @@ Python   : 3.12.16
   - pydantic-settings 2.16.4 配置管理
   - sqlalchemy 2.1.10        ORM (SQLite 存储)
   - httpx 0.29.0             HTTP 客户端 (DeepSeek / 高德 / Webhook / 核价 / 压测脚本)
-  - pytest 9.2.0             单元测试 (当前 639 项后端 / 83 个测试文件 + 42 项前端 node:test（含组件 SSR 渲染）+ 浏览器 E2E，零网络)
+  - pytest 9.2.0             单元测试 (当前 641 项后端 / 83 个测试文件 + 42 项前端 node:test（含组件 SSR 渲染）+ 浏览器 E2E，零网络)
   - cryptography 51.0.1      飞书加密事件 AES-256-CBC 解密 + 本地 HTTPS 自签名证书生成 + Web Push VAPID/内容加密
   - python-dotenv 1.2.4       .env 密钥管理 (API Key 不入库)
   - nodejs 22.24.0 (conda-forge)  前端构建工具链
@@ -70,11 +75,16 @@ Python   : 3.12.16
 
 三、常用命令 (均在 conda dasai 环境下, PowerShell)
 ----------------------------------------------------
-一键启动（推荐, 局域网手机可访问, 前端源码有更新会自动重建; 路径可用 WINGWATCH_PYTHON/WINGWATCH_NPM 覆盖）:
-  D:\软件大赛\启动服务.ps1              # 普通 HTTP 局域网
-  D:\软件大赛\启动服务.ps1 -Https       # 本地 HTTPS（自签名证书 backend\data\certs\dev.crt，手机需信任）
+服务器部署（最终形态；后端最终运行在服务器上，详见 docs\服务器部署.md）:
+  复制 deploy\env.production.example 为 .env.production（修改 DOMAIN / ADMIN_TOKEN / REQUIRE_HTTPS=true 等）
+  docker compose -f docker-compose.prod.yml --env-file .env.production up -d --build   # Caddy 自动 HTTPS，80/443 对外，8000 不暴露
+  宿主机: deploy\wingwatch.service (systemd, 127.0.0.1:8000 单 worker) + deploy\nginx.conf 或 deploy\Caddyfile
+  → 用户端 https://<服务器域名>/u  ·  管理员端 https://<服务器域名>/admin
+本地演示一键启动（仅用于本地/局域网模拟服务器运行，不是最终部署形态；前端源码有更新会自动重建; 路径可用 WINGWATCH_PYTHON/WINGWATCH_NPM 覆盖）:
+  D:\软件大赛\启动服务.ps1              # 本地演示 HTTP（局域网模拟服务器）
+  D:\软件大赛\启动服务.ps1 -Https       # 本地演示 HTTPS（自签名证书 backend\data\certs\dev.crt，手机需信任）
   → PC 管理员端 http://<本机IP>:8000/admin  （需管理员口令，见 backend/.env 的 ADMIN_TOKEN）
-  → 手机真实用户端 http://<本机IP>:8000/u   （同一 Wi-Fi，首次自动获得匿名身份）
+  → 手机真实用户端 http://<本机IP>:8000/u   （演示时同一 Wi-Fi，首次自动获得匿名身份）
   旧链接 /board、/m 会自动跳转到新入口
 后端单独启动 (backend/ 目录):
   C:\miniconda3\envs\dasai\python.exe -X utf8 -m uvicorn app.main:app --host 0.0.0.0 --port 8000
@@ -94,9 +104,11 @@ Python   : 3.12.16
   C:\miniconda3\envs\dasai\npm.cmd run e2e
 本地质量门禁 (项目根目录; 12 步: 编译 + 临时库迁移 + 后端 lint + 密钥扫描 + AI 离线评测 + 备份恢复演练 + 文档一致性 + pytest/覆盖率 + 前端 lint + 单测覆盖率 + 构建 + E2E):
   powershell -ExecutionPolicy Bypass -File scripts\quality.ps1
-容器 / Linux 启动 (可选; 不新增本机依赖):
-  docker compose up -d --build
-  bash scripts/start.sh
+容器 / Linux 启动 (不新增本机依赖):
+  docker compose -f docker-compose.prod.yml --env-file .env.production up -d --build   # 服务器生产部署（推荐）
+  docker compose up -d --build                                                        # 本地演示（直接暴露 8000）
+  bash scripts/start.sh                                                               # 宿主机 Python 直接启动（配合 systemd/反代）
+  Android APK 注入服务器默认地址: powershell -ExecutionPolicy Bypass -File .\构建APK.ps1 -ServerUrl https://<服务器域名>
 数据库备份/恢复与演练 (backend/ 目录; 恢复前请先停服务, 自动生成 pre_restore 安全备份):
   C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\backup_db.py backup --output data\backups\manual.db
   C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\backup_db.py restore --input data\backups\manual.db --yes
@@ -139,7 +151,7 @@ Python   : 3.12.16
 - DEEPSEEK_API_KEY / GAODE_API_KEY : 可选，缺失时自动降级（规则解析 / 无天气）
 - REAL_FLIGHT_ENABLED / REAL_FLIGHT_INTERVAL_SECONDS / FLYAI_CLI_PATH : 真实盯票
 - FLYAI_TIMEOUT_SECONDS / FLYAI_RETRIES / FLYAI_PARSE_FAILURE_ALERT_THRESHOLD : FlyAI 容错解析/超时重试/解析失败告警
-- ALLOW_MULTI_WORKER / REQUIRE_HTTPS : 默认拒绝多 worker 启动（WS/事件总线为进程内状态）；强制 HTTPS（可信代理头放行）
+- ENV / ALLOW_MULTI_WORKER / REQUIRE_HTTPS : ENV=production 禁止默认管理员口令（拒绝启动）；默认拒绝多 worker 启动（WS/事件总线为进程内状态）；强制 HTTPS（可信代理头放行，服务器部署应设 REQUIRE_HTTPS=true）
 - ADMIN_TOTP_SECRET / ADMIN_TOTP_WINDOW / ADMIN_AUTH_FAILURE_LIMIT_PER_MINUTE : 管理员 TOTP 动态口令/窗口/全局失败限流
 - AUDIT_CHAIN_HMAC_KEY_PREVIOUS : 审计链 HMAC 密钥轮换过渡密钥（旧签名校验后自动用新密钥重签）
 - AI_DAILY_CLOUD_CALL_LIMIT : 单用户每日云端 AI 调用上限（成本护栏，默认 100；0 不限制）
@@ -147,7 +159,7 @@ Python   : 3.12.16
   Web Push 系统通知（VAPID；未配置密钥时首次启动自动生成并存入 web_push_keys 表，生产建议环境变量）
 - FLIGHT_SECONDARY_SOURCE_* : 可选第二真实数据源（HTTP JSON 适配器 + 自动 failover）
 - RATE_LIMIT_BACKEND : memory（默认）或 database（SQLite 共享限流）
-- TRUSTED_PROXIES : 逗号分隔 IP/CIDR；仅可信代理的 X-Forwarded-For 用于按真实客户端 IP 限流（默认空）
+- TRUSTED_PROXIES : 逗号分隔 IP/CIDR；仅可信代理的 X-Forwarded-For / X-Forwarded-Proto 被采信（服务器部署填反代 IP/网段，如 127.0.0.1 或 172.28.0.0/24；默认空）
 - AUTH_FAILURE_LIMIT_PER_MINUTE : 管理员/用户凭证失败独立限流（默认 20 次/分钟/IP，HTTP 与 WS 均计）
 - REFRESH_WAIT_SECONDS / REFRESH_DEBOUNCE_SECONDS : 定向单订单刷新等待上限（默认 12s）与去抖（默认 5s）
 - RETENTION_AUTO_ENABLED / RETENTION_DAYS / RETENTION_INTERVAL_SECONDS / RETENTION_DB_WARN_MB :
@@ -180,7 +192,7 @@ Python   : 3.12.16
     AI_TRIP_PLAN_ENABLED / AI_SHARED_DELEGATION_ENABLED / LOCAL_AI_ENABLED / AI_AGENT_* 等
   * 每个用户可在用户端「我的数据 → AI 数据边界」开启「仅本地 AI」：AI 帮填/行程规划/智能体/核价
     跳过云端调用，强制本地模型/规划器/规则（GET/PUT /api/me/ai-policy，迁移 0014）
-  * 语音输入：优先本机离线识别（浏览器录制短 WAV → 后端 /api/voice/transcribe 调用 Windows System.Speech，零云端；临时音频请求结束即删，不落库），不可用时回退浏览器 Web Speech API（仅回填草稿输入框，不自动提交）；不支持或网络不可用（Chrome 常见 network）自动提示改用文字/截图；相关开关 VOICE_LOCAL_ASR_* / VOICE_RATE_LIMIT_PER_MINUTE（见 backend/.env.example）
+  * 语音输入：优先服务端离线识别（浏览器录制短 WAV → 后端 /api/voice/transcribe 调用 Windows System.Speech，零云端；临时音频请求结束即删，不落库），不可用时回退浏览器 Web Speech API（Linux 服务器/容器已默认关闭，仅回填草稿输入框，不自动提交）；不支持或网络不可用（Chrome 常见 network）自动提示改用文字/截图；相关开关 VOICE_LOCAL_ASR_* / VOICE_RATE_LIMIT_PER_MINUTE（见 backend/.env.example）
 - 数据表/迁移：迁移当前最新 0021_notification_channel_events（0013 outbox user_id、0014 user_ai_settings、
   0015 报价时长/到达时间、0016 Web Push 订阅与 VAPID 密钥表、0017 AI 守候日报表 daily_briefs、
   0018_order_poll_diagnostics 巡检未命中诊断 order_poll_diagnostics、0019_calendar_subscriptions 日历只读订阅 calendar_subscriptions、0020_admin_action_logs 管理员写操作归属审计 admin_action_logs、0021_notification_channel_events 通知通道最近投递结果事件 notification_channel_events）；
@@ -212,9 +224,13 @@ Python   : 3.12.16
 六、Android APK 打包与安装（纯原生 Jetpack Compose 客户端）
 ----------------------------------------------------
 - 形态: android/ 纯原生 Android Gradle 工程（Kotlin + Jetpack Compose + Material 3，不使用 WebView）；
-  按 Web 品牌色/圆角卡片/顶部栏/底部导航/弹层对话框重做界面；首次打开填写后端地址（如 http://电脑IP:8000），
-  先探测 /health，后端未开启提示「服务不可用」；原生实现匿名身份、委托列表/一句话新建（解析预览→确认创建→激活）/
-  立即查价/取消/回执、决策卡同意/拒绝、待付款去官方付款/回填凭证/没付继续盯、我的数据导出/删除、原生系统通知
+  按 Web 品牌色/圆角卡片/顶部栏/底部导航/弹层对话框重做界面；**服务器优先连接**：优先复用已保存/手动填写的
+  服务器地址（正式部署填 https://<服务器域名>，先校验 /health 的 service=wingwatch）→ 构建时注入的默认服务器地址
+  （构建APK.ps1 -ServerUrl https://<域名> → BuildConfig.DEFAULT_SERVER_URL）→ 本机/模拟器/局域网自动扫描
+  （仅本地演示模拟服务器运行时的兜底）；服务不可用页与「我的数据 → 服务器连接」可填写服务器地址并「保存并连接」/
+  「重新自动识别」；公网服务器仅信任受信任 HTTPS 证书，自签名证书仅对私有网段放行；
+  原生实现匿名身份、委托列表/结构化新建（单程/往返/多程 + AI 帮填/截图/语音/记忆预填）/立即查价/改单/取消/回执、
+  决策卡同意/拒绝、待付款去官方付款/回填凭证/没付继续盯、我的数据导出/删除、原生系统通知
   （Android 13+ POST_NOTIFICATIONS，渠道「望航提醒」，轮询新决策卡/待付款触发；App 存活/后台时生效，
   被系统杀掉后需依赖后端外部通道或浏览器 HTTPS PWA Web Push）；并补齐 AI 智能体多轮对话/待确认方案确认忽略、
   AI 行程规划、实时出行情报、付款截图 AI 核验与回填、搭子共享（开启/邀请码/成员共识/AI 协调/投票/应用共识/加入/关闭退出）、
@@ -232,6 +248,7 @@ Python   : 3.12.16
 - 说明: aapt2 在中文路径下读取 android.jar 会失败，构建脚本自动把 Gradle 工程与 SDK 必需文件复制到系统
   ASCII 临时目录（%TEMP%\wingwatch-gradle-build）执行 Gradle assembleRelease，产物复制回 dist\ 后清理临时目录；
   脚本用 apksigner verify 与 aapt2 dump badging 复核签名/包信息。
-- 安装使用: 电脑先运行 .\启动服务.ps1；手机同 Wi-Fi 执行 adb install -r dist\wingwatch-v4.7.apk
-  或拷贝 APK 点击安装；首次打开填后端地址（只填 IP:端口 会自动补 http://）；
-  底部导航为 委托 / 决策卡 / 我的，顶部刷新/设置。完整说明见 docs\APK打包说明.md。
+- 安装使用: 服务器按 docs\服务器部署.md 部署后执行 adb install -r dist\wingwatch-v4.7.apk 或拷贝 APK 点击安装；
+  在 App「我的数据 → 服务器连接」或服务不可用页填写 https://<服务器域名> 并保存并连接（或构建时 -ServerUrl 注入）；
+  本地演示时才先运行 .\启动服务.ps1 并自动发现/填写局域网地址（只填 IP:端口 私网会自动补 http://，公网域名默认 https://）。
+  完整说明见 docs\APK打包说明.md，服务器部署见 docs\服务器部署.md。

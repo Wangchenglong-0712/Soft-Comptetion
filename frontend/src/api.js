@@ -115,7 +115,7 @@ export async function verifyUserCreds(userId, userSecret) {
   return data
 }
 
-/** 清除本机匿名身份（「我的数据」删除后由服务端注销，前端重新注册新身份）。 */
+/** 清除当前浏览器本地的匿名身份（「我的数据」删除后由服务端注销，前端重新注册新身份）。 */
 export function resetUserIdentity() {
   clearUserCreds()
 }
@@ -317,7 +317,7 @@ async function downloadMyData() {
 const q = encodeURIComponent
 const userOpt = (extra = {}) => ({ ...extra, user: true })
 
-/** 上传短 WAV 到本机后端离线识别（不落库；401 时自动重新注册匿名身份后重试一次）。 */
+/** 上传短 WAV 到后端服务离线识别（不落库；401 时自动重新注册匿名身份后重试一次）。 */
 export async function transcribeVoice(audio, lang = 'zh-CN') {
   await ensureUser()
   const send = () => {

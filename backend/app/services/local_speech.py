@@ -1,4 +1,4 @@
-"""本机离线语音转文字服务：把浏览器录制的短 WAV 交给操作系统自带识别引擎。
+"""服务端离线语音转文字服务：把浏览器录制的短 WAV 交给后端服务器操作系统自带识别引擎。
 
 设计约束：
 - 零云端、零新增依赖：Windows 使用系统自带的 System.Speech 桌面识别器（由
@@ -73,17 +73,17 @@ class LocalSpeechService:
         return None
 
     def status(self) -> dict:
-        """能力探测（不泄露路径细节之外的信息；前端据此决定是否启用本机识别）。"""
+        """能力探测（不泄露路径细节之外的信息；前端据此决定是否启用服务端离线识别）。"""
         enabled = bool(self.settings.voice_local_asr_enabled)
         reason: str | None = None
-        message = "本机离线语音识别可用（音频仅在本机临时处理并即时删除）"
+        message = "服务端离线语音识别可用（音频仅在后端服务器临时处理并即时删除）"
         powershell = None
         if not enabled:
-            reason, message = "disabled", "本机离线语音识别已关闭"
+            reason, message = "disabled", "服务端离线语音识别已关闭"
         elif not str(self.platform).lower().startswith("win"):
-            reason, message = "unsupported_platform", "本机离线语音识别仅支持 Windows（System.Speech）"
+            reason, message = "unsupported_platform", "服务端离线语音识别仅支持 Windows（System.Speech）；当前服务器将回退浏览器 Web Speech API"
         elif not self.script_path.is_file():
-            reason, message = "missing_script", "本机离线语音识别脚本缺失"
+            reason, message = "missing_script", "服务端离线语音识别脚本缺失"
         else:
             powershell = self._powershell_path()
             if not powershell:
@@ -185,21 +185,21 @@ class LocalSpeechService:
                 self._run_powershell(cmd, timeout)
             except subprocess.TimeoutExpired as exc:
                 raise LocalSpeechError(
-                    "本机语音识别超时，请缩短语音或稍后重试",
+                    "服务端语音识别超时，请缩短语音或稍后重试",
                     code="timeout",
                     status_code=504,
                 ) from exc
             except OSError as exc:
                 logger.warning("local speech runner failed: %s", exc)
                 raise LocalSpeechError(
-                    "无法启动本机语音识别，请改用文字输入",
+                    "无法启动服务端语音识别，请改用文字输入",
                     code="runner_failed",
                     status_code=503,
                 ) from exc
             if not output_path.is_file():
                 logger.warning("local speech produced no output file")
                 raise LocalSpeechError(
-                    "本机语音识别失败，请稍后重试或改用文字输入",
+                    "服务端语音识别失败，请稍后重试或改用文字输入",
                     code="no_output",
                     status_code=503,
                 )
@@ -208,7 +208,7 @@ class LocalSpeechService:
             except (OSError, ValueError) as exc:
                 logger.warning("local speech output unreadable: %s", exc)
                 raise LocalSpeechError(
-                    "本机语音识别结果异常，请改用文字输入",
+                    "服务端语音识别结果异常，请改用文字输入",
                     code="bad_output",
                     status_code=503,
                 ) from exc
@@ -223,7 +223,7 @@ class LocalSpeechService:
                 )
             logger.warning("local speech engine error: %s", error[:200] or "unknown")
             raise LocalSpeechError(
-                "本机语音识别失败，请稍后重试或改用文字输入",
+                "服务端语音识别失败，请稍后重试或改用文字输入",
                 code="asr_failed",
                 status_code=503,
             )

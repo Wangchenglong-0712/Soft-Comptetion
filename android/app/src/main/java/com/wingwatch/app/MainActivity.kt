@@ -50,9 +50,11 @@ class MainActivity : ComponentActivity() {
 
     /* ---------- 全局 / 连接状态 ---------- */
     internal var screen by mutableStateOf("discovering")
-    internal var discoveryText by mutableStateOf("正在自动识别望航服务…")
+    internal var discoveryText by mutableStateOf("正在连接望航服务器…")
     internal var offlineDetail by mutableStateOf("")
     internal var serverUrl by mutableStateOf("")
+    internal var serverInput by mutableStateOf("")
+    internal var serverBusy by mutableStateOf(false)
     internal var online by mutableStateOf(false)
     internal var statusLine by mutableStateOf("")
     internal var notifyPerm by mutableStateOf("default")
@@ -263,6 +265,7 @@ class MainActivity : ComponentActivity() {
 
         ensureNotificationChannel()
         serverUrl = prefs.getString(KEY_SERVER_URL, "") ?: ""
+        serverInput = serverUrl.ifBlank { BuildConfig.DEFAULT_SERVER_URL }
         api.baseUrl = serverUrl
         notifyPerm = currentNotificationPermission()
         agentSessionId = prefs.getString(KEY_AGENT_SESSION, "") ?: ""
@@ -274,7 +277,7 @@ class MainActivity : ComponentActivity() {
         }
 
         captureShareIntent(intent)
-        // 打开即自动识别服务地址，不需要用户填写任何地址。
+        // 服务器部署优先：已保存服务器地址 → 构建时默认服务器地址 → 本机/局域网演示自动发现。
         startDiscovery()
     }
 
@@ -327,7 +330,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /* ---------- 自动识别服务 / 连接 ---------- */
+    /* ---------- 服务器连接 / 自动发现（局域网仅演示） ---------- */
 
     internal fun startDiscovery() {
         if (destroyed || discoveryRunning) return
@@ -335,14 +338,15 @@ class MainActivity : ComponentActivity() {
         val generation = ++discoveryGeneration
         online = false
         if (screen != "main") screen = "discovering"
-        discoveryText = "正在自动识别望航服务…"
-        statusLine = "正在自动识别望航服务…"
+        discoveryText = "正在连接望航服务器…"
+        statusLine = "正在连接望航服务器…"
 
         executor.execute {
             val discovery = ServerDiscovery(this)
             val saved = prefs.getString(KEY_SERVER_URL, "") ?: ""
             val outcome = discovery.discover(
                 savedUrl = saved,
+                defaultServerUrl = BuildConfig.DEFAULT_SERVER_URL,
                 onProgress = { text ->
                     runOnUiThread {
                         if (!destroyed && discoveryGeneration == generation) {
@@ -359,6 +363,7 @@ class MainActivity : ComponentActivity() {
                 val found = outcome.baseUrl
                 if (found != null) {
                     serverUrl = found
+                    serverInput = found
                     api.baseUrl = found
                     prefs.edit().putString(KEY_SERVER_URL, found).apply()
                     discoveryText = outcome.detail
@@ -366,11 +371,11 @@ class MainActivity : ComponentActivity() {
                     connectAndLoad()
                 } else {
                     offlineDetail = outcome.detail
-                    discoveryText = "未识别到望航服务"
+                    discoveryText = "未连接到望航服务器"
                     if (screen != "main") {
                         screen = "offline"
                     } else {
-                        statusLine = "服务不可用，正在自动重新识别望航服务…"
+                        statusLine = "服务不可用，正在自动重新连接服务器…"
                     }
                     scheduleDiscoveryRetry()
                 }
@@ -393,6 +398,65 @@ class MainActivity : ComponentActivity() {
         discoveryRunning = false
         mainHandler.removeCallbacks(pollRunnable)
         startDiscovery()
+    }
+
+    /** 保存并连接用户填写的服务器地址（正式部署填服务器 HTTPS 域名；局域网地址仅用于演示）。 */
+    internal fun connectToServer(raw: String) {
+        if (destroyed || serverBusy) return
+        val normalized = try {
+            ServerDiscovery.normalizeServerUrl(raw)
+        } catch (e: Exception) {
+            toast(e.message ?: "服务器地址格式不正确")
+            return
+        }
+        if (normalized.isEmpty()) {
+            toast("请填写服务器地址，例如 https://wingwatch.example.com")
+            return
+        }
+        serverBusy = true
+        discoveryGeneration++
+        discoveryRunning = false
+        mainHandler.removeCallbacks(pollRunnable)
+        executor.execute {
+            val ok = ServerDiscovery(this).check(normalized)
+            runOnUiThread {
+                if (destroyed) return@runOnUiThread
+                serverBusy = false
+                serverInput = normalized
+                if (ok) {
+                    serverUrl = normalized
+                    api.baseUrl = normalized
+                    prefs.edit().putString(KEY_SERVER_URL, normalized).apply()
+                    dataSheetOpen = false
+                    discoveryText = "已连接服务器 $normalized"
+                    statusLine = ""
+                    connectAndLoad()
+                } else {
+                    val msg = buildString {
+                        append("无法连接服务器：$normalized\n")
+                        append("请确认服务器地址正确、后端已部署并可从手机访问（正式环境推荐 HTTPS 域名）。\n")
+                        if (!online) append("\n下方可修改服务器地址后重试，应用也会自动重试。")
+                    }
+                    if (!online) {
+                        offlineDetail = msg
+                        screen = "offline"
+                        scheduleDiscoveryRetry()
+                    } else {
+                        toast("无法连接：$normalized（当前仍保持原连接）")
+                    }
+                }
+            }
+        }
+    }
+
+    /** 清除手动/自动保存的服务器地址并重新执行服务器优先的自动发现。 */
+    internal fun clearServerAddressAndRediscover() {
+        if (destroyed || serverBusy) return
+        prefs.edit().remove(KEY_SERVER_URL).apply()
+        serverInput = BuildConfig.DEFAULT_SERVER_URL
+        dataSheetOpen = false
+        toast("已清除保存的地址，正在重新自动连接…")
+        retryDiscoveryNow()
     }
 
     private fun connectAndLoad() {
@@ -444,16 +508,15 @@ class MainActivity : ComponentActivity() {
         online = false
         statusLine = "服务不可用"
         offlineDetail = buildString {
-            append("没有自动识别到可用的望航服务")
+            append("无法连接望航服务器")
             if (serverUrl.isNotEmpty()) append("（最近地址：$serverUrl）")
             append("。\n")
             if (detail.isNotBlank()) append("原因：$detail\n")
             append("\n请确认：\n")
-            append("• 电脑已运行「启动服务.ps1」\n")
-            append("• 手机与电脑连接同一 Wi-Fi\n")
-            append("• 电脑防火墙允许 8000 端口\n")
-            append("• 如使用模拟器，可直接访问宿主机 10.0.2.2:8000\n\n")
-            append("应用会自动持续重试识别，无需填写服务地址。")
+            append("• 已在服务器上部署并启动望航后端（见 docs/服务器部署.md）\n")
+            append("• 填写的服务器地址正确且手机可访问（正式环境请用 HTTPS 域名）\n")
+            append("• 若使用本机 / 局域网演示（模拟服务器运行）：电脑已运行「启动服务.ps1」、手机与电脑同一 Wi-Fi、防火墙允许 8000 端口\n\n")
+            append("可在下方填写服务器地址并点「保存并连接」；应用也会自动重试。")
         }
         screen = "offline"
         scheduleDiscoveryRetry()

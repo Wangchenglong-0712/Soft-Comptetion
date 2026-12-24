@@ -160,7 +160,7 @@ private fun MainActivity.DiscoveryScreen() {
             )
             Spacer(Modifier.height(14.dp))
             Text(
-                "应用会自动识别本机 / 模拟器 / 同一 Wi-Fi 局域网中的望航服务，无需填写服务地址。",
+                "正在连接已配置的服务器地址；本机 / 模拟器 / 同一 Wi-Fi 局域网自动发现仅用于本地演示（模拟服务器运行）。",
                 fontSize = 12.sp,
                 color = WwTextMuted,
                 textAlign = TextAlign.Center,
@@ -189,18 +189,39 @@ private fun MainActivity.OfflineScreen() {
                 textAlign = TextAlign.Center,
                 lineHeight = 21.sp
             )
-            Spacer(Modifier.height(22.dp))
+            Spacer(Modifier.height(18.dp))
+            OutlinedTextField(
+                value = serverInput,
+                onValueChange = { serverInput = it },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                placeholder = { Text("服务器地址，如 https://wingwatch.example.com", fontSize = 12.5.sp, color = WwTextMuted) },
+                shape = RoundedCornerShape(12.dp),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                textStyle = androidx.compose.ui.text.TextStyle(fontSize = 13.sp)
+            )
+            Spacer(Modifier.height(8.dp))
             WwButton(
-                text = "立即重新识别",
+                text = if (serverBusy) "正在连接…" else "保存并连接服务器",
+                onClick = { connectToServer(serverInput) },
+                modifier = Modifier.fillMaxWidth(),
+                height = 48.dp,
+                enabled = !serverBusy && serverInput.isNotBlank()
+            )
+            Spacer(Modifier.height(8.dp))
+            WwButton(
+                text = "重新自动识别",
                 onClick = { retryDiscoveryNow() },
                 modifier = Modifier.fillMaxWidth(),
-                height = 48.dp
+                kind = WwButtonKind.GHOST,
+                height = 44.dp,
+                enabled = !serverBusy
             )
             Spacer(Modifier.height(8.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = WwPrimary)
                 Spacer(Modifier.width(8.dp))
-                Text("应用会自动持续重试，无需填写服务地址", fontSize = 12.sp, color = WwTextMuted)
+                Text("应用会自动持续重试；也可直接填写服务器地址", fontSize = 12.sp, color = WwTextMuted)
             }
         }
     }

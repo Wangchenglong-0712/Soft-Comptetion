@@ -1,4 +1,5 @@
-﻿# 启动服务.ps1 —— 「望航」一键启动（局域网可访问）
+﻿# 启动服务.ps1 —— 「望航」本地演示一键启动（用局域网模拟服务器运行）
+# 说明：项目后端最终部署在服务器上；本脚本仅用于本机/局域网演示，正式部署见 docs/服务器部署.md
 # 用法：PowerShell 中执行  .\启动服务.ps1
 #       HTTPS（手机 PWA/系统通知/分享目标需要安全上下文）：.\启动服务.ps1 -Https
 # 前端源码有更新会自动重新构建；删除 frontend\dist 可强制重建。
@@ -112,8 +113,9 @@ Write-Host ""
 Write-Host "============================================================"
 Write-Host "  服务启动中... 看到下方访问地址即可开始使用"
 Write-Host ""
+Write-Host "  [本地演示模式] 通过网络地址访问，模拟服务器运行；正式部署见 docs/服务器部署.md"
 Write-Host "  管理员端（PC）:    ${scheme}://$ip`:8000/admin   口令见 backend\.env 的 ADMIN_TOKEN"
-Write-Host "  用户端（手机）:    ${scheme}://$ip`:8000/u       手机连同一 Wi-Fi 打开（首次自动获得匿名身份）"
+Write-Host "  用户端（手机）:    ${scheme}://$ip`:8000/u       演示时手机连同一 Wi-Fi 打开（首次自动获得匿名身份）"
 Write-Host "  本机自检:          ${scheme}://127.0.0.1:8000/u"
 if ($Https) {
     Write-Host ""
@@ -121,9 +123,9 @@ if ($Https) {
     Write-Host "  浏览器才会启用 Service Worker、Web Push 系统通知与 PWA 分享目标；不信任证书时仅能普通浏览。"
 } else {
     Write-Host ""
-    Write-Host "  [安全提示] 当前为局域网明文 HTTP：仅适合可信局域网使用，可能被同网段嗅探；" -ForegroundColor Yellow
-    Write-Host "  Web Push/Service Worker/PWA 分享目标需要安全上下文，请改用 .\启动服务.ps1 -Https。" -ForegroundColor Yellow
-    Write-Host "  公网部署请置于 HTTPS 反向代理之后并设置 REQUIRE_HTTPS=true。" -ForegroundColor Yellow
+    Write-Host "  [安全提示] 当前为本地演示明文 HTTP：仅适合可信局域网演示，可能被同网段嗅探；" -ForegroundColor Yellow
+    Write-Host "  Web Push/Service Worker/PWA 分享目标需要安全上下文，演示可改用 .\启动服务.ps1 -Https。" -ForegroundColor Yellow
+    Write-Host "  服务器部署请按 docs/服务器部署.md 置于 HTTPS 反向代理之后并设置 REQUIRE_HTTPS=true。" -ForegroundColor Yellow
 }
 Write-Host ""
 Write-Host "  旧链接 /board、/m 会自动跳转到新入口"

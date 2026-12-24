@@ -220,7 +220,7 @@ test('voiceErrorMessage maps browser/recording errors to actionable Chinese mess
   assert.match(voiceErrorMessage('service-not-allowed'), /麦克风权限被拒绝/)
   assert.match(voiceErrorMessage('audio-capture'), /未检测到可用的麦克风/)
   assert.match(voiceErrorMessage('no-speech'), /没有听到语音/)
-  assert.match(voiceErrorMessage('network'), /本机离线识别/)
+  assert.match(voiceErrorMessage('network'), /服务端离线识别/)
   assert.match(voiceErrorMessage('language-not-supported'), /不支持中文语音识别/)
   assert.match(voiceErrorMessage('aborted'), /已取消/)
   assert.match(voiceErrorMessage('timeout'), /超时/)
