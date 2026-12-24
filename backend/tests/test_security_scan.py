@@ -81,6 +81,7 @@ def test_server_production_deployment_files_enforce_https_proxy_and_single_worke
 
     service = (ROOT / "deploy" / "wingwatch.service").read_text(encoding="utf-8")
     assert "--host 127.0.0.1" in service and "--workers 1" in service
+    assert "--no-proxy-headers" in service
     assert "EnvironmentFile=" in service
 
     guide = (ROOT / "docs" / "服务器部署.md").read_text(encoding="utf-8")

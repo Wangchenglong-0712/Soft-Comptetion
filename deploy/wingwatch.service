@@ -9,7 +9,8 @@ Group=wingwatch
 WorkingDirectory=/opt/wingwatch/backend
 EnvironmentFile=/opt/wingwatch/backend/.env
 # 仅监听本机回环，由同机 Caddy/Nginx 以 HTTPS 反向代理对外提供服务
-ExecStart=/opt/wingwatch/.venv/bin/python -X utf8 -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1
+# 关闭 uvicorn 内置代理头改写，统一由应用按 TRUSTED_PROXIES 解析 X-Forwarded-*（避免与默认信任 127.0.0.1 冲突）
+ExecStart=/opt/wingwatch/.venv/bin/python -X utf8 -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1 --no-proxy-headers
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=true

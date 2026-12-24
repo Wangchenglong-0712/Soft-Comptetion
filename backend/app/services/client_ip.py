@@ -41,8 +41,8 @@ def request_is_https(
     forwarded_proto: str | None,
     trusted_proxies: str | None = None,
 ) -> bool:
-    """判断请求是否来自 HTTPS：直连看 scheme，仅信任配置代理的 X-Forwarded-Proto。"""
-    if str(scheme or "").strip().lower() == "https":
+    """判断请求是否来自 HTTPS：直连看 scheme（含 TLS WebSocket 的 wss），仅信任配置代理的 X-Forwarded-Proto。"""
+    if str(scheme or "").strip().lower() in {"https", "wss"}:
         return True
     peer = str(peer_host or "").strip() or "unknown"
     networks = parse_trusted_proxies(trusted_proxies)

@@ -64,6 +64,9 @@ def test_multi_worker_startup_is_rejected(runtime, monkeypatch):
 
 def test_request_is_https_trusted_proxy_only():
     assert request_is_https("https", "1.2.3.4", None, "") is True
+    assert request_is_https("wss", "1.2.3.4", None, "") is True
+    assert request_is_https("ws", "10.0.0.5", "https", "10.0.0.0/8") is True
+    assert request_is_https("ws", "10.0.0.5", "http", "10.0.0.0/8") is False
     assert request_is_https("http", "1.2.3.4", "https", "") is False
     assert request_is_https("http", "10.0.0.5", "https", "10.0.0.0/8") is True
     assert request_is_https("http", "10.0.0.5", "http", "10.0.0.0/8") is False
