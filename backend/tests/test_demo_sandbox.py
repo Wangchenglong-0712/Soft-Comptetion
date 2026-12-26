@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from sqlalchemy import select
 
@@ -166,3 +166,33 @@ def test_delete_user_cleans_device_tokens_transfer_codes_and_outbox(user_client,
         assert session.scalars(select(UserTransferCode).where(UserTransferCode.user_id == uid)).all() == []
         assert session.scalars(select(NotificationDelivery).where(NotificationDelivery.user_id == uid)).all() == []
         assert session.scalars(select(DelegationOrder).where(DelegationOrder.user_id == uid)).all() == []
+
+
+def test_demo_seed_specs_do_not_conflict_on_any_weekday(monkeypatch):
+    """演示种子三张委托在任意星期都不应触发一人一单/日期重叠判重（周末回归）。"""
+    from datetime import date
+
+    from app.engines.order_parser import ParsedOrderSpec
+    from app.services import demo_sandbox
+    from app.services.order_service import OrderService
+    from app.services.text import normalized_match
+
+    base_monday = date(2026, 12, 21)
+    for offset in range(7):
+        day = base_monday + timedelta(days=offset)
+        monkeypatch.setattr(
+            demo_sandbox,
+            "shanghai_now",
+            lambda day=day: datetime(day.year, day.month, day.day, 9, 0),
+        )
+        specs = [
+            ParsedOrderSpec(**fields, parse_mode="rules") for fields in demo_sandbox.seed_specs()
+        ]
+        assert len(specs) == 3
+        for i in range(len(specs)):
+            for j in range(i + 1, len(specs)):
+                a, b = specs[i], specs[j]
+                duplicate = normalized_match(a.target, b.target) and OrderService._date_sig_overlaps(
+                    OrderService._date_sig(a.conditions), OrderService._date_sig(b.conditions)
+                )
+                assert not duplicate, f"{day}: {a.target} / {b.target} 日期重叠"

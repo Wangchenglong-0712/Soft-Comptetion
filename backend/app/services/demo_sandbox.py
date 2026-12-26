@@ -80,11 +80,17 @@ def reset_demo_data(
 def seed_specs() -> list[dict]:
     """3 条演示机票蹲守单：指定航班晚班 / 后天出行 / 下周灵活窗口只直飞经济舱。"""
     today = shanghai_now().date()
-    soon_date = (today + timedelta(days=2)).isoformat()
+    soon_date_value = today + timedelta(days=2)
+    soon_date = soon_date_value.isoformat()
     days_until_monday = (7 - today.weekday()) % 7 or 7
     next_monday = today + timedelta(days=days_until_monday)
+    # 周六/周日时「后天」会落在下周窗口内，演示种子会触发一人一单判重：
+    # 将灵活窗口顺延到「后天」之后，保持三个演示委托互不冲突。
+    if soon_date_value >= next_monday:
+        next_monday = soon_date_value + timedelta(days=1)
     next_sunday = next_monday + timedelta(days=6)
-    valid_until = now_utc() + timedelta(days=7)
+    # 灵活窗口最晚可到下下周，有效期需覆盖到窗口结束
+    valid_until = now_utc() + timedelta(days=16)
     common = {"valid_until": valid_until, "category": OrderCategory.FLIGHT}
     return [
         {
