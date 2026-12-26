@@ -25,9 +25,11 @@ class FakeLLM:
         self.payload = payload
         self.error = error
         self.calls = 0
+        self.last_user_prompt = ""
 
     def chat_json(self, system_prompt, user_prompt, **kwargs):
         self.calls += 1
+        self.last_user_prompt = user_prompt
         if self.error:
             raise self.error
         return self.payload
@@ -171,6 +173,60 @@ def test_daily_brief_cloud_narrative_and_hallucination_fallback(runtime):
     brief_err = _service(runtime, llm=error_llm).generate_for_user(user_id, force=True)
     assert brief_err["mode"] == "fallback"
     assert brief_err["source"] == "local_model"
+
+
+def test_daily_brief_grounding_accepts_full_facts_and_number_formatting(runtime):
+    user_id, order_id = _make_user_order(runtime, budget=1200)
+
+    class GroundedLLM(FakeLLM):
+        def chat_json(self, system_prompt, user_prompt, **kwargs):
+            self.calls += 1
+            self.last_user_prompt = user_prompt
+            import json as _json
+
+            facts = _json.loads(user_prompt)
+            item = facts["orders"][0]
+            return {
+                "headline": f"今天共 {facts['order_count']} 个委托守候中",
+                "summary": (
+                    f"{item['target']} 预算 ¥{item['budget_max']:,.2f}，"
+                    f"{item['quantity']} 张，有效期至 {item['valid_until_local']}"
+                ),
+                "order_notes": [{"order_id": item["order_id"], "note": "继续蹲守并等待报价"}],
+                "suggestions": ["保持预算继续蹲守"],
+            }
+
+    scoped = GroundedLLM()
+    service = _service(runtime, llm=scoped)
+    brief = service.generate_for_user(user_id, force=True)
+    assert brief["source"] == "cloud_llm"
+    assert brief["mode"] == "cloud"
+    assert brief["headline"] == "今天共 1 个委托守候中"
+    assert "1,200.00" in brief["summary"]
+    assert '"valid_until_local"' in scoped.last_user_prompt
+    assert '"order_count"' in scoped.last_user_prompt
+    assert brief["orders"][0]["ai_note"] == "继续蹲守并等待报价"
+
+
+def test_daily_brief_rejection_records_unexpected_numbers_in_audit(runtime):
+    user_id, _order_id = _make_user_order(runtime, budget=800)
+    bogus = FakeLLM(
+        {
+            "headline": "今日最低价 ¥9999，预测准确率 98.5%",
+            "summary": "已经帮你锁定机票并自动付款",
+            "order_notes": [],
+            "suggestions": ["立刻付款"],
+        }
+    )
+    service = _service(runtime, llm=bogus)
+    brief = service.generate_for_user(user_id, force=True)
+    assert brief["source"] == "local_model"
+    assert brief["mode"] == "fallback"
+    invocations = runtime.ai_audit.list_invocations(user_id=user_id)["invocations"]
+    row = next(i for i in invocations if i["purpose"] == "daily_brief" and i["mode"] == "fallback")
+    assert row["checks_passed"] is False
+    assert row["detail"]["unexpected_numbers"] == ["98.5", "9999"]
+    assert "9999" not in brief["headline"]
 
 
 def test_daily_brief_respects_local_only_policy_and_quota(runtime):

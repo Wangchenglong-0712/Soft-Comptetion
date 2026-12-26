@@ -135,6 +135,7 @@ C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\backup_drill.py
 C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\anchor_audit_chain.py export --output data\anchors\anchor.json
 C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\anchor_audit_chain.py verify --input data\anchors\anchor.json
 C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\eval_ai.py --min-accuracy 0.9
+C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\forecast_backtest_report.py --db data\wait4you.db --history-days 30
 C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\export_ai_feedback.py --output data\ai_feedback\feedback_report.json --eval-out data\ai_feedback\eval_feedback.json --replay
 C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\audit_python_deps.py
 C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\sync_local_model.py
@@ -147,8 +148,9 @@ C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\load_probe.py --base-url htt
 C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\load_probe.py --base-url http://127.0.0.1:8000 --duration-seconds 259200 --concurrency 10 --output data\soak_72h.json
 ```
 
-- **测试基线**：后端 **641 项**零网络 pytest（83 个测试文件；LLM/天气/Webhook/公开数据源全 MockTransport，业务库全内存 SQLite）+ 前端 **42 项** Node 单元测试（含核心组件 SSR 渲染测试）+ 浏览器 E2E（管理员登录/真实委托详情/搜索/通知队列、用户迁移/恢复码轮换/智能体/**手机视口真实用户 Pareto 备选/仅本地 AI 开关/Web Push 入口/旧 `/demo` 链接回退 `/u`**）。行覆盖率门禁：后端 app ≥ 80%，前端 utils ≥ 80%。
+- **测试基线**：后端 **645 项**零网络 pytest（83 个测试文件；LLM/天气/Webhook/公开数据源全 MockTransport，业务库全内存 SQLite）+ 前端 **42 项** Node 单元测试（含核心组件 SSR 渲染测试）+ 浏览器 E2E（管理员登录/真实委托详情/搜索/通知队列、用户迁移/恢复码轮换/智能体/**手机视口真实用户 Pareto 备选/仅本地 AI 开关/Web Push 入口/旧 `/demo` 链接回退 `/u`**）。行覆盖率门禁：后端 app ≥ 80%，前端 utils ≥ 80%。
 - **公开数据源回归**：`backend/tests/test_public_data.py` 覆盖各免 Key 客户端解析/缓存/TTL/失败降级/双源回退/路径与坐标校验、统一情报聚合、API 权限与率限、行程规划/决策卡/出行提醒集成及机场参考数据同步脚本；真实网络探活由管理员按需调用 `/api/intel/*`（不纳入 CI 零网络测试）。
+- **AI 实效与真实快照回测**：守候日报云端叙述的数字事实护栏支持千分位/小数/全角数字规范化并补齐完整事实载荷（有效期、待付款数量、委托总数等），降低格式差异导致的误降级；被拒绝时在 AI 审计记录 `unexpected_numbers` 便于排查。新增只读脚本 `scripts/forecast_backtest_report.py`，基于真实 SQLite 价格快照汇总 walk-forward 回测（方向准确率/MAE/MAPE/Brier/校准分箱），样本不足的委托单独计数且不进入加权指标；AI 能力分层、评测口径与不宣称边界见 [`docs/AI能力矩阵与边界.md`](docs/AI能力矩阵与边界.md)。
 - **离线 AI 评测与文档一致性**：`scripts/eval_ai.py` 固定脱敏用例集 **v3**（开发集 31 + 独立留出集 15 + 红队集 15，共 61 条；意图 19 / 规则解析 8 / 回复护栏 11 / 提示注入 14 / 本地智能体 9），按 `development / heldout / redteam` 分桶汇报，默认全部分桶 100%；提示注入/越权承诺/低置信澄清/口语化解析均有红队与留出用例；`scripts/check_docs.py` 校验迁移版本、测试基线、新功能口径并拒绝陈旧计数；`scripts/sync_local_model.py` 同步前后端端侧模型权重；管理端 AI 运营面板新增**方案确认率/拒绝率/澄清追问次数**（真实用户反馈回流指标）。
 - **通知通道自检与诊断**：`GET /api/me/notifications/status` 列出已启用通道（不含密钥/URL）、每通道 `last_event`（最近成功/失败与错误摘要）及 `fallback` 回退判定（`unverified/ok/partial_fallback/all_failed/no_external`）；`POST /api/me/notifications/test` 逐通道真实发送测试并记录 `notification_channel_events`（限流 6 次/分钟，不写 outbox）；真实通知扇出（MultiNotifier）按通道记录成功/失败、单通道异常不影响其余通道（失败回退由其他通道接管，全部失败回退站内提醒）；企业微信/钉钉/Bark 失败按 outbox 退避重试且发送侧无明文入日志；`GET /api/orders/{id}/diagnostics` 返回巡检漏斗，诊断随保留期清理并纳入导出/删除。
 - **AI 提案反馈回流**：`scripts/export_ai_feedback.py`（`services/ai_feedback.py`）聚合真实会话 `recent_actions` 与提案条件，输出脱敏报告（确认/拒绝/失败、按动作统计、确认率）与 `review_queue`；仅用户确认的 `create_order` 自动生成可重放 `agent` 评测用例并可用 `--replay` 在临时内存库重放；脱敏邮箱/手机号/证件/长单号/用户标识，不导出 `user_id/session_id/proposal_id`，拒绝/失败只进人工复核队列。
@@ -176,6 +178,7 @@ C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\load_probe.py --base-url htt
 - **Android APK 为纯原生 Compose 客户端，以 Web 用户端为主对齐体验**（`android/` + `构建APK.ps1`，Kotlin + Jetpack Compose + Material 3，产物 `dist\wingwatch-v4.7.apk`，**不使用 WebView**）：按 Web CSS 变量/单页信息流/弹层交互重做（顶部品牌区与入口、通知条、出行提醒横幅、AI 守候简报、决策卡、待付款卡片、正在盯/已结束/历史提醒、底部新建按钮）；**服务器优先连接**：优先复用已保存/手动填写的服务器地址 → 构建时注入的默认服务器地址（`构建APK.ps1 -ServerUrl https://你的域名`）→ 本机/模拟器 `127.0.0.1`/`10.0.2.2`/`10.0.3.2` 与局域网 8000 端口自动扫描（**仅本地演示模拟服务器运行时的兜底**），均以 `/health` 的 `service=wingwatch` 确认；可在「我的数据 → 服务器连接」或服务不可用页修改服务器地址并保存，失败自动重试、断线自动重新识别。功能覆盖新建（结构化单程/往返/多程 + AI 帮填/截图/语音/记忆预填）、改单（仅提交改动 patch）、立即查价、决策卡完整明细与倒计时、待付款截图 AI 核验/回填、回执与审计链校验、价格走势、未命中诊断、等待体检采纳、时机预测与解释、AI 模拟下单核价、Pareto 备选、AI 行程规划（含截图）、实时情报、出行提醒清单与 .ics 日历、搭子共享全流程、AI 智能体 SSE 流式/历史会话/待确认方案/语音输入、AI 记忆、跨端绑定、我的数据（服务器连接/导出/恢复码/迁移码/仅本地 AI/通知自检/日历订阅/删除）、系统分享目标（文字/截图→AI 草稿）、原生系统通知；外部飞猪官方链接交给系统浏览器完成。APK 不内置 Python 后端；管理员看板、Web Push（原生改本机通知）与 AI 回复语音播报仍在浏览器端，详见 [`docs/APK打包说明.md`](docs/APK打包说明.md)。
 - 真实品类仍只有机票（多品类统一引擎仅在自动化测试中覆盖，不接真实第三方票务/餐厅接口）；72 小时长稳与多实例压测未在仓库内固化结果，需要按文档命令在目标环境执行。
 - 通知补通道（企业微信/钉钉群机器人、Bark）依赖用户自己持有并配置的推送地址，属于尽力投递（失败写 outbox 重试；最近投递结果事件与自检可见，但不保证厂商 SLA）；Web Push 仍受浏览器推送服务与 HTTPS 安全上下文约束；通道投递事件保留 90 天并随用户删除清理，仅记录结果摘要不含通知正文。
+- **AI 能力分层不混称**：大模型/视觉模型负责理解、工具编排与事实约束叙述；价格预测与端侧意图是统计学习；巡检匹配/过滤/状态机/护栏与本地降级模板是确定性规则。离线评测 100% 仅表示固定回归用例通过，不代表开放域准确率；真实回测脚本在样本不足时如实返回 `null`。详见 [`docs/AI能力矩阵与边界.md`](docs/AI能力矩阵与边界.md)。
 - AI 反馈回流只自动重放「已确认的建单提案」；拒绝/失败与其他动作进入人工复核队列，不把用户拒绝直接当错误标签；导出前文本脱敏但上线前仍建议抽样复核。
 - Python 依赖 OSV 漏洞扫描需联网（CI 执行；本机首次实测 34 个锁定包 0 漏洞），离线质量门禁不包含该步骤。
 - 可选账号体系（Passkey / 邮箱 magic link 等正式登录）与多实例 PostgreSQL/Redis 消息总线尚未引入：当前仍是匿名身份 + 恢复码/迁移码 + 单进程 SQLite 定位；具名管理员令牌只解决操作归属与审计，不等同于完整 IAM。
@@ -184,7 +187,7 @@ C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\load_probe.py --base-url htt
 ## 目录与文档
 
 ```
-backend/     FastAPI 后端：engines / api / services / models / data（机场离线数据）/ tests（641 项）/ scripts（迁移、冒烟、备份、备份演练、审计锚点、AI 评测、提案反馈导出、Python 依赖审计、端侧模型同步、参考数据同步、TOTP/VAPID 工具、训练、探活、压测、lint、密钥扫描、覆盖率）/ requirements.lock
+backend/     FastAPI 后端：engines / api / services / models / data（机场离线数据）/ tests（645 项）/ scripts（迁移、冒烟、备份、备份演练、审计锚点、AI 评测、真实快照回测、提案反馈导出、Python 依赖审计、端侧模型同步、参考数据同步、TOTP/VAPID 工具、训练、探活、压测、lint、密钥扫描、覆盖率）/ requirements.lock
 frontend/    Vue3 + Vite 双端：views（UserView/AdminView）、composables（useDataCenter）、components（NewOrderSheet/DiagnosticsSheet/DailyBriefCard/ShareSheet/InsightSheet/TripPlanSheet/TravelIntelSheet/ForecastSheet/FareProbeSheet/AlternativesSheet/AgentChatSheet/UserDataSheet 等）、utils（order/options/voice/push/localIntent/sse/dataCenter）、ai（本地意图模型权重模块）、tests、scripts（e2e/lint）
 android/     纯原生 Android 客户端 Gradle 工程（Kotlin + Jetpack Compose + Material 3；app/src/main/java/...）；本地 Gradle/SDK 在 tools/（不入库）
 docs/        项目计划书 / 设计方案（历史稿）/ 智能体架构 / 工程化说明 / 演示与验收 / 隐私说明 / 一页纸介绍 / APK打包说明 / 真机测试报告
@@ -200,6 +203,7 @@ docker-compose.prod.yml / deploy/  服务器生产部署（Caddy 自动 HTTPS + 
 |---|---|
 | [`docs/服务器部署.md`](docs/服务器部署.md) | **服务器最终部署指南**：Docker Compose + Caddy 自动 HTTPS / 宿主机 systemd + Caddy 或 Nginx、环境变量、Android/Web 接入、上线安全与运维清单、备份与验收 |
 | [`docs/项目计划书.md`](docs/项目计划书.md) | 需求/架构/数据模型/接口/算法/安全/工程/测试/部署/风险/迭代/已知限制（v4.0 基线 + v4.1 增补） |
+| [`docs/AI能力矩阵与边界.md`](docs/AI能力矩阵与边界.md) | AI 能力分层矩阵（大模型/统计学习/规则）、可量化指标、离线评测与真实快照回测口径、明确不宣称边界与答辩建议 |
 | [`docs/智能体架构.md`](docs/智能体架构.md) | 声明式工作流、工具白名单、云端工具调用/本地规划器、护栏、待确认方案与扩展指南 |
 | [`docs/工程化说明.md`](docs/工程化说明.md) | 质量门禁/覆盖率/迁移（含回滚）/可观测/AI 评测与配额/Web Push/审计锚点/outbox/备份恢复演练/自动保留/可信代理/HTTPS/压测记录 |
 | [`docs/演示与验收.md`](docs/演示与验收.md) | 真实模式 + 飞书/智能体/AI 开关的已验证使用流程与验收命令 |

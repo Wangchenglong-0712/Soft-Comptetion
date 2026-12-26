@@ -150,3 +150,81 @@ def test_forecast_ignores_other_price_basis_and_non_flight(runtime, session_fact
         assert "机票" in str(exc)
     else:  # pragma: no cover
         raise AssertionError("非机票应拒绝预测")
+
+
+def test_forecast_backtest_report_aggregates_weighted_metrics():
+    from scripts.forecast_backtest_report import summarize_reports
+
+    reports = [
+        {
+            "order_id": 1,
+            "sufficient_data": True,
+            "sample_count": 8,
+            "backtest": {
+                "evaluated_days": 10,
+                "direction_accuracy": 0.5,
+                "mae": 20.0,
+                "mape_pct": 2.0,
+                "brier_score": 0.30,
+            },
+            "calibration": {
+                "bins": [
+                    {"bin": "40-60%", "count": 1, "predicted_up_rate": 0.5, "actual_up_rate": 0.4}
+                ]
+            },
+        },
+        {
+            "order_id": 2,
+            "sufficient_data": True,
+            "sample_count": 12,
+            "backtest": {
+                "evaluated_days": 20,
+                "direction_accuracy": 0.8,
+                "mae": 30.0,
+                "mape_pct": 4.0,
+                "brier_score": 0.10,
+            },
+            "calibration": {
+                "bins": [
+                    {"bin": "40-60%", "count": 3, "predicted_up_rate": 0.7, "actual_up_rate": 0.8}
+                ]
+            },
+        },
+        {"order_id": 3, "sufficient_data": False, "sample_count": 0, "backtest": {}},
+    ]
+    summary = summarize_reports(reports)
+    assert summary["orders_total"] == 3
+    assert summary["orders_sufficient"] == 2
+    assert summary["orders_insufficient"] == 1
+    assert summary["samples_total"] == 20
+    assert summary["backtest_days_total"] == 30
+    # (0.5*10 + 0.8*20) / 30 = 0.7；MAE/MAPE/Brier 同样按回测天数加权
+    assert summary["weighted_direction_accuracy"] == 0.7
+    assert summary["weighted_mae"] == round((20 * 10 + 30 * 20) / 30, 4)
+    assert summary["weighted_mape_pct"] == round((2 * 10 + 4 * 20) / 30, 4)
+    assert summary["weighted_brier_score"] == round((0.3 * 10 + 0.1 * 20) / 30, 4)
+    assert summary["calibration_bins"] == [
+        {"bin": "40-60%", "count": 4, "predicted_up_rate": 0.65, "actual_up_rate": 0.7}
+    ]
+
+
+def test_forecast_backtest_report_cli_on_empty_database(tmp_path, capsys):
+    import json
+
+    from sqlalchemy import create_engine
+
+    from app.db import init_db
+    from scripts.forecast_backtest_report import main
+
+    db_path = tmp_path / "empty.db"
+    init_db(create_engine(f"sqlite:///{db_path}"))
+    output = tmp_path / "report.json"
+    code = main(["--db", str(db_path), "--output", str(output)])
+    assert code == 0
+    payload = json.loads(output.read_text(encoding="utf-8"))
+    assert payload["summary"]["orders_total"] == 0
+    assert payload["summary"]["orders_insufficient"] == 0
+    assert payload["summary"]["weighted_direction_accuracy"] is None
+    assert "统计回测" in payload["summary"]["honest_note"]
+    assert main(["--db", str(tmp_path / "missing.db")]) == 2
+    capsys.readouterr()

@@ -14,6 +14,7 @@ import json
 import logging
 import re
 import time
+from decimal import Decimal, InvalidOperation
 
 from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
@@ -50,8 +51,25 @@ _STATUS_LABELS = {
 }
 
 
+_NUMBER_RE = re.compile(r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?")
+_FULLWIDTH_TRANS = str.maketrans("０１２３４５６７８９，．", "0123456789,.")
+
+
+def _canonical_number(raw: str) -> str:
+    """把 800.00 / 1,200 / ０ 等写法归一为同一数值字符串，避免格式差异被误判为幻觉。"""
+    cleaned = raw.replace(",", "")
+    try:
+        value = Decimal(cleaned).normalize()
+    except InvalidOperation:
+        return cleaned
+    if value == value.to_integral_value():
+        return str(int(value))
+    return format(value, "f")
+
+
 def _numbers(text: str) -> set[str]:
-    return set(re.findall(r"\d+(?:\.\d+)?", str(text or "")))
+    translated = str(text or "").translate(_FULLWIDTH_TRANS)
+    return {_canonical_number(match) for match in _NUMBER_RE.findall(translated)}
 
 
 def _strip_generic(text: str) -> str:
@@ -61,15 +79,22 @@ def _strip_generic(text: str) -> str:
     """
     cleaned = re.sub(r"\d{1,2}:\d{2}", " ", str(text or ""))
     cleaned = re.sub(
-        r"\d+(?:\.\d+)?\s*(?:小时|分钟|天|ml|mL|ML|Wh|wh|cm|kg|公里|km)", " ", cleaned
+        r"\d+(?:,\d{3})*(?:\.\d+)?\s*(?:小时|分钟|天|ml|mL|ML|Wh|wh|cm|kg|公里|km)",
+        " ",
+        cleaned,
     )
     return cleaned
 
 
-def _grounded(output: dict, allowed_text: str) -> bool:
+def _unexpected_numbers(output: dict, allowed_text: str) -> list[str]:
     allowed = _numbers(allowed_text)
     output_text = _strip_generic(json.dumps(output, ensure_ascii=False))
-    return _numbers(output_text).issubset(allowed)
+    extra = _numbers(output_text) - allowed
+    return sorted(extra, key=lambda item: Decimal(item))
+
+
+def _grounded(output: dict, allowed_text: str) -> bool:
+    return not _unexpected_numbers(output, allowed_text)
 
 
 def _date_text(cond: dict) -> str:
@@ -269,17 +294,22 @@ class DailyBriefService:
         facts_payload = {
             "brief_date": brief["brief_date"],
             "generated_at_local": brief["generated_at_local"],
+            "order_count": len(order_facts),
+            "pending_cards_total": sum(int(item.get("pending_cards") or 0) for item in order_facts),
             "orders": [
                 {
                     "order_id": item["order_id"],
                     "target": item["target"],
                     "status": item["status"],
+                    "status_label": item.get("status_label"),
                     "route": item.get("route"),
                     "date": item.get("date"),
                     "budget_max": item.get("budget_max"),
                     "quantity": item.get("quantity"),
                     "pending_cards": item.get("pending_cards"),
+                    "valid_until_local": item.get("valid_until_local"),
                     "payment_total": item.get("payment_total"),
+                    "payment_quantity": item.get("payment_quantity"),
                     "payment_deadline_local": item.get("payment_deadline_local"),
                     "forecast": item.get("forecast"),
                     "suggestion": item.get("suggestion"),
@@ -294,6 +324,7 @@ class DailyBriefService:
             "\"order_notes\": [{\"order_id\": 1, \"note\": \"该委托一句解读\"}], "
             "\"suggestions\": [\"可执行建议（最多3条）\"]}。\n"
             "注意：输出中出现的数字（金额/日期/数量/评分）必须原样来自事实 JSON，否则不要写；"
+            "不要输出排名序号、无依据的百分比/评分/天数，能不用数字时用文字表述；"
             "保持简洁口语化中文，提醒用户关键动作需本人确认。"
         )
         audit_base = {
@@ -302,8 +333,14 @@ class DailyBriefService:
             "input_summary": f"守候简报 {brief['brief_date']} · {len(order_facts)} 个委托",
         }
         data = self._llm.chat_json(system_prompt, json.dumps(facts_payload, ensure_ascii=False))
-        if not isinstance(data, dict) or not _grounded(data, json.dumps(facts_payload, ensure_ascii=False)):
-            raise LLMError("LLM 输出包含事实之外的数字，已拒绝（防幻觉）")
+        if not isinstance(data, dict):
+            raise LLMError("LLM 输出格式错误（不是 JSON 对象），已拒绝")
+        allowed_text = json.dumps(facts_payload, ensure_ascii=False)
+        unexpected = _unexpected_numbers(data, allowed_text)
+        if unexpected:
+            error = LLMError("LLM 输出包含事实之外的数字，已拒绝（防幻觉）")
+            error.unexpected_numbers = unexpected  # type: ignore[attr-defined]
+            raise error
         merged = dict(brief)
         headline = str(data.get("headline") or "").strip()[:120]
         summary = str(data.get("summary") or "").strip()[:600]
@@ -380,6 +417,10 @@ class DailyBriefService:
                 reason = str(exc)[:200]
                 logger.warning("守候简报云端叙述失败，使用本地简报: %s", exc)
                 latency_ms = int((time.monotonic() - started) * 1000)
+                detail: dict = {"fallback_reason": reason, "order_count": len(order_facts)}
+                unexpected = getattr(exc, "unexpected_numbers", None)
+                if unexpected:
+                    detail["unexpected_numbers"] = [str(item) for item in unexpected[:10]]
                 invocation_id = self._record(
                     purpose="daily_brief",
                     provider="local",
@@ -391,7 +432,7 @@ class DailyBriefService:
                     input_summary=f"守候简报 {brief_date} · {len(order_facts)} 个委托",
                     output_summary=brief.get("summary", ""),
                     checks_passed="事实之外的数字" not in reason,
-                    detail={"fallback_reason": reason, "order_count": len(order_facts)},
+                    detail=detail,
                 )
                 brief["mode"] = "fallback"
                 brief["fallback_reason"] = reason
