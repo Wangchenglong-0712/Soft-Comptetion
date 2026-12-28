@@ -261,6 +261,54 @@ class ApiClient(context: Context) {
     fun generateDailyBrief(): JSONObject =
         request("POST", "/api/ai/daily-brief/generate", JSONObject(), auth = true, readTimeoutMs = 45000)
 
+    // ---- AI 主理值守：站会 / 策略师 / 购买顾问 / 可逆小代办 / 周复盘 ----
+    fun updateOrderAutonomy(orderId: Long, autonomy: String): JSONObject {
+        val body = JSONObject().put("ai_autonomy", autonomy)
+        return request("PATCH", "/api/orders/$orderId/autonomy", body, auth = true)
+    }
+
+    fun aiStandup(generate: Boolean = false): JSONObject =
+        request("GET", "/api/ai/standup${if (generate) "?generate=true" else ""}", null, auth = true, readTimeoutMs = 45000)
+
+    fun standupReply(text: String): JSONObject {
+        val body = JSONObject().put("text", text)
+        return request("POST", "/api/ai/standup/reply", body, auth = true, readTimeoutMs = 90000)
+    }
+
+    fun watchLogs(limit: Int = 40): JSONObject =
+        request("GET", "/api/ai/watch/logs?limit=$limit", null, auth = true)
+
+    fun aiActions(limit: Int = 30): JSONObject =
+        request("GET", "/api/ai/actions?limit=$limit", null, auth = true)
+
+    fun undoAiAction(actionId: Long): JSONObject =
+        request("POST", "/api/ai/actions/$actionId/undo", JSONObject(), auth = true)
+
+    fun orderStrategyPlan(orderId: Long): JSONObject =
+        request("GET", "/api/orders/$orderId/strategy-plan", null, auth = true, readTimeoutMs = 45000)
+
+    fun applyStrategyOption(orderId: Long, optionId: String): JSONObject {
+        val body = JSONObject().put("option_id", optionId)
+        return request("POST", "/api/orders/$orderId/strategy/plan/apply", body, auth = true)
+    }
+
+    fun acceptStrategyProposal(orderId: Long, proposalId: Long): JSONObject =
+        request("POST", "/api/orders/$orderId/strategy/proposals/$proposalId/accept", JSONObject(), auth = true)
+
+    fun rejectStrategyProposal(orderId: Long, proposalId: Long): JSONObject =
+        request("POST", "/api/orders/$orderId/strategy/proposals/$proposalId/reject", JSONObject(), auth = true)
+
+    fun orderPurchaseAdvice(orderId: Long, cardId: Long): JSONObject =
+        request("GET", "/api/orders/$orderId/purchase-advice?card_id=$cardId", null, auth = true, readTimeoutMs = 45000)
+
+    fun weeklyRecap(): JSONObject = request("GET", "/api/me/wait-recap/weekly", null, auth = true)
+
+    fun acceptPreferenceObservation(observationId: String): JSONObject =
+        request("POST", "/api/me/preferences/observations/${enc(observationId)}/accept", JSONObject(), auth = true)
+
+    fun dismissPreferenceObservation(observationId: String): JSONObject =
+        request("POST", "/api/me/preferences/observations/${enc(observationId)}/dismiss", JSONObject(), auth = true)
+
     fun getPreferences(): JSONObject = request("GET", "/api/me/preferences", null, auth = true)
     fun updatePreferences(entries: JSONObject): JSONObject {
         val body = JSONObject().put("entries", entries)

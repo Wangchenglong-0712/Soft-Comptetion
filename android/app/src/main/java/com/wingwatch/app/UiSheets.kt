@@ -57,6 +57,8 @@ import org.json.JSONObject
 @Composable
 internal fun MainActivity.AppOverlays() {
     if (manualOpen) ManualSheet()
+    if (aiHubOpen) AiHubSheet()
+    strategyOrder?.let { StrategySheet(it) }
     if (createOpen) CreateOrderSheet()
     editOrder?.let { EditOrderSheet(it) }
     reminderOrder?.let { RemindersSheet(it) }

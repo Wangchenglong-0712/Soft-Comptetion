@@ -25,7 +25,8 @@ data class OrderItem(
     val legProgressText: String,
     val hasBookedLegs: Boolean,
     val payment: PaymentInfo?,
-    val createdAtLocal: String
+    val createdAtLocal: String,
+    val aiAutonomy: String = "advise"
 )
 
 data class CardPassengerLine(val count: Int, val label: String, val subtotal: Int)
@@ -167,7 +168,9 @@ data class CreateOrderForm(
     val quietEnd: String = "",
     val notifyExternal: Boolean = true,
     val priorityHigh: Boolean = false,
-    val validUntil: String = ""
+    val validUntil: String = "",
+    /** AI 分级授权：assist=助手代办可逆小事；advise=只提醒与建议 */
+    val aiAutonomy: String = "assist"
 )
 
 /** 修改委托表单（与 Web 端编辑弹层字段保持一致）。 */

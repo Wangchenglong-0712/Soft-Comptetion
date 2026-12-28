@@ -71,6 +71,26 @@ class MainActivity : ComponentActivity() {
     internal var serviceStatus by mutableStateOf<JSONObject?>(null)
     internal var dailyBrief by mutableStateOf<JSONObject?>(null)
     internal var dailyBriefBusy by mutableStateOf(false)
+
+    /* ---------- AI 主理值守：站会 / 策略师 / 购买顾问 / 可逆小代办 / 周复盘 ---------- */
+    internal var standup by mutableStateOf<JSONObject?>(null)
+    internal var standupReplyBusy by mutableStateOf(false)
+    internal var standupReplyInput by mutableStateOf("")
+    internal var standupReplyResult by mutableStateOf<JSONObject?>(null)
+    internal var strategyOrder by mutableStateOf<OrderItem?>(null)
+    internal var strategyPlan by mutableStateOf<JSONObject?>(null)
+    internal var strategyLoading by mutableStateOf(false)
+    internal var strategyError by mutableStateOf("")
+    internal var strategyBusyId by mutableStateOf("")
+    internal var aiHubOpen by mutableStateOf(false)
+    internal var aiHubLoading by mutableStateOf(false)
+    internal var aiHubError by mutableStateOf("")
+    internal var aiHubBusyId by mutableStateOf("")
+    internal var weeklyReview by mutableStateOf<JSONObject?>(null)
+    internal var aiActionsList by mutableStateOf<List<JSONObject>>(emptyList())
+    internal var aiLogsList by mutableStateOf<List<JSONObject>>(emptyList())
+    internal val purchaseAdviceByCard = mutableStateMapOf<Long, JSONObject>()
+    private val adviceRequested = mutableSetOf<Long>()
     internal var showAllHistory by mutableStateOf(false)
     internal var refreshingOrderId by mutableStateOf<Long?>(null)
 
@@ -581,6 +601,24 @@ class MainActivity : ComponentActivity() {
         orders = parsedOrders
         cards = parsedCards
         detectNewNotifications(initial)
+        loadPendingAdvice(parsedCards)
+    }
+
+    private fun loadPendingAdvice(list: List<CardItem>) {
+        val pending = list.filter { it.status == "pending" && !adviceRequested.contains(it.id) }
+        if (pending.isEmpty()) return
+        pending.forEach { adviceRequested.add(it.id) }
+        executor.execute {
+            pending.forEach { card ->
+                try {
+                    val res = api.orderPurchaseAdvice(card.orderId, card.id)
+                    val advice = res.optJSONObject("advice") ?: return@forEach
+                    runOnUiThread { if (!destroyed) purchaseAdviceByCard[card.id] = advice }
+                } catch (_: Exception) {
+                    // 购买建议为增强能力：失败不阻塞卡片确认主流程
+                }
+            }
+        }
     }
 
     private fun detectNewNotifications(initial: Boolean) {
@@ -677,13 +715,294 @@ class MainActivity : ComponentActivity() {
     internal fun loadDailyBrief() {
         executor.execute {
             try {
-                val res = api.dailyBrief()
+                val res = api.aiStandup(false)
                 val brief = res.optJSONObject("brief")
                 runOnUiThread {
-                    if (!destroyed && brief != null) dailyBrief = brief
+                    if (!destroyed) {
+                        standup = res
+                        if (brief != null) dailyBrief = brief
+                    }
                 }
             } catch (_: Exception) {
-                // 简报为增强能力，失败静默
+                // 站会/简报为增强能力，失败静默
+            }
+        }
+    }
+
+    internal fun submitStandupReply(text: String) {
+        val clean = text.trim()
+        if (clean.isEmpty() || standupReplyBusy) return
+        standupReplyBusy = true
+        executor.execute {
+            try {
+                val res = api.standupReply(clean)
+                val result = res.optJSONObject("result")
+                runOnUiThread {
+                    if (destroyed) return@runOnUiThread
+                    standupReplyBusy = false
+                    standupReplyResult = result
+                    standupReplyInput = ""
+                    loadDailyBrief()
+                    refreshData(true)
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    if (destroyed) return@runOnUiThread
+                    standupReplyBusy = false
+                    toast(messageOf(e))
+                }
+            }
+        }
+    }
+
+    internal fun confirmStandupProposal(sessionId: String, proposalId: String) {
+        executor.execute {
+            try {
+                val res = api.agentConfirmProposal(sessionId, proposalId)
+                runOnUiThread {
+                    if (destroyed) return@runOnUiThread
+                    toast(res.optString("summary", "已确认执行").ifEmpty { "已确认执行" })
+                    loadDailyBrief()
+                    refreshData(true)
+                }
+            } catch (e: Exception) {
+                runOnUiThread { if (!destroyed) toast(messageOf(e)) }
+            }
+        }
+    }
+
+    internal fun rejectStandupProposal(sessionId: String, proposalId: String) {
+        executor.execute {
+            try {
+                val res = api.agentRejectProposal(sessionId, proposalId)
+                runOnUiThread {
+                    if (destroyed) return@runOnUiThread
+                    toast(res.optString("summary", "已忽略该方案").ifEmpty { "已忽略该方案" })
+                    loadDailyBrief()
+                }
+            } catch (e: Exception) {
+                runOnUiThread { if (!destroyed) toast(messageOf(e)) }
+            }
+        }
+    }
+
+    internal fun openStrategy(order: OrderItem) {
+        strategyOrder = order
+        strategyPlan = null
+        strategyError = ""
+        strategyLoading = true
+        executor.execute {
+            try {
+                val res = api.orderStrategyPlan(order.id)
+                val plan = res.optJSONObject("plan")
+                runOnUiThread {
+                    if (destroyed) return@runOnUiThread
+                    strategyLoading = false
+                    strategyPlan = plan
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    if (destroyed) return@runOnUiThread
+                    strategyLoading = false
+                    strategyError = messageOf(e)
+                }
+            }
+        }
+    }
+
+    private fun reloadStrategyAndRefresh() {
+        val order = strategyOrder ?: return
+        executor.execute {
+            try {
+                val res = api.orderStrategyPlan(order.id)
+                runOnUiThread { if (!destroyed) strategyPlan = res.optJSONObject("plan") }
+            } catch (_: Exception) {
+                // 忽略刷新失败
+            }
+        }
+        loadDailyBrief()
+        refreshData(true)
+    }
+
+    internal fun applyStrategyOption(optionId: String) {
+        val order = strategyOrder ?: return
+        if (strategyBusyId.isNotEmpty()) return
+        strategyBusyId = "option:$optionId"
+        executor.execute {
+            try {
+                val res = api.applyStrategyOption(order.id, optionId)
+                runOnUiThread {
+                    if (destroyed) return@runOnUiThread
+                    strategyBusyId = ""
+                    val count = res.optJSONObject("changes")?.length() ?: 0
+                    toast("已按策略放宽改单（$count 项变更）")
+                    reloadStrategyAndRefresh()
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    if (destroyed) return@runOnUiThread
+                    strategyBusyId = ""
+                    strategyError = messageOf(e)
+                }
+            }
+        }
+    }
+
+    internal fun acceptStrategyProposalFlow(orderId: Long, proposalId: Long, fromSheet: Boolean) {
+        if (strategyBusyId.isNotEmpty()) return
+        strategyBusyId = "proposal:$proposalId"
+        executor.execute {
+            try {
+                val res = api.acceptStrategyProposal(orderId, proposalId)
+                runOnUiThread {
+                    if (destroyed) return@runOnUiThread
+                    strategyBusyId = ""
+                    val count = res.optJSONObject("changes")?.length() ?: 0
+                    toast("已按建议改单（$count 项变更）")
+                    if (fromSheet) reloadStrategyAndRefresh() else {
+                        loadDailyBrief()
+                        refreshData(true)
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    if (destroyed) return@runOnUiThread
+                    strategyBusyId = ""
+                    if (fromSheet) strategyError = messageOf(e) else toast(messageOf(e))
+                }
+            }
+        }
+    }
+
+    internal fun rejectStrategyProposalFlow(orderId: Long, proposalId: Long, fromSheet: Boolean) {
+        if (strategyBusyId.isNotEmpty()) return
+        strategyBusyId = "proposal:$proposalId"
+        executor.execute {
+            try {
+                api.rejectStrategyProposal(orderId, proposalId)
+                runOnUiThread {
+                    if (destroyed) return@runOnUiThread
+                    strategyBusyId = ""
+                    toast("已忽略该策略建议，委托条件未改动")
+                    if (fromSheet) reloadStrategyAndRefresh() else loadDailyBrief()
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    if (destroyed) return@runOnUiThread
+                    strategyBusyId = ""
+                    if (fromSheet) strategyError = messageOf(e) else toast(messageOf(e))
+                }
+            }
+        }
+    }
+
+    internal fun toggleAutonomy(order: OrderItem) {
+        val next = if (order.aiAutonomy == "assist") "advise" else "assist"
+        val tip = if (next == "assist") {
+            "开启「助手代办」后，AI 可自动整理比价摘要、写搭子消息草稿、付款后补充清单项（均可撤销）；改单和付款仍需你确认。确定开启吗？"
+        } else {
+            "关闭后 AI 只提醒与建议，不再自动做可逆小事。确定关闭吗？"
+        }
+        confirmDialog = ConfirmDialogState(
+            title = "AI 分级授权",
+            message = tip,
+            positive = "确定"
+        ) {
+            executor.execute {
+                try {
+                    api.updateOrderAutonomy(order.id, next)
+                    runOnUiThread {
+                        if (destroyed) return@runOnUiThread
+                        toast(if (next == "assist") "已开启 AI 助手代办（可逆小事，可撤销）" else "已关闭 AI 助手代办，仅提醒与建议")
+                        refreshData(true)
+                    }
+                } catch (e: Exception) {
+                    runOnUiThread { if (!destroyed) toast(messageOf(e)) }
+                }
+            }
+        }
+    }
+
+    internal fun loadAiHub() {
+        aiHubLoading = true
+        aiHubError = ""
+        executor.execute {
+            try {
+                val weekly = api.weeklyRecap()
+                val actionsRes = api.aiActions(30)
+                val logsRes = api.watchLogs(40)
+                val actions = ArrayList<JSONObject>()
+                actionsRes.optJSONArray("actions")?.let { arr ->
+                    for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { actions.add(it) }
+                }
+                val logs = ArrayList<JSONObject>()
+                logsRes.optJSONArray("logs")?.let { arr ->
+                    for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { logs.add(it) }
+                }
+                runOnUiThread {
+                    if (destroyed) return@runOnUiThread
+                    aiHubLoading = false
+                    weeklyReview = weekly
+                    aiActionsList = actions
+                    aiLogsList = logs
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    if (destroyed) return@runOnUiThread
+                    aiHubLoading = false
+                    aiHubError = messageOf(e)
+                }
+            }
+        }
+    }
+
+    internal fun openAiHub() {
+        aiHubOpen = true
+        loadAiHub()
+    }
+
+    internal fun undoAiAction(actionId: Long) {
+        if (aiHubBusyId.isNotEmpty()) return
+        aiHubBusyId = "action:$actionId"
+        executor.execute {
+            try {
+                val res = api.undoAiAction(actionId)
+                val removed = res.optInt("removed_items", 0)
+                runOnUiThread {
+                    if (destroyed) return@runOnUiThread
+                    aiHubBusyId = ""
+                    toast(if (removed > 0) "已撤销，并移除 $removed 条清单项" else "已撤销该小代办")
+                    loadAiHub()
+                    refreshData(true)
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    if (destroyed) return@runOnUiThread
+                    aiHubBusyId = ""
+                    toast(messageOf(e))
+                }
+            }
+        }
+    }
+
+    internal fun resolveObservation(obsId: String, accept: Boolean) {
+        if (aiHubBusyId.isNotEmpty()) return
+        aiHubBusyId = "obs:$obsId"
+        executor.execute {
+            try {
+                if (accept) api.acceptPreferenceObservation(obsId) else api.dismissPreferenceObservation(obsId)
+                runOnUiThread {
+                    if (destroyed) return@runOnUiThread
+                    aiHubBusyId = ""
+                    toast(if (accept) "已采纳为默认偏好" else "已忽略这条偏好线索")
+                    loadAiHub()
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    if (destroyed) return@runOnUiThread
+                    aiHubBusyId = ""
+                    toast(messageOf(e))
+                }
             }
         }
     }
@@ -701,6 +1020,7 @@ class MainActivity : ComponentActivity() {
                     if (brief != null) {
                         dailyBrief = brief
                         toast("已生成今日守候简报")
+                        loadDailyBrief()
                     } else {
                         toast(res.optString("message", "当前没有进行中的委托"))
                     }
@@ -2738,6 +3058,19 @@ class MainActivity : ComponentActivity() {
         remindersByOrder.clear()
         trendsByOrder.clear()
         dailyBrief = null
+        standup = null
+        standupReplyResult = null
+        standupReplyInput = ""
+        strategyOrder = null
+        strategyPlan = null
+        strategyError = ""
+        strategyBusyId = ""
+        aiHubOpen = false
+        weeklyReview = null
+        aiActionsList = emptyList()
+        aiLogsList = emptyList()
+        purchaseAdviceByCard.clear()
+        adviceRequested.clear()
         expandedReceiptOrderId = null
         expandedTrendOrderId = null
         shareData = null

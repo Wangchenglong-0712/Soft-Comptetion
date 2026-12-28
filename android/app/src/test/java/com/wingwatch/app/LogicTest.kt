@@ -101,6 +101,12 @@ class LogicTest {
     }
 
     @Test
+    fun createOrderFormDefaultsToAssistAutonomyAndAllowsAdvise() {
+        assertEquals("assist", CreateOrderForm().aiAutonomy)
+        assertEquals("advise", CreateOrderForm(aiAutonomy = "advise").aiAutonomy)
+    }
+
+    @Test
     fun normalizeServerUrlRequiresHttpsForPublicHosts() {
         assertEquals(
             "https://wingwatch.example.com",

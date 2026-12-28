@@ -429,6 +429,26 @@ internal fun MainActivity.CreateOrderSheet() {
             WwCheckRow(f.priorityHigh, { createForm = createForm.copy(priorityHigh = it) }, "高优先级巡检（更短轮询间隔，适合限时/稀缺票；临近出发会自动加快）")
         }
 
+        FormBlock("AI 分级授权") {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                WwButton(
+                    if (f.aiAutonomy == "assist") "✓ 助手代办可逆小事" else "助手代办可逆小事",
+                    onClick = { createForm = createForm.copy(aiAutonomy = "assist") },
+                    modifier = Modifier.weight(1f),
+                    kind = if (f.aiAutonomy == "assist") WwButtonKind.PRIMARY else WwButtonKind.GHOST,
+                    small = true
+                )
+                WwButton(
+                    if (f.aiAutonomy == "advise") "✓ 只提醒与建议" else "只提醒与建议",
+                    onClick = { createForm = createForm.copy(aiAutonomy = "advise") },
+                    modifier = Modifier.weight(1f),
+                    kind = if (f.aiAutonomy == "advise") WwButtonKind.PRIMARY else WwButtonKind.GHOST,
+                    small = true
+                )
+            }
+            FormHint("「助手代办」只允许 AI 自动整理比价摘要、写搭子消息草稿、付款后按天气补充出行清单项，均可一键撤销；改单、确认决策卡、付款始终必须由你本人操作。")
+        }
+
         Surface(color = WwPrimarySoft, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
             Column(Modifier.padding(11.dp)) {
                 Text("将按以下条件盯守", fontSize = 12.sp, color = WwTextSecondary)

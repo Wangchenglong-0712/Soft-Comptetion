@@ -71,7 +71,8 @@ internal fun parseOrderItem(o: JSONObject): OrderItem {
         legProgressText = legProgressText,
         hasBookedLegs = hasBookedLegs,
         payment = parsePaymentInfo(o.optJSONObject("payment")),
-        createdAtLocal = o.optStringOrEmpty("created_at_local")
+        createdAtLocal = o.optStringOrEmpty("created_at_local"),
+        aiAutonomy = o.optStringOrEmpty("ai_autonomy").ifEmpty { "advise" }
     )
 }
 

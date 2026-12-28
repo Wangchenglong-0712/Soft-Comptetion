@@ -294,6 +294,7 @@ internal fun buildCreateSpec(f: CreateOrderForm): JSONObject {
         .put("alternatives", JSONArray())
         .put("raw_text", "")
         .put("parse_mode", "rules")
+        .put("ai_autonomy", if (f.aiAutonomy == "advise") "advise" else "assist")
     if (validUntil != null) spec.put("valid_until", validUntil)
     return spec
 }

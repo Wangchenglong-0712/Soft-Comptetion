@@ -273,6 +273,7 @@ private fun MainActivity.MainScreen() {
                 item { TripBanner(tripBanner) }
             }
             item { DailyBriefCard() }
+            item { StandupExtras() }
             if (pendingCards.isNotEmpty()) {
                 items(pendingCards, key = { "card-${it.id}" }) { card ->
                     DecisionCardView(card)
@@ -402,6 +403,7 @@ private fun MainActivity.MainHeader() {
             horizontalArrangement = Arrangement.spacedBy(14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            WwLinkButton("AI 值守室", onClick = { openAiHub() }, color = WwTextSecondary, fontSize = 12.5.sp)
             WwLinkButton("使用手册", onClick = { openManual() }, color = WwTextSecondary, fontSize = 12.5.sp)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 WwLinkButton("✨ AI 智能体", onClick = { openAgent() }, color = WwTextSecondary, fontSize = 12.5.sp)
@@ -751,6 +753,7 @@ private fun MainActivity.DecisionCardView(card: CardItem) {
                     card.alternatives.forEach { a -> Text("· $a", fontSize = 12.5.sp, color = WwTextSecondary, lineHeight = 18.sp) }
                 }
             }
+            PurchaseAdviceBlock(card)
             if (actionable) {
                 Spacer(Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -919,13 +922,20 @@ private fun MainActivity.OrderCard(order: OrderItem, finished: Boolean) {
         ) {
             Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text(
-                        order.target,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = WwTextPrimary.copy(alpha = if (finished) 0.72f else 1f),
-                        maxLines = 1
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            order.target,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = WwTextPrimary.copy(alpha = if (finished) 0.72f else 1f),
+                            maxLines = 1,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (!finished && order.aiAutonomy == "assist") {
+                            Spacer(Modifier.width(4.dp))
+                            WwPill("AI 代办可逆小事", WwPrimarySoft, WwPrimary)
+                        }
+                    }
                     Spacer(Modifier.height(2.dp))
                     Text(orderMeta(order), fontSize = 12.5.sp, color = WwTextMuted, lineHeight = 17.sp)
                     if (order.legProgressText.isNotEmpty()) {
@@ -954,6 +964,8 @@ private fun MainActivity.OrderCard(order: OrderItem, finished: Boolean) {
                     )
                 }
                 if (canFareProbe) WwLinkButton("AI 模拟下单核价", onClick = { openFareProbe(order) })
+                if (isFlight) WwLinkButton("AI 策略师", onClick = { openStrategy(order) })
+                if (canEdit) WwLinkButton(if (order.aiAutonomy == "assist") "AI 代办：开" else "AI 代办：关", onClick = { toggleAutonomy(order) })
                 if (isFlight) WwLinkButton("Pareto 备选", onClick = { openAlternatives(order) })
                 if (isFlight) WwLinkButton("等待体检", onClick = { openInsight(order) })
                 if (isFlight) WwLinkButton("未命中诊断", onClick = { openDiagnostics(order) })
