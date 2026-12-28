@@ -239,6 +239,8 @@ class AgentService:
         workflow: str | None = None,
         channel: str = "api",
         allow_cloud: bool = True,
+        on_delta=None,
+        on_delta_reset=None,
     ) -> dict:
         if not self._enabled:
             raise AgentError("AI 智能体未启用")
@@ -333,6 +335,8 @@ class AgentService:
                     user_text=clean,
                     tools=tools,
                     state=state,
+                    on_delta=on_delta,
+                    on_delta_reset=on_delta_reset,
                 )
                 if not str(result.get("reply") or "").strip():
                     raise LLMError("智能体模型未返回有效答复")

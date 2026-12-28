@@ -312,6 +312,37 @@ def test_ai_quota_blocks_cloud_calls_and_local_calls_do_not_count(user_client, r
     assert "adoption_rate" in stats
 
 
+def test_ai_quota_guard_reserves_atomically_and_releases(runtime, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from app.services.ai_quota import AIQuotaExceeded, AIQuotaGuard
+
+    monkeypatch.setattr(runtime.settings, "ai_daily_cloud_call_limit", 2)
+    guard = AIQuotaGuard(runtime.ai_audit, runtime.settings)
+    successes: list[str] = []
+    failures = 0
+
+    def _try_reserve() -> str | None:
+        try:
+            return guard.reserve("u_atomic")
+        except AIQuotaExceeded:
+            return None
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(lambda _: _try_reserve(), range(8)))
+    successes = [token for token in results if token]
+    failures = sum(1 for token in results if token is None)
+    assert len(successes) == 2 and failures == 6
+    assert guard.pending_count("u_atomic") == 2
+    assert guard.has_capacity("u_atomic") is False
+    guard.release(successes[0])
+    assert guard.pending_count("u_atomic") == 1
+    assert guard.has_capacity("u_atomic") is True
+    # 已释放名额可被下一次原子预留使用
+    assert guard.reserve("u_atomic") is not None
+    assert guard.has_capacity("u_atomic") is False
+
+
 def test_ai_offline_eval_set_passes_on_local_runtime(runtime):
     result = evaluate_runtime(runtime)
     assert result["total"] >= 55

@@ -54,6 +54,83 @@ def _post_with_retry(
     raise last_exc or LLMError("LLM 调用重试失败")
 
 
+def _send_stream_with_retry(
+    http: httpx.Client,
+    url: str,
+    *,
+    json_body: dict,
+    headers: dict,
+    max_retries: int = 1,
+    backoff_seconds: float = 0.3,
+) -> httpx.Response:
+    """流式请求的建连/状态码重试；返回已打开、需调用方 close() 的响应。"""
+    attempts = max(0, int(max_retries)) + 1
+    last_exc: Exception | None = None
+    for attempt in range(attempts):
+        request = http.build_request("POST", url, json=json_body, headers=headers)
+        try:
+            response = http.send(request, stream=True)
+        except httpx.HTTPError as exc:
+            last_exc = exc
+            if attempt >= attempts - 1:
+                raise
+            time.sleep(backoff_seconds * (0.5 + random.random() * 0.5) * (2**attempt))
+            continue
+        if response.status_code in _RETRYABLE_STATUS and attempt < attempts - 1:
+            response.close()
+            last_exc = LLMError(f"HTTP {response.status_code}")
+            time.sleep(backoff_seconds * (0.5 + random.random() * 0.5) * (2**attempt))
+            continue
+        if response.status_code >= 400:
+            try:
+                response.read()
+                response.raise_for_status()
+            finally:
+                response.close()
+        return response
+    raise last_exc or LLMError("LLM 流式调用重试失败")
+
+
+def _normalize_tool_response(data: dict) -> dict:
+    choice = data["choices"][0]
+    message = choice["message"]
+    content = message.get("content") or ""
+    if isinstance(content, list):
+        content = "".join(str(item.get("text", "")) for item in content if isinstance(item, dict))
+    tool_calls: list[dict] = []
+    for index, call in enumerate(message.get("tool_calls") or []):
+        if not isinstance(call, dict):
+            continue
+        function = call.get("function") or {}
+        name = str(function.get("name") or "").strip()
+        if not name:
+            continue
+        raw_args = function.get("arguments")
+        if isinstance(raw_args, str):
+            try:
+                parsed_args = json.loads(raw_args) if raw_args.strip() else {}
+            except ValueError:
+                parsed_args = {}
+            if not isinstance(parsed_args, dict):
+                parsed_args = {}
+        elif isinstance(raw_args, dict):
+            parsed_args = raw_args
+        else:
+            parsed_args = {}
+        tool_calls.append(
+            {
+                "id": str(call.get("id") or f"call_{index}"),
+                "name": name,
+                "arguments": parsed_args,
+            }
+        )
+    return {
+        "content": str(content),
+        "tool_calls": tool_calls,
+        "finish_reason": str(choice.get("finish_reason") or ""),
+    }
+
+
 class DeepSeekClient:
     def __init__(
         self,
@@ -109,16 +186,129 @@ class DeepSeekClient:
         """向后兼容旧调用：同 chat_json。"""
         return self.chat_json(system_prompt, user_prompt)
 
+    def _chat_with_tools_stream(
+        self,
+        *,
+        url: str,
+        payload: dict,
+        headers: dict,
+        on_delta,
+    ) -> dict:
+        """真正的流式 function calling：逐块解析 SSE，内容 token 立即回调 on_delta。"""
+        stream_payload = {**payload, "stream": True}
+        response: httpx.Response | None = None
+        content_parts: list[str] = []
+        tool_parts: dict[int, dict] = {}
+        finish_reason = ""
+        try:
+            response = _send_stream_with_retry(
+                self._http,
+                url,
+                json_body=stream_payload,
+                headers=headers,
+                max_retries=int(getattr(self._settings, "deepseek_max_retries", 1) or 0),
+                backoff_seconds=float(getattr(self._settings, "deepseek_backoff_seconds", 0.3) or 0.0),
+            )
+            content_type = str(response.headers.get("content-type") or "").lower()
+            if "text/event-stream" not in content_type:
+                # 部分代理/测试桩忽略 stream=True 仍返回整包 JSON：兼容处理并一次性回调
+                data = response.json()
+                normalized = _normalize_tool_response(data)
+                if normalized["content"]:
+                    on_delta(normalized["content"])
+                return normalized
+            for raw_line in response.iter_lines():
+                line = raw_line.decode("utf-8", errors="replace") if isinstance(raw_line, bytes) else str(raw_line)
+                if not line.startswith("data:"):
+                    continue
+                data_text = line[5:].strip()
+                if not data_text or data_text == "[DONE]":
+                    continue
+                try:
+                    chunk = json.loads(data_text)
+                except ValueError:
+                    continue
+                choices = chunk.get("choices") or []
+                if not choices or not isinstance(choices[0], dict):
+                    continue
+                choice = choices[0]
+                if choice.get("finish_reason"):
+                    finish_reason = str(choice.get("finish_reason") or "")
+                delta = choice.get("delta") or {}
+                if not isinstance(delta, dict):
+                    delta = {}
+                content_delta = delta.get("content")
+                if isinstance(content_delta, list):
+                    content_delta = "".join(
+                        str(item.get("text", "")) for item in content_delta if isinstance(item, dict)
+                    )
+                if isinstance(content_delta, str) and content_delta:
+                    content_parts.append(content_delta)
+                    on_delta(content_delta)
+                for call_delta in delta.get("tool_calls") or []:
+                    if not isinstance(call_delta, dict):
+                        continue
+                    try:
+                        index = int(call_delta.get("index", 0))
+                    except (TypeError, ValueError):
+                        index = 0
+                    entry = tool_parts.setdefault(index, {"id": "", "name": "", "arguments": ""})
+                    if call_delta.get("id"):
+                        entry["id"] = str(call_delta["id"])
+                    function = call_delta.get("function") or {}
+                    if not isinstance(function, dict):
+                        continue
+                    name = str(function.get("name") or "").strip()
+                    if name and not entry["name"]:
+                        entry["name"] = name
+                    args_delta = function.get("arguments")
+                    if isinstance(args_delta, str):
+                        entry["arguments"] += args_delta
+                    elif isinstance(args_delta, dict):
+                        entry["arguments"] += json.dumps(args_delta, ensure_ascii=False)
+        except (httpx.HTTPError, KeyError, TypeError, ValueError, IndexError, LLMError) as exc:
+            raise LLMError(f"LLM 流式工具调用失败: {exc}") from exc
+        finally:
+            if response is not None:
+                response.close()
+        tool_calls: list[dict] = []
+        for index in sorted(tool_parts):
+            entry = tool_parts[index]
+            raw_args = str(entry.get("arguments") or "").strip()
+            try:
+                parsed_args = json.loads(raw_args) if raw_args else {}
+            except ValueError:
+                parsed_args = {}
+            if not isinstance(parsed_args, dict):
+                parsed_args = {}
+            name = str(entry.get("name") or "").strip()
+            if not name:
+                continue
+            tool_calls.append(
+                {
+                    "id": str(entry.get("id") or f"call_{index}"),
+                    "name": name,
+                    "arguments": parsed_args,
+                }
+            )
+        return {
+            "content": "".join(content_parts),
+            "tool_calls": tool_calls,
+            "finish_reason": finish_reason,
+        }
+
     def chat_with_tools(
         self,
         messages: list[dict],
         tools: list[dict] | None = None,
         *,
         temperature: float = 0.1,
+        on_delta=None,
     ) -> dict:
         """OpenAI 兼容 function calling：支持多轮 tool 消息，返回内容与工具调用。
 
         返回 ``{"content": str, "tool_calls": [{"id", "name", "arguments": dict}], "finish_reason": str}``。
+        传入 ``on_delta`` 时走真正的 SSE 流式解析，文本 token 通过回调实时推送。
         测试通过注入 ``httpx.MockTransport`` 客户端，绝不发起真实网络请求。
         """
         url = f"{self._base_url}/chat/completions"
@@ -133,6 +323,10 @@ class DeepSeekClient:
         if tools:
             payload["tools"] = tools
             payload["tool_choice"] = "auto"
+        if callable(on_delta):
+            return self._chat_with_tools_stream(
+                url=url, payload=payload, headers=headers, on_delta=on_delta
+            )
         try:
             response = _post_with_retry(
                 self._http,
@@ -142,47 +336,8 @@ class DeepSeekClient:
                 max_retries=int(getattr(self._settings, "deepseek_max_retries", 1) or 0),
                 backoff_seconds=float(getattr(self._settings, "deepseek_backoff_seconds", 0.3) or 0.0),
             )
-            data = response.json()
-            choice = data["choices"][0]
-            message = choice["message"]
-            content = message.get("content") or ""
-            if isinstance(content, list):
-                content = "".join(
-                    str(item.get("text", "")) for item in content if isinstance(item, dict)
-                )
-            tool_calls: list[dict] = []
-            for index, call in enumerate(message.get("tool_calls") or []):
-                if not isinstance(call, dict):
-                    continue
-                function = call.get("function") or {}
-                name = str(function.get("name") or "").strip()
-                if not name:
-                    continue
-                raw_args = function.get("arguments")
-                if isinstance(raw_args, str):
-                    try:
-                        parsed_args = json.loads(raw_args) if raw_args.strip() else {}
-                    except ValueError:
-                        parsed_args = {}
-                    if not isinstance(parsed_args, dict):
-                        parsed_args = {}
-                elif isinstance(raw_args, dict):
-                    parsed_args = raw_args
-                else:
-                    parsed_args = {}
-                tool_calls.append(
-                    {
-                        "id": str(call.get("id") or f"call_{index}"),
-                        "name": name,
-                        "arguments": parsed_args,
-                    }
-                )
-            return {
-                "content": str(content),
-                "tool_calls": tool_calls,
-                "finish_reason": str(choice.get("finish_reason") or ""),
-            }
-        except (httpx.HTTPError, KeyError, TypeError, ValueError, IndexError, LLMError) as exc:
+            return _normalize_tool_response(response.json())
+        except (httpx.HTTPError, KeyError, TypeError, ValueError, IndexError, LLMError, AttributeError) as exc:
             raise LLMError(f"LLM 工具调用失败: {exc}") from exc
 
 

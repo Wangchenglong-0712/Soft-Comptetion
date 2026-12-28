@@ -149,7 +149,7 @@ C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\load_probe.py --base-url htt
 C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\load_probe.py --base-url http://127.0.0.1:8000 --duration-seconds 259200 --concurrency 10 --output data\soak_72h.json
 ```
 
-- **测试基线**：后端 **648 项**零网络 pytest（83 个测试文件；LLM/天气/Webhook/公开数据源全 MockTransport，业务库全内存 SQLite）+ 前端 **42 项** Node 单元测试（含核心组件 SSR 渲染测试）+ 浏览器 E2E（管理员登录/真实委托详情/搜索/通知队列、用户迁移/恢复码轮换/智能体/**手机视口真实用户 Pareto 备选/仅本地 AI 开关/Web Push 入口/旧 `/demo` 链接回退 `/u`**）。行覆盖率门禁：后端 app ≥ 80%，前端 utils ≥ 80%。
+- **测试基线**：后端 **651 项**零网络 pytest（83 个测试文件；LLM/天气/Webhook/公开数据源全 MockTransport，业务库全内存 SQLite）+ 前端 **42 项** Node 单元测试（含核心组件 SSR 渲染测试）+ 浏览器 E2E（管理员登录/真实委托详情/搜索/通知队列、用户迁移/恢复码轮换/智能体/**手机视口真实用户 Pareto 备选/仅本地 AI 开关/Web Push 入口/旧 `/demo` 链接回退 `/u`**）。行覆盖率门禁：后端 app ≥ 80%，前端 utils ≥ 80%。
 - **公开数据源回归**：`backend/tests/test_public_data.py` 覆盖各免 Key 客户端解析/缓存/TTL/失败降级/双源回退/路径与坐标校验、统一情报聚合、API 权限与率限、行程规划/决策卡/出行提醒集成及机场参考数据同步脚本；真实网络探活由管理员按需调用 `/api/intel/*`（不纳入 CI 零网络测试）。
 - **AI 实效与真实快照回测**：守候日报云端叙述的数字事实护栏支持千分位/小数/全角数字规范化并补齐完整事实载荷（有效期、待付款数量、委托总数等），降低格式差异导致的误降级；被拒绝时在 AI 审计记录 `unexpected_numbers` 便于排查。新增只读脚本 `scripts/forecast_backtest_report.py`，基于真实 SQLite 价格快照汇总 walk-forward 回测（方向准确率/MAE/MAPE/Brier/校准分箱），样本不足的委托单独计数且不进入加权指标；AI 能力分层、评测口径与不宣称边界见 [`docs/AI能力矩阵与边界.md`](docs/AI能力矩阵与边界.md)。
 - **离线 AI 评测与文档一致性**：`scripts/eval_ai.py` 固定脱敏用例集 **v3**（开发集 31 + 独立留出集 15 + 红队集 15，共 61 条；意图 19 / 规则解析 8 / 回复护栏 11 / 提示注入 14 / 本地智能体 9），按 `development / heldout / redteam` 分桶汇报，默认全部分桶 100%；提示注入/越权承诺/低置信澄清/口语化解析均有红队与留出用例；`scripts/check_docs.py` 校验迁移版本、测试基线、新功能口径并拒绝陈旧计数；`scripts/sync_local_model.py` 同步前后端端侧模型权重；管理端 AI 运营面板新增**方案确认率/拒绝率/澄清追问次数**（真实用户反馈回流指标）。
@@ -188,7 +188,7 @@ C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\load_probe.py --base-url htt
 ## 目录与文档
 
 ```
-backend/     FastAPI 后端：engines / api / services / models / data（机场离线数据）/ tests（648 项）/ scripts（迁移、冒烟、备份、备份演练、审计锚点、AI 评测、真实快照回测、提案反馈导出、Python 依赖审计、端侧模型同步、参考数据同步、TOTP/VAPID 工具、训练、探活、压测、lint、密钥扫描、覆盖率）/ requirements.lock
+backend/     FastAPI 后端：engines / api / services / models / data（机场离线数据）/ tests（651 项）/ scripts（迁移、冒烟、备份、备份演练、审计锚点、AI 评测、真实快照回测、提案反馈导出、Python 依赖审计、端侧模型同步、参考数据同步、TOTP/VAPID 工具、训练、探活、压测、lint、密钥扫描、覆盖率）/ requirements.lock
 frontend/    Vue3 + Vite 双端：views（UserView/AdminView）、composables（useDataCenter）、components（NewOrderSheet/DiagnosticsSheet/DailyBriefCard/ShareSheet/InsightSheet/TripPlanSheet/TravelIntelSheet/ForecastSheet/FareProbeSheet/AlternativesSheet/AgentChatSheet/UserDataSheet 等）、utils（order/options/voice/push/localIntent/sse/dataCenter）、ai（本地意图模型权重模块）、tests、scripts（e2e/lint）
 android/     纯原生 Android 客户端 Gradle 工程（Kotlin + Jetpack Compose + Material 3；app/src/main/java/...）；本地 Gradle/SDK 在 tools/（不入库）
 docs/        项目计划书 / 设计方案（历史稿）/ 智能体架构 / 工程化说明 / 演示与验收 / 隐私说明 / 一页纸介绍 / APK打包说明 / 真机测试报告

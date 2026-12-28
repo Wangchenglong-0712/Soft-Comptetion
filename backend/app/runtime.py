@@ -30,6 +30,7 @@ from app.services.agent_service import AgentService
 from app.services.agent_tools import AgentToolDeps
 from app.services.ai_assistant import AIAssistantService
 from app.services.ai_audit import AIAuditService
+from app.services.ai_quota import AIQuotaGuard
 from app.services.ai_policy import AIPolicyService
 from app.services.admin_audit import AdminAuditService
 from app.services.audit_chain import AuditChainService, configure_audit_hmac_key
@@ -117,6 +118,7 @@ class Runtime:
     injector: DemoInjector
     # ---- AI+ 能力服务（P1/P2） ----
     ai_audit: AIAuditService
+    ai_quota: AIQuotaGuard
     local_ai: LocalAIEngine
     assistant: AIAssistantService
     preferences: PreferenceMemoryService
@@ -496,6 +498,7 @@ def build_runtime(
     # ---------- AI+ 能力装配（P1/P2）：云端不可用时自动降级本地模型/规则 ----------
     local_ai = LocalAIEngine(enabled=settings.local_ai_enabled)
     ai_audit = AIAuditService(session_factory, enabled=settings.ai_audit_enabled)
+    ai_quota = AIQuotaGuard(ai_audit, settings)
     ai_policy = AIPolicyService(session_factory)
     # AI 模拟下单核价智能体：只读打开官方下单页观察费用；登录/验证码不绕过，必要时 AI/规则估算
     fare_probe = FareProbeAgent(
@@ -506,6 +509,7 @@ def build_runtime(
         audit=ai_audit,
         fee_rule=fee_rule,
         ai_policy=ai_policy,
+        ai_quota=ai_quota,
     )
     payment_proof = PaymentProofService(
         session_factory,
@@ -624,6 +628,7 @@ def build_runtime(
         executor=executor,
         ws_notifier=ws_notifier,
         flight_poller=real_flight_poller,
+        ai_quota=ai_quota,
     )
 
     interaction_adapters = AdapterRegistry(
@@ -666,6 +671,7 @@ def build_runtime(
         scalper=scalper,
         injector=injector,
         ai_audit=ai_audit,
+        ai_quota=ai_quota,
         local_ai=local_ai,
         assistant=assistant,
         preferences=preferences,

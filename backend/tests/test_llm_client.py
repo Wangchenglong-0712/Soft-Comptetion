@@ -65,3 +65,38 @@ def test_missing_choices_raises_llm_error():
     client, _ = make_client(handler)
     with pytest.raises(LLMError):
         client.parse_json("sys", "user")
+
+
+def test_chat_with_tools_streams_sse_deltas_and_accumulates_tool_calls():
+    sse_lines = [
+        'data: {"choices":[{"delta":{"content":"正在"}}]}',
+        'data: {"choices":[{"delta":{"content":"查询"}}]}',
+        'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"get_order","arguments":"{\\"order_id\\":"}}]}}]}',
+        'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":" 7}"}}]},"finish_reason":"tool_calls"}]}',
+        "data: [DONE]",
+    ]
+    sse = "\n\n".join(sse_lines) + "\n\n"
+    captured = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(request)
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream; charset=utf-8"},
+            content=sse.encode("utf-8"),
+        )
+
+    client, _ = make_client(handler)
+    parts: list[str] = []
+    result = client.chat_with_tools(
+        [{"role": "user", "content": "hi"}],
+        [{"type": "function", "function": {"name": "get_order"}}],
+        on_delta=parts.append,
+    )
+    assert parts == ["正在", "查询"]
+    assert result["content"] == "正在查询"
+    assert result["tool_calls"] == [
+        {"id": "call_1", "name": "get_order", "arguments": {"order_id": 7}}
+    ]
+    assert result["finish_reason"] == "tool_calls"
+    assert json.loads(captured[0].content)["stream"] is True

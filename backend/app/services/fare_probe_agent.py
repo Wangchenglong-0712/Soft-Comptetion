@@ -428,6 +428,7 @@ class FareProbeAgent:
         audit: AIAuditService | None = None,
         fee_rule: FlightFeeRule | None = None,
         ai_policy=None,
+        ai_quota=None,
         now_fn=None,
     ) -> None:
         self._settings = settings
@@ -437,6 +438,7 @@ class FareProbeAgent:
         self._llm = llm
         self._audit = audit
         self._ai_policy = ai_policy
+        self._ai_quota = ai_quota
         self._now_fn = now_fn or shanghai_now
         self._page_probe = CheckoutPageProbe(settings, http=http)
         self._cache: dict[str, tuple[float, dict]] = {}
@@ -451,12 +453,16 @@ class FareProbeAgent:
 
     def _cloud_quota_available(self, user_id: str | None) -> bool:
         """巡检自动核价也要遵守每日云端 AI 配额；超限时仅走本地规则。"""
-        if not user_id or self._audit is None:
+        if not user_id:
             return True
         limit = int(getattr(self._settings, "ai_daily_cloud_call_limit", 0) or 0)
         if limit <= 0:
             return True
         try:
+            if self._ai_quota is not None:
+                return bool(self._ai_quota.has_capacity(user_id))
+            if self._audit is None:
+                return True
             return self._audit.count_cloud_today(user_id) < limit
         except Exception:  # noqa: BLE001  # 计数失败时保守关闭云端调用
             return False

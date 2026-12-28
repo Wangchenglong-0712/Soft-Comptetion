@@ -1,4 +1,4 @@
-"""AI+ 路由：状态 / 一句话与多模态草稿 / AI 调用审计（管理端与用户端）。"""
+﻿"""AI+ 路由：状态 / 一句话与多模态草稿 / AI 调用审计（管理端与用户端）。"""
 
 from __future__ import annotations
 
@@ -115,7 +115,7 @@ def ai_draft(
                 detail="需要用户凭证（X-User-Id / X-User-Secret）或管理员口令",
             )
         user_id = auth.user_id
-    enforce_ai_quota(rt, user_id)
+    enforce_ai_quota(rt, user_id, request)
     result = rt.assistant.draft(
         text=text,
         image_b64=image_b64,
@@ -213,7 +213,7 @@ def generate_daily_brief(
     """用户端：立即生成/刷新今日守候简报（只读生成，不推送、不改单）。"""
     target = _brief_target_user(auth, user_id)
     enforce_rate_limit(request, rt, "llm", limit=rt.settings.llm_rate_limit_per_minute)
-    enforce_ai_quota(rt, target)
+    enforce_ai_quota(rt, target, request)
     brief = rt.daily_brief.generate_for_user(target, force=True, persist=True, push=False)
     if brief is None:
         return {

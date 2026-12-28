@@ -147,6 +147,18 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
         return response
 
     @app.middleware("http")
+    async def release_ai_quota_slots(request, call_next):
+        """请求结束释放本次 AI 配额预留（成功/失败/异常都释放）。"""
+        try:
+            return await call_next(request)
+        finally:
+            rt_now = getattr(app.state, "runtime", None)
+            tokens = getattr(request.state, "ai_quota_tokens", None) or []
+            if rt_now is not None:
+                for token in tokens:
+                    rt_now.ai_quota.release(token)
+
+    @app.middleware("http")
     async def enforce_https(request, call_next):
         """REQUIRE_HTTPS=true 时拒绝明文 HTTP 请求（可信代理的 X-Forwarded-Proto=https 放行）。"""
         rt_now = getattr(app.state, "runtime", None)

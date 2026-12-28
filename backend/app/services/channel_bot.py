@@ -205,6 +205,7 @@ class ChannelBotService:
         executor=None,
         ws_notifier=None,
         flight_poller=None,
+        ai_quota=None,
         now_fn=None,
     ) -> None:
         self._session_factory = session_factory
@@ -217,6 +218,7 @@ class ChannelBotService:
         self._executor = executor
         self._ws_notifier = ws_notifier
         self._flight_poller = flight_poller
+        self._ai_quota = ai_quota
         self._now_fn = now_fn or now_utc
         # 飞书事件重试去重：同一 event_id 只处理一次（内存有界，重启后由飞书重试兜底）
         self._seen_events: OrderedDict[str, float] = OrderedDict()
@@ -517,9 +519,13 @@ class ChannelBotService:
     def _cloud_quota_available(self, user_id: str) -> bool:
         """飞书通道同样遵守每用户每日云端 AI 配额；超限时禁用云端、走本地降级。"""
         limit = int(getattr(self._settings, "ai_daily_cloud_call_limit", 0) or 0)
-        if limit <= 0 or self._audit is None:
+        if limit <= 0:
             return True
         try:
+            if self._ai_quota is not None:
+                return bool(self._ai_quota.has_capacity(user_id))
+            if self._audit is None:
+                return True
             return self._audit.count_cloud_today(user_id) < limit
         except Exception:  # noqa: BLE001  # 计数失败保守关闭云端
             return False

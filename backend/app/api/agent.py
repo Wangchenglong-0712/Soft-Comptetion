@@ -1,4 +1,4 @@
-"""AI 智能体路由：能力目录 / 多轮运行 / 会话记忆 / 待确认方案（human-in-the-loop）。"""
+﻿"""AI 智能体路由：能力目录 / 多轮运行 / 会话记忆 / 待确认方案（human-in-the-loop）。"""
 
 from __future__ import annotations
 
@@ -84,7 +84,7 @@ def agent_run(
     user_id = _resolve_agent_user(rt, auth, body.user_id)
     enforce_rate_limit(request, rt, "llm", limit=rt.settings.llm_rate_limit_per_minute)
     if not auth.is_admin:
-        enforce_ai_quota(rt, user_id)
+        enforce_ai_quota(rt, user_id, request)
     try:
         return rt.agent.run(
             user_id=user_id,
@@ -125,39 +125,61 @@ def agent_run_stream(
     user_id = _resolve_agent_user(rt, auth, body.user_id)
     enforce_rate_limit(request, rt, "llm", limit=rt.settings.llm_rate_limit_per_minute)
     if not auth.is_admin:
-        enforce_ai_quota(rt, user_id)
+        enforce_ai_quota(rt, user_id, request)
 
     def generate():
         yield _sse("status", {"stage": "start", "message": "智能体正在规划并调用工具…"})
-        results: queue.Queue = queue.Queue(maxsize=1)
+        events: queue.Queue = queue.Queue()
+        streamed_parts: list[str] = []
+
+        def _emit_delta(text: str) -> None:
+            if not text:
+                return
+            streamed_parts.append(text)
+            events.put(("delta", text))
+
+        def _emit_reset() -> None:
+            if streamed_parts:
+                streamed_parts.clear()
+                events.put(("delta_reset", None))
 
         def _worker() -> None:
             try:
-                results.put(
+                events.put(
                     (
-                        "ok",
+                        "done",
                         rt.agent.run(
                             user_id=user_id,
                             text=body.text,
                             session_id=body.session_id,
                             workflow=body.workflow,
                             channel="api",
+                            on_delta=_emit_delta,
+                            on_delta_reset=_emit_reset,
                         ),
                     )
                 )
             except Exception as exc:  # noqa: BLE001  # 在线程内交回生成器处理
-                results.put(("err", exc))
+                events.put(("err", exc))
 
         threading.Thread(target=_worker, name="ww-agent-sse", daemon=True).start()
         while True:
             try:
-                kind, payload = results.get(timeout=2.0)
-                break
+                kind, payload = events.get(timeout=2.0)
             except queue.Empty:
                 yield _sse(
                     "status",
                     {"stage": "running", "message": "仍在执行工具调用/生成答复，请稍候…"},
                 )
+                continue
+            if kind == "delta":
+                # 真正的 LLM token 流式增量
+                yield _sse("delta", {"text": payload})
+                continue
+            if kind == "delta_reset":
+                yield _sse("delta_reset", {"reason": "intermediate_tool_call"})
+                continue
+            break
         if kind == "err":
             exc = payload
             status = 404 if isinstance(exc, AgentNotFoundError) else (
@@ -171,8 +193,17 @@ def agent_run_stream(
                 yield _sse("step", {"step": step})
         meta = {key: value for key, value in result.items() if key != "reply"}
         yield _sse("meta", meta)
-        for chunk in _reply_chunks(str(result.get("reply") or "")):
-            yield _sse("delta", {"text": chunk})
+        reply = str(result.get("reply") or "")
+        streamed_text = "".join(streamed_parts).strip()
+        if streamed_text and streamed_text == reply.strip():
+            # 云端正流式增量已与最终答复一致：无需重复推送
+            pass
+        else:
+            if streamed_parts:
+                # 云端正流式内容因工具/降级被替换：先让前端清空临时文本
+                yield _sse("delta_reset", {"reason": "final_sync"})
+            for chunk in _reply_chunks(reply):
+                yield _sse("delta", {"text": chunk})
         yield _sse("done", result)
 
     return StreamingResponse(

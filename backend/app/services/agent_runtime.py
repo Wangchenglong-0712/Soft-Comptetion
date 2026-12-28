@@ -196,8 +196,14 @@ class AgentEngine:
         user_text: str,
         tools: dict[str, AgentTool],
         state: AgentRunState,
+        on_delta=None,
+        on_delta_reset=None,
     ) -> dict:
-        """运行云端 LLM 工具调用循环。失败抛出 ``LLMError`` 由上层降级。"""
+        """运行云端 LLM 工具调用循环。失败抛出 ``LLMError`` 由上层降级。
+
+        传入 on_delta 时启用真正的 LLM token 流式回调；若某轮流式输出了中间文本
+        但最终决定调用工具，会通过 on_delta_reset 通知上游清空该段临时文本。
+        """
         conversation: list[dict] = [{"role": "system", "content": system_prompt}]
         for item in history:
             role = item.get("role")
@@ -207,10 +213,13 @@ class AgentEngine:
         conversation.append({"role": "user", "content": user_text})
         schemas = [tool.schema() for tool in tools.values()]
 
+        stream_kwargs = {"on_delta": on_delta} if callable(on_delta) else {}
         for _ in range(self._max_steps):
-            response = llm.chat_with_tools(conversation, schemas)
+            response = llm.chat_with_tools(conversation, schemas, **stream_kwargs)
             content = str(response.get("content") or "").strip()
             calls = response.get("tool_calls") or []
+            if calls and content and callable(on_delta_reset):
+                on_delta_reset()
             if not calls:
                 if not content:
                     raise LLMError("智能体模型返回空响应")
@@ -310,7 +319,7 @@ class AgentEngine:
             }
         )
         try:
-            final = llm.chat_with_tools(conversation, [])
+            final = llm.chat_with_tools(conversation, [], **stream_kwargs)
             content = str(final.get("content") or "").strip()
         except LLMError:
             content = ""

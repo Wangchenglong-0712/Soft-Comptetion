@@ -17,6 +17,7 @@ from app.enums import OrderCategory, OrderStatus
 from app.models import DelegationOrder
 from app.runtime import Runtime
 from app.services.admin_auth import admin_actor_for_token
+from app.services.ai_quota import AIQuotaExceeded
 from app.services.client_ip import resolve_client_ip
 
 logger = logging.getLogger(__name__)
@@ -104,13 +105,20 @@ def get_auth(
     return AuthContext()
 
 
-def enforce_ai_quota(rt: Runtime, user_id: str | None) -> None:
-    """单用户每日云端 AI 调用上限（成本护栏）；超限返回 429 并提示改用本地能力。"""
+def enforce_ai_quota(rt: Runtime, user_id: str | None, request: Request | None = None) -> None:
+    """单用户每日云端 AI 调用上限（成本护栏 + 原子预留）；超限返回 429。
+
+    携带 request 时把预留 token 记在 request.state，由响应中间件统一释放；
+    仅本地 AI 策略下不占用云端配额。
+    """
     limit = int(getattr(rt.settings, "ai_daily_cloud_call_limit", 0) or 0)
     if limit <= 0 or not user_id:
         return
-    used = rt.ai_audit.count_cloud_today(user_id)
-    if used >= limit:
+    if not rt.ai_policy.cloud_allowed(user_id):
+        return
+    try:
+        token = rt.ai_quota.reserve(user_id)
+    except AIQuotaExceeded as exc:
         raise HTTPException(
             status_code=429,
             detail=(
@@ -118,7 +126,13 @@ def enforce_ai_quota(rt: Runtime, user_id: str | None) -> None:
                 "可开启「仅本地 AI」继续离线使用，或明日再试"
             ),
             headers={"Retry-After": "3600"},
-        )
+        ) from exc
+    if token and request is not None:
+        tokens = getattr(request.state, "ai_quota_tokens", None)
+        if tokens is None:
+            tokens = []
+            request.state.ai_quota_tokens = tokens
+        tokens.append(token)
 
 
 def enforce_rate_limit(

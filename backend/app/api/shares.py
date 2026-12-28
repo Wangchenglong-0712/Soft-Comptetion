@@ -1,4 +1,4 @@
-"""家庭/搭子共享委托路由（P2-3）：邀请码、成员偏好、共识应用与决策卡投票。"""
+﻿"""家庭/搭子共享委托路由（P2-3）：邀请码、成员偏好、共识应用与决策卡投票。"""
 
 from __future__ import annotations
 
@@ -96,7 +96,7 @@ def mediate_order_share(
     order = load_owned_order(rt, order_id, auth)
     viewer = None if auth.is_admin else _require_user(auth)
     enforce_rate_limit(request, rt, "llm", limit=rt.settings.llm_rate_limit_per_minute)
-    enforce_ai_quota(rt, order.user_id)
+    enforce_ai_quota(rt, order.user_id, request)
     try:
         mediation = rt.share_mediator.mediate(
             order_id=order_id, viewer_user_id=viewer, is_admin=auth.is_admin
@@ -116,7 +116,7 @@ def mediate_share(
     """AI 搭子协调员（共享成员/发起人/管理员均可）：基于成员偏好与投票给出协调建议。"""
     viewer = None if auth.is_admin else _require_user(auth)
     enforce_rate_limit(request, rt, "llm", limit=rt.settings.llm_rate_limit_per_minute)
-    enforce_ai_quota(rt, viewer)
+    enforce_ai_quota(rt, viewer, request)
     try:
         mediation = rt.share_mediator.mediate(
             code=code, viewer_user_id=viewer, is_admin=auth.is_admin

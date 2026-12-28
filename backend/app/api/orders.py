@@ -1,4 +1,4 @@
-"""委托单 REST 路由：解析 / 创建 / 列表 / 生效 / 终止 / 回执 / 日历。
+﻿"""委托单 REST 路由：解析 / 创建 / 列表 / 生效 / 终止 / 回执 / 日历。
 
 权限：管理员口令可跨用户操作；普通用户须凭 X-User-Id + X-User-Secret 访问自己的委托单。
 """
@@ -181,7 +181,7 @@ def parse_order(
                 detail="需要用户凭证（X-User-Id / X-User-Secret）或管理员口令",
             )
         user_id = auth.user_id
-        enforce_ai_quota(rt, user_id)
+        enforce_ai_quota(rt, user_id, request)
         allow_cloud = rt.ai_policy.cloud_allowed(user_id)
     enforce_rate_limit(request, rt, "llm", limit=rt.settings.llm_rate_limit_per_minute)
     spec = rt.parser.parse(body.text, allow_cloud=allow_cloud)
@@ -342,7 +342,7 @@ def update_order(
             reply = "已按所选条件更新委托"
             parse_mode = "structured"
     else:
-        enforce_ai_quota(rt, order.user_id)
+        enforce_ai_quota(rt, order.user_id, request)
         ctx = {
             "target": order.target,
             "category": order.category.value,
@@ -429,7 +429,7 @@ def analyze_payment_proof(
         raise HTTPException(status_code=422, detail="图片 base64 格式不正确") from exc
     if len(decoded) > rt.settings.ai_max_image_bytes:
         raise HTTPException(status_code=413, detail="图片过大，请压缩后再试")
-    enforce_ai_quota(rt, order.user_id)
+    enforce_ai_quota(rt, order.user_id, request)
     try:
         result = rt.payment_proof.analyze(
             order_id=order.id,
@@ -759,7 +759,7 @@ def order_decision_explain(
     """AI 决策解释：结合预测校准、等待体检、决策卡与偏好事实，给出买/等/确认依据与风险。"""
     order = load_owned_order(rt, order_id, auth)
     enforce_rate_limit(request, rt, "llm", limit=rt.settings.llm_rate_limit_per_minute)
-    enforce_ai_quota(rt, order.user_id)
+    enforce_ai_quota(rt, order.user_id, request)
     try:
         result = rt.explain.explain(order_id, card_id=card_id, user_id=order.user_id)
     except LookupError as exc:
@@ -782,7 +782,7 @@ def probe_order_fare(
     enforce_rate_limit(
         request, rt, "fare_probe", limit=rt.settings.fare_probe_rate_limit_per_minute
     )
-    enforce_ai_quota(rt, order.user_id)
+    enforce_ai_quota(rt, order.user_id, request)
     try:
         probe = rt.fare_probe.probe_order(
             order_id,
@@ -808,13 +808,14 @@ class TripPlanRequest(BaseModel):
 @router.post("/{order_id}/trip-plan")
 def create_trip_plan(
     order_id: int,
+    request: Request,
     body: TripPlanRequest | None = None,
     auth: AuthContext = Depends(get_auth),
     rt: Runtime = Depends(get_runtime),
 ) -> dict:
     """多模态 AI 行程规划：订单事实 + 天气 + 地图距离 + 可选截图/备注。"""
     order = load_owned_order(rt, order_id, auth)
-    enforce_ai_quota(rt, order.user_id)
+    enforce_ai_quota(rt, order.user_id, request)
     body = body or TripPlanRequest()
     image_b64 = body.image_base64.strip() if body.image_base64 else None
     media_type = body.image_media_type.strip().lower()

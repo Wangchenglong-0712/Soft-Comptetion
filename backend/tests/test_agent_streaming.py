@@ -59,6 +59,34 @@ def test_agent_stream_emits_status_steps_meta_deltas_and_done(user_client):
     assert done2["session_id"] == done["session_id"]
 
 
+def test_agent_stream_forwards_real_llm_token_deltas(user_client, runtime):
+    class StreamLLM:
+        model = "fake-stream-llm"
+
+        def chat_with_tools(self, messages, tools=None, temperature=0.1, on_delta=None):
+            assert callable(on_delta)
+            for part in ("你好", "，我是", "望航"):
+                on_delta(part)
+            return {
+                "content": "你好，我是望航",
+                "tool_calls": [],
+                "finish_reason": "stop",
+            }
+
+    runtime.agent._llm = StreamLLM()  # noqa: SLF001
+    _reg, headers = _register(user_client)
+    res = user_client.post(
+        "/api/agent/run/stream", json={"text": "你好"}, headers=headers
+    )
+    assert res.status_code == 200, res.text
+    events = _parse_sse(res.text)
+    delta_events = [data["text"] for event, data in events if event == "delta"]
+    assert delta_events == ["你好", "，我是", "望航"]
+    assert "".join(delta_events) == events[-1][1]["reply"]
+    assert events[-1][1]["mode"] == "cloud"
+    assert "delta_reset" not in [event for event, _ in events]
+
+
 def test_agent_stream_requires_auth_and_reports_errors_as_sse(user_client):
     assert user_client.post("/api/agent/run/stream", json={"text": "我的委托"}).status_code == 401
     _reg, headers = _register(user_client)

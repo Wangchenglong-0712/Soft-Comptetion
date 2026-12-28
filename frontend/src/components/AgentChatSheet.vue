@@ -465,6 +465,9 @@ async function send() {
         } else if (event === 'delta') {
           msg.text += String((data && data.text) || '')
           scrollToBottom()
+        } else if (event === 'delta_reset') {
+          // 流式临时文本（如工具调用前的思考文本）被最终答复替换：清空后继续接收真实增量
+          msg.text = ''
         } else if (event === 'done') {
           msg.text = data.reply || msg.text
           msg.meta = {
