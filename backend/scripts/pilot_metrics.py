@@ -77,6 +77,37 @@ def collect_metrics(db_path: Path) -> dict:
         ai_by_mode = _table_counts(conn, "ai_invocations", "mode")
         ai_total = sum(ai_by_mode.values())
         ai_adopted = _scalar(conn, "SELECT COUNT(*) FROM ai_invocations WHERE adopted = 1")
+        ai_prompt_tokens = _scalar(
+            conn, "SELECT COALESCE(SUM(prompt_tokens), 0) FROM ai_invocations"
+        )
+        ai_completion_tokens = _scalar(
+            conn, "SELECT COALESCE(SUM(completion_tokens), 0) FROM ai_invocations"
+        )
+        ai_total_tokens = _scalar(
+            conn, "SELECT COALESCE(SUM(total_tokens), 0) FROM ai_invocations"
+        )
+        paid_total = 0
+        paid_quantity = 0
+        try:
+            for row in conn.execute(
+                "SELECT detail FROM receipts WHERE action = 'payment_confirmed'"
+            ).fetchall():
+                try:
+                    detail = json.loads(row[0] or "{}")
+                except (TypeError, ValueError):
+                    continue
+                if not isinstance(detail, dict):
+                    continue
+                quantity = detail.get("quantity")
+                if isinstance(quantity, (int, float)) and not isinstance(quantity, bool):
+                    paid_quantity += max(0, int(quantity))
+                paid = detail.get("paid_amount")
+                if paid is None:
+                    paid = detail.get("total_price")
+                if isinstance(paid, (int, float)) and not isinstance(paid, bool):
+                    paid_total += max(0, int(paid))
+        except sqlite3.Error:
+            pass
         snapshot_rows = _scalar(conn, "SELECT COUNT(*) FROM flight_price_snapshots")
         snapshot_days = _scalar(
             conn,
@@ -91,6 +122,19 @@ def collect_metrics(db_path: Path) -> dict:
         channel_ok = int(channel_by_ok.get("1", channel_by_ok.get("true", 0)))
     finally:
         conn.close()
+
+    prompt_price = float(os.environ.get("AI_PRICE_PROMPT_PER_MTOK") or 0.0)
+    completion_price = float(os.environ.get("AI_PRICE_COMPLETION_PER_MTOK") or 0.0)
+    cost_configured = prompt_price > 0 or completion_price > 0
+    estimated_cost = (
+        round(
+            (ai_prompt_tokens * prompt_price + ai_completion_tokens * completion_price)
+            / 1_000_000,
+            6,
+        )
+        if cost_configured
+        else None
+    )
 
     return {
         "database": str(db_path),
@@ -128,12 +172,27 @@ def collect_metrics(db_path: Path) -> dict:
             "by_mode": ai_by_mode,
             "adopted": ai_adopted,
             "adoption_rate": round(ai_adopted / ai_total, 4) if ai_total else None,
+            "tokens": {
+                "prompt_tokens": ai_prompt_tokens,
+                "completion_tokens": ai_completion_tokens,
+                "total_tokens": ai_total_tokens,
+            },
+            "cost_pricing_configured": cost_configured,
+            "estimated_cost_usd": estimated_cost,
+            "cost_note": (
+                "未配置 AI_PRICE_PROMPT_PER_MTOK / AI_PRICE_COMPLETION_PER_MTOK 时只统计 token，不估算金额"
+            ),
         },
         "real_price_history": {
             "price_snapshot_rows": snapshot_rows,
             "price_snapshot_days": snapshot_days,
             "offer_snapshot_rows": offer_rows,
             "payment_confirmed_receipts": payment_confirmed,
+            "paid_total": paid_total,
+            "paid_quantity": paid_quantity,
+            "savings_note": (
+                "节省金额口径见 GET /api/me/wait-recap 或主库脚本；本脚本只汇总实付金额与张数，不编造参考价"
+            ),
         },
         "honest_note": (
             "本报告只统计真实数据库记录；演示数据或离线构造用例不计入真实用户/回测效果。"

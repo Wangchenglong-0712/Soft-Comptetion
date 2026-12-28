@@ -2,7 +2,14 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+
+from sqlalchemy import create_engine
+
 from app.config import Settings
+from app.db import init_db
+from app.enums import OrderCategory, OrderStatus, ReceiptAction
+from app.models import AIInvocation, DelegationOrder, Receipt
 from app.services.agent_runtime import AgentEngine, AgentRunState, AgentTool
 from app.services.ai_audit import AIAuditService
 from app.services.ai_quota import AIQuotaExceeded, AIQuotaGuard
@@ -216,6 +223,73 @@ def test_agent_engine_run_cloud_sums_usage_across_steps():
     )
     assert result["reply"] == "完成"
     assert state.usage == {"prompt_tokens": 30, "completion_tokens": 7, "total_tokens": 37}
+
+
+def test_pilot_metrics_includes_tokens_and_paid_totals(tmp_path, monkeypatch):
+    from scripts.pilot_metrics import collect_metrics
+
+    db_path = tmp_path / "pilot.db"
+    engine = create_engine(f"sqlite:///{db_path.as_posix()}")
+    try:
+        init_db(engine)
+        from sqlalchemy.orm import sessionmaker
+
+        factory = sessionmaker(bind=engine, expire_on_commit=False)
+        now = datetime(2026, 12, 20, 2, 0, 0)
+        with factory.begin() as session:
+            order = DelegationOrder(
+                user_id="u_pilot",
+                target="福州-成都机票",
+                category=OrderCategory.FLIGHT,
+                conditions={"route": "福州-成都", "date": "2027-02-14"},
+                quantity=2,
+                valid_until=now,
+                status=OrderStatus.EXECUTED,
+                created_at=now,
+                updated_at=now,
+            )
+            session.add(order)
+            session.flush()
+            session.add(
+                AIInvocation(
+                    user_id="u_pilot",
+                    purpose="agent_run",
+                    provider="deepseek",
+                    model="deepseek-chat",
+                    mode="cloud",
+                    prompt_tokens=100,
+                    completion_tokens=50,
+                    total_tokens=150,
+                )
+            )
+            session.add(
+                Receipt(
+                    order_id=order.id,
+                    action=ReceiptAction.PAYMENT_CONFIRMED,
+                    detail={"quantity": 2, "total_price": 1600, "paid_amount": 1560},
+                )
+            )
+            session.add(
+                Receipt(
+                    order_id=order.id,
+                    action=ReceiptAction.PAYMENT_CONFIRMED,
+                    detail={"quantity": 1, "total_price": 700, "paid_amount": None},
+                )
+            )
+    finally:
+        engine.dispose()
+    monkeypatch.setenv("AI_PRICE_PROMPT_PER_MTOK", "2")
+    monkeypatch.setenv("AI_PRICE_COMPLETION_PER_MTOK", "8")
+    metrics = collect_metrics(db_path)
+    assert metrics["ai"]["tokens"] == {
+        "prompt_tokens": 100,
+        "completion_tokens": 50,
+        "total_tokens": 150,
+    }
+    assert metrics["ai"]["cost_pricing_configured"] is True
+    assert metrics["ai"]["estimated_cost_usd"] == round((100 * 2 + 50 * 8) / 1_000_000, 6)
+    assert metrics["real_price_history"]["paid_total"] == 2260
+    assert metrics["real_price_history"]["paid_quantity"] == 3
 
 
 def test_agent_engine_cloud_failure_keeps_usage_collected_so_far():

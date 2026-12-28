@@ -34,6 +34,7 @@ REQUIRED_DOCS = [
     REPO_ROOT / "docs" / "隐私说明.md",
     REPO_ROOT / "docs" / "一页纸介绍.md",
     REPO_ROOT / "docs" / "智能体架构.md",
+    REPO_ROOT / "docs" / "评审速览.md",
     REPO_ROOT / "backend" / ".env.example",
 ]
 
@@ -96,6 +97,10 @@ REQUIRED_TERMS: dict[str, list[str]] = {
     "智能体架构.md": [
         "AI_DAILY_CLOUD_CALL_LIMIT", "eval_ai", "离线评测", "护栏",
         "ww-ai-eval-v3", "proposal_feedback", "heldout", "export_ai_feedback",
+    ],
+    "评审速览.md": [
+        "等待成绩单", "0024_ai_token_usage", "pilot_metrics", "86 个测试文件",
+        "明确边界", "不代付",
     ],
 }
 
@@ -220,6 +225,18 @@ def run_checks() -> list[str]:
         for path in REQUIRED_DOCS
         if path.exists()
     }
+    # 真实场景验证证据目录：只校验模板/隐私说明存在且不包含伪造数据声明；不要求放入真实数据
+    evidence_readme = REPO_ROOT / "docs" / "evidence" / "README.md"
+    if not evidence_readme.exists():
+        errors.append("缺少文档: docs/evidence/README.md")
+    else:
+        evidence_text = evidence_readme.read_text(encoding="utf-8-sig")
+        for term in ("不要提交", "pilot_sessions_template.csv", "pilot_metrics.py"):
+            if term not in evidence_text:
+                errors.append(f"docs/evidence/README.md: 缺少关键内容「{term}」")
+        template = REPO_ROOT / "docs" / "evidence" / "pilot_sessions_template.csv"
+        if not template.exists():
+            errors.append("缺少模板: docs/evidence/pilot_sessions_template.csv")
     # 主要口径文档必须写当前测试基线与最新迁移版本
     for name in ("README.md", "环境说明.txt", "项目计划书.md", "工程化说明.md", "演示与验收.md", "一页纸介绍.md"):
         text = texts.get(name, "")
