@@ -401,6 +401,8 @@ export const api = {
     if (patch && Object.keys(patch).length) body.patch = patch
     return request(`/orders/${id}/update`, userOpt({ method: 'POST', body }))
   },
+  updateOrderAutonomy: (id, aiAutonomy) =>
+    request(`/orders/${id}/autonomy`, userOpt({ method: 'PATCH', body: { ai_autonomy: aiAutonomy } })),
   refreshOrderPrice: (id) => request(`/orders/${id}/refresh`, userOpt({ method: 'POST' })),
   orderInsights: (id, days) =>
     request(`/orders/${id}/insights${days ? `?days=${days}` : ''}`, userOpt()),
@@ -487,6 +489,49 @@ export const api = {
   aiDraft: (payload) => request('/ai/draft', userOpt({ method: 'POST', body: payload })),
   dailyBrief: () => request('/ai/daily-brief', userOpt()),
   generateDailyBrief: () => request('/ai/daily-brief/generate', userOpt({ method: 'POST' })),
+  // ---- AI 主理值守：站会 / 值守日志 / 策略师 / 购买顾问 / 可逆小代办 / 周复盘 ----
+  aiStandup: (generate = false) =>
+    request(`/ai/standup${generate ? '?generate=true' : ''}`, userOpt()),
+  standupReply: (text) =>
+    request('/ai/standup/reply', userOpt({ method: 'POST', body: { text } })),
+  watchLogs: ({ orderId = null, action = '', limit = 30 } = {}) => {
+    const params = new URLSearchParams()
+    if (orderId) params.set('order_id', String(orderId))
+    if (action) params.set('action', action)
+    params.set('limit', String(limit))
+    return request(`/ai/watch/logs?${params.toString()}`, userOpt())
+  },
+  watchRun: (orderId = null) =>
+    request('/ai/watch/run', userOpt({ method: 'POST', body: orderId ? { order_id: orderId } : {} })),
+  watchRoom: () => request('/ai/watch/room'),
+  orderStrategyPlan: (id) => request(`/orders/${id}/strategy-plan`, userOpt()),
+  orderStrategyProposals: (id, status = '') =>
+    request(`/orders/${id}/strategy/proposals${status ? `?status=${q(status)}` : ''}`, userOpt()),
+  createStrategyProposal: (id) =>
+    request(`/orders/${id}/strategy/proposals`, userOpt({ method: 'POST' })),
+  applyStrategyOption: (id, optionId) =>
+    request(`/orders/${id}/strategy/plan/apply`, userOpt({ method: 'POST', body: { option_id: optionId } })),
+  acceptStrategyProposal: (id, proposalId) =>
+    request(`/orders/${id}/strategy/proposals/${proposalId}/accept`, userOpt({ method: 'POST' })),
+  rejectStrategyProposal: (id, proposalId) =>
+    request(`/orders/${id}/strategy/proposals/${proposalId}/reject`, userOpt({ method: 'POST' })),
+  orderPurchaseAdvice: (id, cardId = null) =>
+    request(`/orders/${id}/purchase-advice${cardId ? `?card_id=${cardId}` : ''}`, userOpt()),
+  aiActions: ({ orderId = null, status = '', limit = 30 } = {}) => {
+    const params = new URLSearchParams()
+    if (orderId) params.set('order_id', String(orderId))
+    if (status) params.set('status', status)
+    params.set('limit', String(limit))
+    return request(`/ai/actions?${params.toString()}`, userOpt())
+  },
+  undoAiAction: (actionId) =>
+    request(`/ai/actions/${actionId}/undo`, userOpt({ method: 'POST' })),
+  weeklyRecap: () => request('/me/wait-recap/weekly', userOpt()),
+  preferenceObservations: () => request('/me/preferences/observations', userOpt()),
+  acceptPreferenceObservation: (observationId) =>
+    request(`/me/preferences/observations/${q(observationId)}/accept`, userOpt({ method: 'POST' })),
+  dismissPreferenceObservation: (observationId) =>
+    request(`/me/preferences/observations/${q(observationId)}/dismiss`, userOpt({ method: 'POST' })),
   myAiInvocations: (limit = 30) => request(`/ai/me/invocations?limit=${limit}`, userOpt()),
   waitRecap: () => request('/me/wait-recap', userOpt()),
   aiInvocations: (limit = 50) => request(`/ai/invocations?limit=${limit}`),

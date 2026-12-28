@@ -376,6 +376,15 @@ const localIntentPreview = computed(() => {
       </label>
     </div>
 
+    <div class="form-block compact">
+      <div class="form-block-title">AI 分级授权</div>
+      <div class="seg">
+        <button type="button" :class="{ active: createForm.aiAutonomy !== 'advise' }" @click="createForm.aiAutonomy = 'assist'">助手代办可逆小事</button>
+        <button type="button" :class="{ active: createForm.aiAutonomy === 'advise' }" @click="createForm.aiAutonomy = 'advise'">只提醒与建议</button>
+      </div>
+      <p class="form-hint">「助手代办」只允许 AI 自动整理比价摘要、写搭子消息草稿、付款后按天气补充出行清单项，均可一键撤销；改单、确认决策卡、付款始终必须由你本人操作。</p>
+    </div>
+
     <div class="form-summary">
       <span>将按以下条件盯守</span>
       <b>{{ createSummary }}</b>

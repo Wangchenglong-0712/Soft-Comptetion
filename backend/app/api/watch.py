@@ -262,6 +262,31 @@ def list_strategy_proposals(
     )
 
 
+class StrategyOptionRequest(BaseModel):
+    option_id: str = Field(min_length=1, max_length=64)
+
+
+@router.post("/orders/{order_id}/strategy/plan/apply")
+def apply_strategy_plan_option(
+    order_id: int,
+    body: StrategyOptionRequest,
+    auth: AuthContext = Depends(get_auth),
+    rt: Runtime = Depends(get_runtime),
+) -> dict:
+    """用户在前端确认采纳策略师放宽阶梯中的某一项：服务端重算策略并走改单回执。"""
+    order = load_owned_order(rt, order_id, auth)
+    try:
+        return rt.watch_strategy.apply_option(
+            order_id, body.option_id, user_id=order.user_id
+        )
+    except StrategyError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except StrategyPermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
 @router.post("/orders/{order_id}/strategy/proposals")
 def create_strategy_proposal(
     order_id: int,

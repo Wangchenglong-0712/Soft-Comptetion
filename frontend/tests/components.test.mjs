@@ -482,6 +482,9 @@ test('NewOrderSheet renders the create-order dialog when mounted', async () => {
   assert.match(html, /role="dialog"/)
   assert.match(html, /aria-modal="true"/)
   assert.match(html, /新建蹲守/)
+  assert.match(html, /AI 分级授权/)
+  assert.match(html, /助手代办可逆小事/)
+  assert.match(html, /只提醒与建议/)
   assert.match(html, /就按这些条件，开始盯/)
   assert.match(html, /端侧模型离线预判/)
   assert.match(html, /ww-local-intent-v1/)
@@ -506,4 +509,187 @@ test('UserManualSheet documents the user-facing Feishu bot binding tutorial', as
   assert.match(html, /联系管理员/)
   assert.match(html, /解绑/)
   assert.doesNotMatch(html, /\.env|FEISHU_|api\/bots|backend\//)
+})
+
+test('StandupPanel renders brief, watch logs, strategy proposals and reply input', async () => {
+  const html = await renderComponent('StandupPanel.vue', {
+    standup: {
+      session_id: 'standup-abc',
+      disclaimer: 'AI 只给建议，关键操作需本人确认',
+      quick_prompts: ['把预算改成 900', '为什么还没蹲到'],
+      brief: {
+        headline: '今日守候简报 · 1 个进行中的委托',
+        summary: '福州-成都继续蹲守',
+        generated_at_local: '2026-12-28 08:30',
+        source: 'local_model',
+        suggestion: '保持预算',
+        orders: [{ order_id: 1, target: '福州-成都', status_label: '蹲守中', suggestion: '继续蹲守' }],
+        suggestions: ['保持当前条件继续蹲守'],
+      },
+      watch_logs: [{
+        id: 7,
+        action: 'strategy_proposal',
+        action_label: '策略建议',
+        summary: '连续 2 轮未命中，已生成策略调整建议：预算上浮 10%',
+        reason: '基于等待体检的历史 What-if 估算',
+        created_at_local: '12-28 20:00',
+        mode: 'local',
+      }],
+      strategy_proposals: [{
+        id: 3,
+        order_id: 1,
+        title: '建议：预算上浮 10%',
+        summary: '历史预计可命中 1 次',
+      }],
+      pending_proposals: [{
+        proposal_id: 'prop-1',
+        summary: '把预算改成 900',
+      }],
+    },
+  })
+  assert.match(html, /AI 值守站会/)
+  assert.match(html, /今日守候简报/)
+  assert.match(html, /AI 值守动态/)
+  assert.match(html, /策略建议/)
+  assert.match(html, /建议：预算上浮 10%/)
+  assert.match(html, /采纳改单/)
+  assert.match(html, /站会待确认方案/)
+  assert.match(html, /直接跟站会说话/)
+  assert.match(html, /把预算改成 900/)
+  assert.match(html, /关键操作需本人确认/)
+})
+
+test('StrategySheet renders strategy ladder, backups and pending proposals', async () => {
+  const html = await renderComponent('StrategySheet.vue', {
+    order: { id: 5, target: '福州-成都' },
+    plan: {
+      order_id: 5,
+      headline: '已为 #5 生成盯守策略',
+      summary: '近 14 天共 3 条历史候选，按当前条件预计可命中 0 次。',
+      generated_at_local: '2026-12-28 21:00',
+      source: 'local_model',
+      mode: 'local',
+      disclaimer: '策略建议基于历史估算，改单需本人确认',
+      primary: { route: '福州-成都', date: '2027-02-14', budget_max: 800, quantity: 1, ai_autonomy: 'assist' },
+      current: { candidate_count: 3, hits: 0 },
+      attribution_primary: [{ label: '超预算', count: 2 }],
+      relaxation_ladder: [{
+        id: 'budget_up_10',
+        title: '预算上浮 10%',
+        description: '预算 ¥800 → ¥880',
+        hits: 1,
+        delta_hits: 1,
+        latest_hit: { price: 850, date: '2027-02-14' },
+        patch: { budget_max: 880 },
+        apply_text: '预算改成 880',
+      }],
+      pending_proposals: [{
+        id: 9,
+        title: '建议：预算上浮 10%',
+        summary: '由 AI 值守回合生成',
+      }],
+      backups: [{ type: 'nearby_date', label: '邻近日期 2027-02-13', price: 650, delta_vs_base: -50, flight_no: 'MF2001' }],
+    },
+  })
+  assert.match(html, /AI 策略师/)
+  assert.match(html, /放宽阶梯/)
+  assert.match(html, /预算上浮 10%/)
+  assert.match(html, /历史预计命中 1 次/)
+  assert.match(html, /采纳这项放宽/)
+  assert.match(html, /AI 值守回合生成的待确认建议/)
+  assert.match(html, /历史备选对比/)
+  assert.match(html, /MF2001/)
+  assert.match(html, /不构成保证|不代表未来|改单需本人确认/)
+})
+
+test('AIHubSheet renders weekly review, observations, reversible actions and logs', async () => {
+  const html = await renderComponent('AIHubSheet.vue', {
+    weekly: {
+      period: { start_local: '2026-12-21', end_local: '2026-12-28', days: 7 },
+      activity: {
+        polls: 12,
+        cards: { total: 3, confirmed: 1, rejected: 1, expired: 1, pending: 0 },
+        confirm_rate: 0.3333,
+        payments_count: 1,
+        paid_total: 780,
+      },
+      ai_watch: { rounds: 8, by_action: { silent: 6, strategy_proposal: 1, notify: 1 } },
+      strategy_proposals: { pending: 1, accepted: 2, rejected: 1 },
+      auto_actions: { done: 2, undone: 1 },
+      all_time: { saved_total: 120 },
+      insights: ['本周主要卡在「超出预算」（2 次）：可打开等待体检'],
+      top_blockers: [{ outcome: 'over_budget', label: '超出预算', count: 2, advice: '可打开等待体检' }],
+      preference_observations: [{
+        id: 'obs-1',
+        status: 'pending',
+        title: '从改单中学到：预算改为「¥700 以内」',
+        summary: '你最近改单时把预算从 ¥800 改为 ¥700',
+      }],
+      disclaimer: '每周等待复盘为本地记录汇总，AI 不代付',
+    },
+    actions: [{
+      id: 11,
+      order_id: 5,
+      action_type: 'share_message_draft',
+      title: '已为 #5 写好搭子协调消息草稿',
+      summary: '草稿已生成，AI 不会自动发送消息',
+      payload: { text: '【望航】福州-成都出现 ¥780 报价' },
+      status: 'done',
+      created_at_local: '12-28 21:00',
+    }],
+    logs: [{
+      id: 21,
+      order_id: 5,
+      action: 'silent',
+      action_label: '静默观察',
+      summary: '暂不打扰：超出预算',
+      reason: '条件未变化',
+      trigger: 'poll',
+      mode: 'local',
+      created_at_local: '12-28 21:05',
+      detail: { source: 'local_model' },
+    }],
+  })
+  assert.match(html, /AI 值守室/)
+  assert.match(html, /每周等待复盘/)
+  assert.match(html, /本周未命中主因/)
+  assert.match(html, /AI 从你的改单行为学到的偏好线索/)
+  assert.match(html, /采纳为偏好/)
+  assert.match(html, /AI 可逆小代办/)
+  assert.match(html, /已为 #5 写好搭子协调消息草稿/)
+  assert.match(html, /复制草稿/)
+  assert.match(html, /撤销/)
+  assert.match(html, /AI 值守日志/)
+  assert.match(html, /暂不打扰：超出预算/)
+})
+
+test('DecisionCardItem renders AI purchase advisor when advice is provided', async () => {
+  const html = await renderComponent('DecisionCardItem.vue', {
+    card: {
+      id: 2,
+      title: '福州-成都：降价出现！',
+      price: 780,
+      quantity: 1,
+      reasons: ['低于预算'],
+      status: 'pending',
+      remaining_seconds: 300,
+    },
+    advice: {
+      recommendation: 'buy_now',
+      recommendation_label: '可考虑锁定（由你本人确认）',
+      summary: '已命中预算（¥780 × 1），时机判断：可考虑锁定',
+      reasons: ['低于预算'],
+      risks: ['决策卡有倒计时，超时自动释放'],
+      alternatives: [{ date: '2027-02-13', flight_no: 'MF2001', price: 650, delta_vs_card: -130 }],
+      source: 'cloud_llm',
+      mode: 'cloud',
+      disclaimer: '仅建议',
+    },
+  })
+  assert.match(html, /AI 购买顾问/)
+  assert.match(html, /可考虑锁定（由你本人确认）/)
+  assert.match(html, /MF2001/)
+  assert.match(html, /较本卡 -¥130/)
+  assert.match(html, /云端 AI 叙述/)
+  assert.match(html, /注意：决策卡有倒计时/)
 })

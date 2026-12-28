@@ -276,6 +276,47 @@ def test_strategy_plan_and_adjustment_accept_reject_flow(user_client, runtime):
         assert rejected.json()["accepted"] is False
 
 
+def test_strategy_apply_option_updates_order_and_marks_adopted(user_client, runtime):
+    user_id, headers = _register_headers(user_client)
+    order = _create_flight_order(user_client, headers, budget=800)
+    order_id = order["id"]
+    _seed_offer(runtime, price=850, flight_no="CA1001")
+    plan = user_client.get(f"/api/orders/{order_id}/strategy-plan", headers=headers).json()["plan"]
+    option = plan["relaxation_ladder"][0]
+    assert option["id"] == "budget_up_10"
+    applied = user_client.post(
+        f"/api/orders/{order_id}/strategy/plan/apply",
+        json={"option_id": option["id"]},
+        headers=headers,
+    )
+    assert applied.status_code == 200, applied.text
+    body = applied.json()
+    assert body["accepted"] is True
+    assert body["proposal"]["status"] == "accepted"
+    assert body["order"]["budget_max"] == 880
+    assert body["changes"]["budget_max"] == [800, 880]
+    invocations = runtime.ai_audit.list_invocations(user_id=user_id)["invocations"]
+    row = next(i for i in invocations if i["purpose"] == "strategy_adjustment")
+    assert row["adopted"] is True
+    # 重复采纳同一项已不在当前策略中 -> 409，不重复改单
+    again = user_client.post(
+        f"/api/orders/{order_id}/strategy/plan/apply",
+        json={"option_id": option["id"]},
+        headers=headers,
+    )
+    assert again.status_code == 409
+    # 非本人不可应用
+    _other, other_headers = _register_headers(user_client)
+    assert (
+        user_client.post(
+            f"/api/orders/{order_id}/strategy/plan/apply",
+            json={"option_id": "budget_up_5"},
+            headers=other_headers,
+        ).status_code
+        == 404
+    )
+
+
 def test_strategy_plan_cloud_narration_and_number_guardrail(runtime):
     now = now_utc()
     with runtime.session_factory.begin() as session:

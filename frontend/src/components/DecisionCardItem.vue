@@ -1,8 +1,26 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 
-const props = defineProps({ card: { type: Object, required: true } })
+const props = defineProps({
+  card: { type: Object, required: true },
+  advice: { type: Object, default: null },
+  adviceLoading: { type: Boolean, default: false },
+})
 const emit = defineEmits(['confirm', 'reject'])
+
+function deltaText(delta) {
+  const num = Number(delta || 0)
+  if (!Number.isFinite(num) || num === 0) return '同价'
+  return `${num > 0 ? '+' : '-'}¥${Math.abs(num)}`
+}
+
+const adviceSourceLabel = computed(() => {
+  const a = props.advice
+  if (!a) return ''
+  if (a.source === 'cloud_llm') return '云端 AI 叙述 · 事实数字已校验'
+  if (a.mode === 'fallback') return '本地统计建议（云端降级）'
+  return '本地统计建议 · 零云端调用'
+})
 
 const remaining = ref(props.card.remaining_seconds ?? 0)
 let timer = null
@@ -147,6 +165,24 @@ function diffText(c) {
       </ul>
     </div>
 
+    <div v-if="advice || adviceLoading" class="d-advisor" data-testid="purchase-advisor">
+      <div class="d-advisor-head">
+        <span class="d-advisor-title">✨ AI 购买顾问</span>
+        <span v-if="advice" class="d-advisor-rec">{{ advice.recommendation_label }}</span>
+      </div>
+      <div v-if="adviceLoading && !advice" class="d-advisor-muted">AI 正在结合时机预测与历史备选整理建议…</div>
+      <template v-else-if="advice">
+        <p class="d-advisor-summary">{{ advice.summary }}</p>
+        <ul v-if="advice.alternatives && advice.alternatives.length" class="d-advisor-alts">
+          <li v-for="(alt, idx) in advice.alternatives" :key="idx">
+            历史备选：{{ alt.date }} · {{ alt.flight_no }} ¥{{ alt.price }}<template v-if="alt.delta_vs_card != null">（较本卡 {{ deltaText(alt.delta_vs_card) }}）</template>
+          </li>
+        </ul>
+        <p v-if="advice.risks && advice.risks.length" class="d-advisor-risk">注意：{{ advice.risks[0] }}</p>
+        <p class="d-advisor-meta">{{ adviceSourceLabel }} · 仅作建议，确认与付款由你本人操作</p>
+      </template>
+    </div>
+
     <div v-if="actionable" class="d-actions">
       <button class="btn ghost" @click="emit('reject', card)">不要了</button>
       <button class="btn green grow" @click="emit('confirm', card)">同意购买，去飞猪下单 →</button>
@@ -273,6 +309,21 @@ function diffText(c) {
   line-height: 1.55;
   word-break: break-word;
 }
+.d-advisor {
+  margin-top: 10px;
+  border: 1px solid #dbe6ff;
+  background: linear-gradient(135deg, #f5f8ff, #f7f2ff);
+  border-radius: 12px;
+  padding: 10px 11px;
+}
+.d-advisor-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.d-advisor-title { font-size: 12px; font-weight: 700; color: #1e3a8a; }
+.d-advisor-rec { font-size: 11px; font-weight: 700; color: #2457c5; background: #fff; border: 1px solid #c7d8ff; border-radius: 999px; padding: 1px 8px; }
+.d-advisor-summary { font-size: 12.5px; color: var(--text); line-height: 1.55; margin-top: 6px; }
+.d-advisor-muted { font-size: 12px; color: var(--text-3); margin-top: 5px; }
+.d-advisor-alts { margin: 5px 0 0; padding-left: 16px; font-size: 11.5px; color: var(--text-2); line-height: 1.5; }
+.d-advisor-risk { font-size: 11.5px; color: #b45309; line-height: 1.5; margin-top: 5px; }
+.d-advisor-meta { font-size: 10.5px; color: var(--text-3); line-height: 1.45; margin-top: 5px; }
 .d-actions {
   display: flex;
   gap: 10px;

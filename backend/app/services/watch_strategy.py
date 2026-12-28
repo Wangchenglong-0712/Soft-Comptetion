@@ -613,6 +613,78 @@ class WatchStrategyService:
             out["invocation_id"] = invocation_id
         return out
 
+    def apply_option(self, order_id: int, option_id: str, *, user_id: str) -> dict:
+        """用户在前端确认采纳策略师的某一项放宽阶梯：生成方案并立即按用户确认执行改单。"""
+        clean = str(option_id or "").strip()
+        if not clean:
+            raise StrategyError("缺少要采纳的放宽项")
+        plan = self.build_plan(order_id, use_cloud=False, user_id=user_id)
+        option = next(
+            (
+                item
+                for item in (plan.get("relaxation_ladder") or [])
+                if str(item.get("id") or "") == clean
+            ),
+            None,
+        )
+        if option is None or not option.get("patch"):
+            raise StrategyError("该放宽项已不在当前策略中，请刷新策略后重试")
+        order = self._load_order(order_id)
+        if order.status is not OrderStatus.WATCHING:
+            raise StrategyError("委托当前不在蹲守中，无法应用放宽建议")
+        now = self._now_fn()
+        patch = dict(option.get("patch") or {})
+        with self._session_factory.begin() as session:
+            row = AIStrategyProposal(
+                user_id=user_id,
+                order_id=order_id,
+                kind="adjustment",
+                status="pending",
+                title=f"应用策略放宽：{str(option.get('title') or '')}"[:160],
+                summary=str(plan.get("summary") or "")[:500],
+                patch=patch,
+                evidence={
+                    "option_id": clean,
+                    "option_title": option.get("title"),
+                    "description": option.get("description"),
+                    "apply_text": option.get("apply_text"),
+                    "hits": option.get("hits"),
+                    "delta_hits": option.get("delta_hits"),
+                    "latest_hit": option.get("latest_hit"),
+                    "candidate_count": (plan.get("current") or {}).get("candidate_count"),
+                    "is_estimate": True,
+                    "generated_by": "strategy_plan_option",
+                },
+                option_id=clean[:64],
+                source="rules",
+                mode="local",
+                created_at=now,
+            )
+            session.add(row)
+            session.flush()
+            row_id = row.id
+            title = row.title
+        invocation_id = self._record(
+            purpose="strategy_adjustment",
+            provider="local",
+            model="wait-insight-whatif",
+            mode="local",
+            status="ok",
+            latency_ms=0,
+            user_id=user_id,
+            order_id=order_id,
+            input_summary=f"策略放宽采纳 #{order_id} {option.get('title')}",
+            output_summary=title,
+            checks_passed=True,
+            detail={"option_id": clean, "delta_hits": option.get("delta_hits")},
+        )
+        if invocation_id is not None:
+            with self._session_factory.begin() as session:
+                row = session.get(AIStrategyProposal, row_id)
+                if row is not None:
+                    row.invocation_id = invocation_id
+        return self.resolve_proposal(row_id, user_id=user_id, accept=True)
+
     def list_proposals(
         self,
         user_id: str | None = None,

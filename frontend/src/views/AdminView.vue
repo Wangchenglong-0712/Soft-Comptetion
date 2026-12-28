@@ -20,6 +20,7 @@ const auditBusy = ref(false)
 const aiInvocations = ref([])
 const aiStats = ref(null)
 const aiOps = ref(null)
+const aiWatchRoom = ref(null)
 const outboxDeliveries = ref([])
 const outboxStats = ref(null)
 const outboxBusy = ref(false)
@@ -143,14 +144,16 @@ async function refreshHealth() {
 }
 async function refreshAI() {
   try {
-    const [inv, stats, ops] = await Promise.all([
+    const [inv, stats, ops, room] = await Promise.all([
       api.aiInvocations(50),
       api.aiStats(),
       api.aiOps().catch(() => null),
+      api.watchRoom().catch(() => null),
     ])
     aiInvocations.value = inv.invocations || []
     aiStats.value = stats
     aiOps.value = ops
+    aiWatchRoom.value = room
   } catch {
     /* AI 审计面板失败不阻塞主看板 */
   }
@@ -175,7 +178,21 @@ function aiPurposeLabel(p) {
     decision_explain: 'AI 决策解释',
     daily_brief: 'AI 守候简报',
     share_mediate: 'AI 搭子协调',
+    watch_round: 'AI 值守回合',
+    strategy_plan: 'AI 盯守策略',
+    strategy_adjustment: 'AI 策略调整建议',
+    purchase_advice: 'AI 购买顾问',
+    ai_auto_action: 'AI 可逆小代办',
   }[p] || p
+}
+function watchActionLabel(action) {
+  return {
+    silent: '静默观察',
+    card_advice: '已命中·购买建议',
+    strategy_proposal: '策略建议',
+    notify: '主动提醒',
+    clarify: '需要澄清',
+  }[action] || action
 }
 function aiPercent(rate) {
   return `${Math.round(Number(rate || 0) * 100)}%`
@@ -364,6 +381,17 @@ function bindWS() {
       refreshOrders()
       refreshReceipts()
       refreshExpandedReceipts()
+    }
+    if (msg.type === 'watch_log' || msg.type === 'strategy_proposal' || msg.type === 'ai_action' || msg.type === 'ai_watch') {
+      const log = msg.log || null
+      if (log) {
+        pushFeed({
+          kind: 'info',
+          title: `AI 值守：${watchActionLabel(log.action)}`,
+          meta: `${log.summary || ''}`.slice(0, 160),
+        })
+      }
+      if (rightTab.value === 'ai') refreshAI()
     }
   })
   offStatus = onWSStatus((ok) => (wsOk.value = ok))
@@ -679,6 +707,54 @@ onUnmounted(() => {
             <div><span>澄清追问</span><b>{{ aiOps.agent.clarification_runs || 0 }}</b></div>
             <div><span>护栏拦截</span><b>{{ aiOps.agent.guardrail_blocked }}</b></div>
             <div><span>每日 Token 上限</span><b>{{ (aiOps.quota && aiOps.quota.daily_cloud_token_limit > 0) ? formatTokens(aiOps.quota.daily_cloud_token_limit) : '不限' }}</b></div>
+          </div>
+          <div v-if="aiWatchRoom && aiWatchRoom.stats" class="watch-room" data-testid="admin-ai-watch-room">
+            <div class="watch-room-title">🛰️ AI 值守室（事件驱动主理）</div>
+            <div class="ai-stats-grid">
+              <div><span>值守回合</span><b>{{ aiWatchRoom.stats.total_rounds }}</b></div>
+              <div><span>静默观察</span><b>{{ aiWatchRoom.stats.silent_rounds }}</b></div>
+              <div><span>主动提醒</span><b>{{ aiWatchRoom.stats.notify_rounds }}</b></div>
+              <div><span>策略建议</span><b>{{ aiWatchRoom.stats.strategy_rounds }}</b></div>
+              <div><span>待确认策略</span><b>{{ (aiWatchRoom.stats.strategy_proposals && aiWatchRoom.stats.strategy_proposals.pending) || 0 }}</b></div>
+              <div><span>策略采纳率</span><b>{{ aiPercent(aiWatchRoom.stats.strategy_proposals && aiWatchRoom.stats.strategy_proposals.acceptance_rate) }}</b></div>
+              <div><span>可逆小代办</span><b>{{ (aiWatchRoom.stats.auto_actions && aiWatchRoom.stats.auto_actions.total) || 0 }}</b></div>
+              <div><span>已撤销</span><b>{{ (aiWatchRoom.stats.auto_actions && aiWatchRoom.stats.auto_actions.undone) || 0 }}</b></div>
+              <div><span>云端/本地回合</span><b>{{ (aiWatchRoom.stats.by_mode && aiWatchRoom.stats.by_mode.cloud) || 0 }} / {{ (aiWatchRoom.stats.by_mode && aiWatchRoom.stats.by_mode.local) || 0 }}</b></div>
+            </div>
+            <div v-if="(aiWatchRoom.logs || []).length" class="watch-room-list">
+              <div class="watch-room-sub">最近值守回合</div>
+              <div v-for="log in aiWatchRoom.logs.slice(0, 12)" :key="log.id" class="ai-inv-row">
+                <div class="ai-inv-top">
+                  <b>#{{ log.order_id || '—' }} · {{ log.action_label || watchActionLabel(log.action) }}</b>
+                  <span class="ai-mode-tag" :class="log.mode">{{ aiModeLabel(log.mode || (log.detail && log.detail.mode)) }}</span>
+                  <span class="ts">{{ log.created_at_local }}</span>
+                </div>
+                <div class="ai-inv-line">{{ log.summary }}</div>
+                <div class="ai-inv-meta"><span>触发：{{ log.trigger }}</span><span>依据：{{ (log.reason || '').slice(0, 80) }}</span></div>
+              </div>
+            </div>
+            <div v-if="(aiWatchRoom.proposals || []).length" class="watch-room-list">
+              <div class="watch-room-sub">最近策略建议</div>
+              <div v-for="p in aiWatchRoom.proposals.slice(0, 8)" :key="p.id" class="ai-inv-row">
+                <div class="ai-inv-top">
+                  <b>#{{ p.order_id }} · {{ p.title }}</b>
+                  <span class="ai-mode-tag">{{ p.status }}</span>
+                  <span class="ts">{{ p.created_at_local }}</span>
+                </div>
+                <div class="ai-inv-line">{{ p.summary }}</div>
+              </div>
+            </div>
+            <div v-if="(aiWatchRoom.auto_actions || []).length" class="watch-room-list">
+              <div class="watch-room-sub">最近可逆小代办</div>
+              <div v-for="a in aiWatchRoom.auto_actions.slice(0, 8)" :key="a.id" class="ai-inv-row">
+                <div class="ai-inv-top">
+                  <b>#{{ a.order_id || '—' }} · {{ a.title }}</b>
+                  <span class="ai-mode-tag" :class="a.status === 'undone' ? 'fallback' : 'local'">{{ a.status === 'undone' ? '已撤销' : '已完成' }}</span>
+                  <span class="ts">{{ a.created_at_local }}</span>
+                </div>
+                <div class="ai-inv-line">{{ a.summary }}</div>
+              </div>
+            </div>
           </div>
           <div v-if="aiStats && aiStats.cost && aiStats.cost.configured === false" class="health-meta">
             Token 用量来自云端模型返回的 usage；未配置每百万 token 单价（AI_PRICE_PROMPT_PER_MTOK / AI_PRICE_COMPLETION_PER_MTOK），因此不估算金额。
@@ -1034,6 +1110,10 @@ onUnmounted(() => {
 .ai-inv-meta { display: flex; flex-wrap: wrap; gap: 5px 8px; margin-top: 4px; font-size: 11px; color: var(--text-3); }
 .ai-inv-meta .ok { color: var(--green); }
 .ai-inv-meta .bad { color: var(--red); }
+.watch-room { border: 1px solid #dbe6ff; background: #f7f9ff; border-radius: 12px; padding: 10px; margin-bottom: 10px; }
+.watch-room-title { font-size: 13px; font-weight: 700; color: #1e3a8a; margin-bottom: 8px; }
+.watch-room-sub { font-size: 11.5px; font-weight: 700; color: var(--text-2); margin: 8px 0 2px; }
+.watch-room-list { max-height: 260px; overflow: auto; }
 
 .foot-note { text-align: center; font-size: 12px; color: var(--text-3); margin-top: 18px; }
 

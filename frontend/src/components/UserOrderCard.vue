@@ -33,6 +33,8 @@ const emit = defineEmits([
   'cancel',
   'reminders',
   'calendar',
+  'strategy',
+  'toggle-autonomy',
 ])
 
 const ACTIVE = ['draft', 'watching', 'triggered', 'awaiting_payment']
@@ -80,7 +82,7 @@ const hasBookedLegs = computed(() => {
   <div class="o-item" :data-order-id="order.id">
     <div class="o-card" :class="{ done: finished }">
       <div class="o-main">
-        <div class="o-title">{{ order.target }}</div>
+        <div class="o-title">{{ order.target }} <span v-if="order.ai_autonomy === 'assist' && !finished" class="ai-auto-tag">AI 代办可逆小事</span></div>
         <div class="o-meta">{{ orderMeta(order) }}</div>
         <div v-if="legProgressText" class="o-meta">{{ legProgressText }}</div>
       </div>
@@ -113,6 +115,10 @@ const hasBookedLegs = computed(() => {
               @click="emit('refresh-price', order)"
             >{{ refreshing ? '真实查价中…' : '立即查真实价' }}</button>
             <button v-if="canFareProbe" class="link-btn" @click="emit('fare-probe', order)">AI 模拟下单核价</button>
+            <button v-if="isFlight" class="link-btn" @click="emit('strategy', order)">AI 策略师</button>
+            <button v-if="canEdit" class="link-btn" @click="emit('toggle-autonomy', order)">
+              {{ order.ai_autonomy === 'assist' ? 'AI 代办：开' : 'AI 代办：关' }}
+            </button>
             <button v-if="isFlight" class="link-btn" @click="emit('alternatives', order)">Pareto 备选</button>
             <button v-if="isFlight" class="link-btn" @click="emit('insight', order)">等待体检</button>
             <button v-if="isFlight" class="link-btn" @click="emit('diagnostics', order)">未命中诊断</button>
@@ -173,6 +179,18 @@ const hasBookedLegs = computed(() => {
 .o-card.done .o-main { opacity: 0.72; }
 .o-main { flex: 1; min-width: 0; }
 .o-title { font-size: 15px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ai-auto-tag {
+  display: inline-block;
+  font-size: 10px;
+  font-weight: 600;
+  color: #2457c5;
+  background: #eef4ff;
+  border: 1px solid #c7d8ff;
+  border-radius: 999px;
+  padding: 1px 6px;
+  margin-left: 4px;
+  vertical-align: middle;
+}
 .o-meta { font-size: 12.5px; color: var(--text-3); margin-top: 3px; }
 .o-foot {
   display: flex;
