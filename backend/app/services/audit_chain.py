@@ -26,7 +26,10 @@ from app.enums import ReceiptAction
 from app.models import (
     AgentRun,
     AgentSession,
+    AIAutoAction,
     AIInvocation,
+    AIStrategyProposal,
+    AIWatchLog,
     CalendarSubscription,
     ChannelBindCode,
     ChannelBinding,
@@ -490,6 +493,27 @@ class AuditChainService:
                     .order_by(DailyBrief.id.asc())
                 ).all()
             )
+            watch_logs = list(
+                session.scalars(
+                    select(AIWatchLog)
+                    .where(AIWatchLog.user_id == user_id)
+                    .order_by(AIWatchLog.id.asc())
+                ).all()
+            )
+            strategy_proposals = list(
+                session.scalars(
+                    select(AIStrategyProposal)
+                    .where(AIStrategyProposal.user_id == user_id)
+                    .order_by(AIStrategyProposal.id.asc())
+                ).all()
+            )
+            auto_actions = list(
+                session.scalars(
+                    select(AIAutoAction)
+                    .where(AIAutoAction.user_id == user_id)
+                    .order_by(AIAutoAction.id.asc())
+                ).all()
+            )
             order_diagnostics = (
                 list(
                     session.scalars(
@@ -621,6 +645,53 @@ class AuditChainService:
                 ],
                 "preferences": preferences,
                 "ai_policy": ai_policy,
+                "ai_watch_logs": [
+                    {
+                        "id": row.id,
+                        "order_id": row.order_id,
+                        "trigger": row.trigger,
+                        "action": row.action,
+                        "summary": row.summary,
+                        "reason": row.reason,
+                        "detail": row.detail or {},
+                        "invocation_id": row.invocation_id,
+                        "created_at": _dt(row.created_at),
+                    }
+                    for row in watch_logs
+                ],
+                "ai_strategy_proposals": [
+                    {
+                        "id": row.id,
+                        "order_id": row.order_id,
+                        "kind": row.kind,
+                        "status": row.status,
+                        "title": row.title,
+                        "summary": row.summary,
+                        "patch": row.patch or {},
+                        "evidence": row.evidence or {},
+                        "source": row.source,
+                        "mode": row.mode,
+                        "invocation_id": row.invocation_id,
+                        "created_at": _dt(row.created_at),
+                        "resolved_at": _dt(row.resolved_at),
+                    }
+                    for row in strategy_proposals
+                ],
+                "ai_auto_actions": [
+                    {
+                        "id": row.id,
+                        "order_id": row.order_id,
+                        "action_type": row.action_type,
+                        "title": row.title,
+                        "summary": row.summary,
+                        "payload": row.payload or {},
+                        "undo_payload": row.undo_payload or {},
+                        "status": row.status,
+                        "created_at": _dt(row.created_at),
+                        "undone_at": _dt(row.undone_at),
+                    }
+                    for row in auto_actions
+                ],
                 "trip_plans": [
                     {
                         "id": plan.id,
@@ -957,6 +1028,21 @@ class AuditChainService:
                 .execution_options(synchronize_session=False)
             )
             session.execute(
+                delete(AIWatchLog)
+                .where(AIWatchLog.user_id.in_(ids))
+                .execution_options(synchronize_session=False)
+            )
+            session.execute(
+                delete(AIStrategyProposal)
+                .where(AIStrategyProposal.user_id.in_(ids))
+                .execution_options(synchronize_session=False)
+            )
+            session.execute(
+                delete(AIAutoAction)
+                .where(AIAutoAction.user_id.in_(ids))
+                .execution_options(synchronize_session=False)
+            )
+            session.execute(
                 delete(NotificationDelivery)
                 .where(NotificationDelivery.user_id.in_(ids))
                 .execution_options(synchronize_session=False)
@@ -1040,6 +1126,9 @@ class AuditChainService:
                 "notification_channel_events": 0,
                 "deferred_events": 0,
                 "poll_diagnostics": 0,
+                "ai_watch_logs": 0,
+                "ai_strategy_proposals": 0,
+                "ai_auto_actions": 0,
             }
             member_ids = list(
                 session.scalars(
@@ -1370,6 +1459,22 @@ class AuditChainService:
                 .where(DailyBrief.user_id == user_id)
                 .execution_options(synchronize_session=False)
             )
+            for label, model in (
+                ("ai_watch_logs", AIWatchLog),
+                ("ai_strategy_proposals", AIStrategyProposal),
+                ("ai_auto_actions", AIAutoAction),
+            ):
+                counts[label] = int(
+                    session.scalar(
+                        select(func.count()).select_from(model).where(model.user_id == user_id)
+                    )
+                    or 0
+                )
+                session.execute(
+                    delete(model)
+                    .where(model.user_id == user_id)
+                    .execution_options(synchronize_session=False)
+                )
             session.delete(user)
             session.flush()
 

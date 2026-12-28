@@ -53,7 +53,7 @@ class OrderService:
         self._session_factory = session_factory
 
     def create_from_spec(
-        self, spec: ParsedOrderSpec, user_id: str = "u_demo"
+        self, spec: ParsedOrderSpec, user_id: str = "u_demo", *, ai_autonomy: str = "advise"
     ) -> DelegationOrder:
         """解析产物落库（草稿）。spec.valid_until 应为 naive UTC，缺省给 7 天。"""
         with self._session_factory.begin() as session:
@@ -96,6 +96,7 @@ class OrderService:
                 alternatives=list(spec.alternatives),
                 valid_until=valid_until,
                 status=OrderStatus.DRAFT,
+                ai_autonomy=ai_autonomy if ai_autonomy in ("advise", "assist") else "advise",
             )
             session.add(order)
             session.flush()

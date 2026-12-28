@@ -37,6 +37,7 @@ def order_out(order: DelegationOrder) -> dict:
         "budget_max": order.budget_max,
         "alternatives": order.alternatives or [],
         "status": order.status.value,
+        "ai_autonomy": str(getattr(order, "ai_autonomy", None) or "advise"),
         "payment": payment,
         "leg_progress": order.leg_progress or {},
         "valid_until_utc": order.valid_until.isoformat(),

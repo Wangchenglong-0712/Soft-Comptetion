@@ -3,6 +3,7 @@
 from .admin_audit import AdminActionLog
 from .agent import AgentRun, AgentSession
 from .ai_invocation import AIInvocation
+from .ai_watch import AIAutoAction, AIStrategyProposal, AIWatchLog
 from .audit_chain import ReceiptAuditChain, ReceiptAuditState
 from .base import Base
 from .calendar_subscription import CalendarSubscription
@@ -39,6 +40,9 @@ __all__ = [
     "AgentRun",
     "AgentSession",
     "AIInvocation",
+    "AIWatchLog",
+    "AIStrategyProposal",
+    "AIAutoAction",
     "ReceiptAuditChain",
     "ReceiptAuditState",
     "SourceHealth",

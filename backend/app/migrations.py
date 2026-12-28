@@ -582,6 +582,152 @@ def _revert_ai_token_usage(conn: Connection) -> None:
         _drop_column_if_exists(conn, "ai_invocations", column)
 
 
+def _migrate_ai_watch_director(conn: Connection) -> None:
+    """0025：AI 主理值守（值守日志/策略建议/可逆小代办）+ 委托分级授权字段。"""
+    conn.execute(
+        text(
+            "CREATE TABLE IF NOT EXISTS ai_watch_logs ("
+            "id INTEGER PRIMARY KEY, "
+            "user_id VARCHAR(64) NOT NULL, "
+            "order_id INTEGER, "
+            "trigger VARCHAR(32) NOT NULL DEFAULT 'poll', "
+            "action VARCHAR(32) NOT NULL DEFAULT 'silent', "
+            "summary VARCHAR(400) NOT NULL DEFAULT '', "
+            "reason VARCHAR(400) NOT NULL DEFAULT '', "
+            "detail JSON, "
+            "invocation_id INTEGER, "
+            "created_at DATETIME NOT NULL)"
+        )
+    )
+    conn.execute(
+        text("CREATE INDEX IF NOT EXISTS ix_ai_watch_logs_user_id ON ai_watch_logs (user_id)")
+    )
+    conn.execute(
+        text("CREATE INDEX IF NOT EXISTS ix_ai_watch_logs_order_id ON ai_watch_logs (order_id)")
+    )
+    conn.execute(
+        text(
+            "CREATE INDEX IF NOT EXISTS ix_ai_watch_logs_user_created "
+            "ON ai_watch_logs (user_id, created_at)"
+        )
+    )
+    conn.execute(
+        text(
+            "CREATE INDEX IF NOT EXISTS ix_ai_watch_logs_order_created "
+            "ON ai_watch_logs (order_id, created_at)"
+        )
+    )
+    conn.execute(
+        text(
+            "CREATE INDEX IF NOT EXISTS ix_ai_watch_logs_action ON ai_watch_logs (action)"
+        )
+    )
+    conn.execute(
+        text(
+            "CREATE INDEX IF NOT EXISTS ix_ai_watch_logs_created_at ON ai_watch_logs (created_at)"
+        )
+    )
+    conn.execute(
+        text(
+            "CREATE TABLE IF NOT EXISTS ai_strategy_proposals ("
+            "id INTEGER PRIMARY KEY, "
+            "user_id VARCHAR(64) NOT NULL, "
+            "order_id INTEGER NOT NULL, "
+            "kind VARCHAR(16) NOT NULL DEFAULT 'adjustment', "
+            "status VARCHAR(16) NOT NULL DEFAULT 'pending', "
+            "title VARCHAR(160) NOT NULL DEFAULT '', "
+            "summary VARCHAR(500) NOT NULL DEFAULT '', "
+            "patch JSON, "
+            "evidence JSON, "
+            "option_id VARCHAR(64), "
+            "source VARCHAR(32) NOT NULL DEFAULT 'rules', "
+            "mode VARCHAR(16) NOT NULL DEFAULT 'local', "
+            "invocation_id INTEGER, "
+            "created_at DATETIME NOT NULL, "
+            "resolved_at DATETIME, "
+            "FOREIGN KEY(order_id) REFERENCES delegation_orders(id) ON DELETE CASCADE)"
+        )
+    )
+    conn.execute(
+        text("CREATE INDEX IF NOT EXISTS ix_ai_strategy_proposals_user_id ON ai_strategy_proposals (user_id)")
+    )
+    conn.execute(
+        text("CREATE INDEX IF NOT EXISTS ix_ai_strategy_proposals_order_id ON ai_strategy_proposals (order_id)")
+    )
+    conn.execute(
+        text("CREATE INDEX IF NOT EXISTS ix_ai_strategy_proposals_status ON ai_strategy_proposals (status)")
+    )
+    conn.execute(
+        text(
+            "CREATE INDEX IF NOT EXISTS ix_ai_strategy_proposals_order_status "
+            "ON ai_strategy_proposals (order_id, status)"
+        )
+    )
+    conn.execute(
+        text(
+            "CREATE INDEX IF NOT EXISTS ix_ai_strategy_proposals_user_created "
+            "ON ai_strategy_proposals (user_id, created_at)"
+        )
+    )
+    conn.execute(
+        text("CREATE INDEX IF NOT EXISTS ix_ai_strategy_proposals_created_at ON ai_strategy_proposals (created_at)")
+    )
+    conn.execute(
+        text(
+            "CREATE TABLE IF NOT EXISTS ai_auto_actions ("
+            "id INTEGER PRIMARY KEY, "
+            "user_id VARCHAR(64) NOT NULL, "
+            "order_id INTEGER, "
+            "action_type VARCHAR(32) NOT NULL, "
+            "title VARCHAR(200) NOT NULL DEFAULT '', "
+            "summary VARCHAR(500) NOT NULL DEFAULT '', "
+            "payload JSON, "
+            "undo_payload JSON, "
+            "status VARCHAR(16) NOT NULL DEFAULT 'done', "
+            "invocation_id INTEGER, "
+            "created_at DATETIME NOT NULL, "
+            "undone_at DATETIME)"
+        )
+    )
+    conn.execute(
+        text("CREATE INDEX IF NOT EXISTS ix_ai_auto_actions_user_id ON ai_auto_actions (user_id)")
+    )
+    conn.execute(
+        text("CREATE INDEX IF NOT EXISTS ix_ai_auto_actions_order_id ON ai_auto_actions (order_id)")
+    )
+    conn.execute(
+        text("CREATE INDEX IF NOT EXISTS ix_ai_auto_actions_status ON ai_auto_actions (status)")
+    )
+    conn.execute(
+        text(
+            "CREATE INDEX IF NOT EXISTS ix_ai_auto_actions_user_created "
+            "ON ai_auto_actions (user_id, created_at)"
+        )
+    )
+    conn.execute(
+        text(
+            "CREATE INDEX IF NOT EXISTS ix_ai_auto_actions_order_created "
+            "ON ai_auto_actions (order_id, created_at)"
+        )
+    )
+    conn.execute(
+        text("CREATE INDEX IF NOT EXISTS ix_ai_auto_actions_created_at ON ai_auto_actions (created_at)")
+    )
+    _add_column_if_missing(
+        conn,
+        "delegation_orders",
+        "ai_autonomy",
+        "ai_autonomy VARCHAR(16) NOT NULL DEFAULT 'advise'",
+    )
+
+
+def _revert_ai_watch_director(conn: Connection) -> None:
+    _drop_table_if_exists(conn, "ai_auto_actions")
+    _drop_table_if_exists(conn, "ai_strategy_proposals")
+    _drop_table_if_exists(conn, "ai_watch_logs")
+    _drop_column_if_exists(conn, "delegation_orders", "ai_autonomy")
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(version=BASELINE_VERSION, name="baseline schema managed by SQLAlchemy models"),
     Migration(
@@ -721,6 +867,12 @@ MIGRATIONS: tuple[Migration, ...] = (
         name="AI invocation token usage (prompt/completion/total)",
         apply=_migrate_ai_token_usage,
         revert=_revert_ai_token_usage,
+    ),
+    Migration(
+        version="0025_ai_watch_director",
+        name="AI watch rounds, strategy proposals, reversible auto actions and order autonomy",
+        apply=_migrate_ai_watch_director,
+        revert=_revert_ai_watch_director,
     ),
 )
 

@@ -119,6 +119,8 @@ class CreateOrderRequest(ParsedOrderSpec):
     alternatives: list[str] = Field(default_factory=list, max_length=10)
     raw_text: str = Field(default="", max_length=_MAX_TEXT_LENGTH)
     valid_until: datetime | None = None
+    # AI 分级授权：advise=只提醒/建议（默认）；assist=允许 AI 自动完成可逆小事
+    ai_autonomy: str = Field(default="advise", pattern="^(advise|assist)$")
 
     @field_validator("target")
     @classmethod
@@ -212,9 +214,36 @@ def create_order(
     ):
         body.conditions = {**(body.conditions or {}), "live_only": "true"}
     try:
-        order = rt.order_service.create_from_spec(body, user_id=body.user_id)
+        order = rt.order_service.create_from_spec(
+            body, user_id=body.user_id, ai_autonomy=body.ai_autonomy
+        )
     except DuplicateActiveOrderError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"order": order_out(order)}
+
+
+class AutonomyRequest(BaseModel):
+    ai_autonomy: str = Field(pattern="^(advise|assist)$")
+
+
+@router.patch("/{order_id}/autonomy")
+def update_order_autonomy(
+    order_id: int,
+    body: AutonomyRequest,
+    auth: AuthContext = Depends(get_auth),
+    rt: Runtime = Depends(get_runtime),
+) -> dict:
+    """调整委托的 AI 分级授权（只提醒 / 助手代办可逆小事）；不改变委托状态。"""
+    load_owned_order(rt, order_id, auth)
+    with rt.session_factory.begin() as session:
+        order = session.get(DelegationOrder, order_id)
+        if order is None:
+            raise HTTPException(status_code=404, detail=f"委托单不存在: #{order_id}")
+        order.ai_autonomy = body.ai_autonomy
+        session.flush()
+        session.refresh(order)
+        session.expunge(order)
+    rt.ws_notifier.push_order_update(order)
     return {"order": order_out(order)}
 
 
