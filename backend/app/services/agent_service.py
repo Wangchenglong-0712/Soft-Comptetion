@@ -193,6 +193,57 @@ class AgentService:
         digest = hashlib.sha256(f"{channel_key}|{user_id}".encode("utf-8")).hexdigest()[:16]
         return f"bot-{digest}"
 
+    @staticmethod
+    def standup_session_id(user_id: str) -> str:
+        """每日值守站会的稳定会话 ID（按用户隔离，保留多轮上下文与待确认方案）。"""
+        digest = hashlib.sha256(f"standup|{user_id}".encode("utf-8")).hexdigest()[:16]
+        return f"standup-{digest}"
+
+    def ensure_session(
+        self,
+        user_id: str,
+        session_id: str,
+        *,
+        workflow: str = "concierge",
+        title: str = "每日值守站会",
+        default_order_id: int | None = None,
+    ) -> str:
+        """创建或复用指定 ID 的会话（用于每日值守站会等固定入口），并补全默认委托上下文。"""
+        if not self._enabled:
+            raise AgentError("AI 智能体未启用")
+        now = self._now_fn()
+        with self._deps.session_factory.begin() as session:
+            row = session.scalars(
+                select(AgentSession).where(AgentSession.session_id == session_id)
+            ).first()
+            if row is not None:
+                if row.user_id != user_id:
+                    raise AgentNotFoundError("会话不存在或已失效")
+                ctx = dict(row.context or {})
+                if ctx.get("last_order_id") is None and default_order_id is not None:
+                    ctx["last_order_id"] = int(default_order_id)
+                    row.context = ctx
+                    row.updated_at = now
+                return session_id
+            context: dict = {"pending_proposals": [], "recent_actions": []}
+            if default_order_id is not None:
+                context["last_order_id"] = int(default_order_id)
+            session.add(
+                AgentSession(
+                    session_id=session_id,
+                    user_id=user_id,
+                    title=title[:40],
+                    workflow=workflow,
+                    channel="api",
+                    status="active",
+                    context=context,
+                    turn_count=0,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+        return session_id
+
     def _profile_summary(self, user_id: str) -> str:
         try:
             profile = self._deps.preferences.get_profile(user_id)
@@ -267,7 +318,10 @@ class AgentService:
                 ).first()
                 if row is not None and row.user_id != user_id:
                     raise AgentNotFoundError("会话不存在")
-                if row is None and not (channel == "feishu" and session_id.startswith("bot-")):
+                if row is None and not (
+                    (channel == "feishu" and session_id.startswith("bot-"))
+                    or session_id.startswith("standup-")
+                ):
                     raise AgentNotFoundError("会话不存在或已失效")
             if row is None:
                 row = AgentSession(

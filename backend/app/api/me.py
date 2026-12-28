@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 from app.api.deps import AuthContext, enforce_rate_limit, get_auth, get_runtime
 from app.runtime import Runtime
 from app.services.preference_memory import PreferenceError
-from app.services.wait_recap import build_wait_recap
+from app.services.wait_recap import build_wait_recap, build_weekly_review
 
 router = APIRouter(prefix="/me", tags=["me"])
 
@@ -58,6 +58,28 @@ def wait_recap(
     target = _resolve_target_user(auth, user_id)
     basis = "final" if rt.settings.flight_fare_include_fees else "ticket"
     return build_wait_recap(rt.session_factory, target, price_basis=basis, limit=limit)
+
+
+@router.get("/wait-recap/weekly")
+def wait_recap_weekly(
+    user_id: str | None = None,
+    auth: AuthContext = Depends(get_auth),
+    rt: Runtime = Depends(get_runtime),
+) -> dict:
+    """每周等待复盘：近 7 天活动/未命中主因/成绩单/AI 值守与策略统计/可采纳偏好观察。"""
+    target = _resolve_target_user(auth, user_id)
+    basis = "final" if rt.settings.flight_fare_include_fees else "ticket"
+    observations: list[dict] = []
+    try:
+        observations = rt.preferences.list_observations(target)
+    except Exception:  # noqa: BLE001  # 偏好观察失败不影响复盘主体
+        observations = []
+    return build_weekly_review(
+        rt.session_factory,
+        target,
+        price_basis=basis,
+        observations=observations,
+    )
 
 
 # ---------- Web Push 系统通知（VAPID）----------
@@ -457,6 +479,51 @@ def refresh_preferences(
 ) -> dict:
     target = _resolve_target_user(auth, user_id)
     return {"preferences": rt.preferences.refresh(target)}
+
+
+@router.get("/preferences/observations")
+def list_preference_observations(
+    user_id: str | None = None,
+    auth: AuthContext = Depends(get_auth),
+    rt: Runtime = Depends(get_runtime),
+) -> dict:
+    """可见的偏好观察（从明确改单行为提炼；待采纳/已采纳/已忽略）。"""
+    target = _resolve_target_user(auth, user_id)
+    return {"observations": rt.preferences.list_observations(target)}
+
+
+@router.post("/preferences/observations/{observation_id}/accept")
+def accept_preference_observation(
+    observation_id: str,
+    user_id: str | None = None,
+    auth: AuthContext = Depends(get_auth),
+    rt: Runtime = Depends(get_runtime),
+) -> dict:
+    """采纳一条偏好观察：写入手工偏好（后续自动学习不覆盖）。"""
+    target = _resolve_target_user(auth, user_id)
+    try:
+        profile = rt.preferences.accept_observation(target, observation_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except PreferenceError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"preferences": profile}
+
+
+@router.post("/preferences/observations/{observation_id}/dismiss")
+def dismiss_preference_observation(
+    observation_id: str,
+    user_id: str | None = None,
+    auth: AuthContext = Depends(get_auth),
+    rt: Runtime = Depends(get_runtime),
+) -> dict:
+    """忽略一条偏好观察（不修改偏好；记为 dismissed 防止重复打扰）。"""
+    target = _resolve_target_user(auth, user_id)
+    try:
+        profile = rt.preferences.dismiss_observation(target, observation_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {"preferences": profile}
 
 
 @router.get("/preferences/defaults")

@@ -59,7 +59,102 @@ def watch_status(rt: Runtime = Depends(get_runtime)) -> dict:
         "watch": rt.ai_watch.status(),
         "strategy": rt.watch_strategy.status(),
         "purchase_advisor": rt.purchase_advisor.status(),
+        "auto_actions": rt.auto_actions.status() if rt.auto_actions is not None else None,
+        "standup": rt.standup.status() if rt.standup is not None else None,
     }
+
+
+class StandupReplyRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=1000)
+    user_id: str | None = Field(default=None, max_length=64)
+
+
+@router.get("/ai/standup")
+def get_standup(
+    generate: bool = Query(default=False),
+    user_id: str | None = Query(default=None),
+    auth: AuthContext = Depends(get_auth),
+    rt: Runtime = Depends(get_runtime),
+) -> dict:
+    """每日 AI 值守站会：聚合简报/值守日志/待确认策略与偏好观察，可对话调整目标。"""
+    target = _target_user(auth, user_id)
+    return rt.standup.get_today(target, generate_if_missing=generate)
+
+
+@router.post("/ai/standup/reply")
+def standup_reply(
+    body: StandupReplyRequest,
+    request: Request,
+    auth: AuthContext = Depends(get_auth),
+    rt: Runtime = Depends(get_runtime),
+) -> dict:
+    """在站会里回复（如「把预算改成 900」「为什么还没蹲到」）：走智能体工具与待确认方案。"""
+    target = _target_user(auth, body.user_id)
+    enforce_rate_limit(request, rt, "llm", limit=rt.settings.llm_rate_limit_per_minute)
+    if rt.ai_policy.cloud_allowed(target):
+        enforce_ai_quota(rt, target, request)
+    try:
+        return rt.standup.reply(target, body.text)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001  # 智能体错误映射
+        from app.services.agent_service import (
+            AgentConflictError,
+            AgentError,
+            AgentNotFoundError,
+        )
+
+        if isinstance(exc, AgentNotFoundError):
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        if isinstance(exc, AgentConflictError):
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        if isinstance(exc, AgentError):
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise
+
+
+@router.get("/ai/actions")
+def list_ai_actions(
+    user_id: str | None = None,
+    order_id: int | None = Query(default=None, ge=1),
+    status: str | None = Query(default=None, max_length=16),
+    limit: int = Query(default=30, ge=1, le=100),
+    auth: AuthContext = Depends(get_auth),
+    rt: Runtime = Depends(get_runtime),
+) -> dict:
+    """AI 可逆小代办列表（需在委托「助手代办」授权下产生，均可撤销）。"""
+    if auth.is_admin:
+        target = (user_id or "").strip() or None
+    else:
+        target = _target_user(auth, user_id)
+    return rt.auto_actions.list_actions(
+        user_id=target, order_id=order_id, status=status, limit=limit
+    )
+
+
+@router.post("/ai/actions/{action_id}/undo")
+def undo_ai_action(
+    action_id: int,
+    auth: AuthContext = Depends(get_auth),
+    rt: Runtime = Depends(get_runtime),
+) -> dict:
+    """一键撤销 AI 可逆小代办（例如移除自动补充的清单项/丢弃消息草稿）。"""
+    if not auth.authenticated and not auth.is_admin:
+        raise HTTPException(status_code=401, detail="需要用户凭证（X-User-Id / X-User-Secret）")
+    if auth.is_admin and not auth.user_id:
+        raise HTTPException(status_code=400, detail="管理员撤销需使用用户凭证或明确用户身份")
+    try:
+        return rt.auto_actions.undo_action(action_id, user_id=auth.user_id or "")
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001
+        from app.services.ai_auto_actions import AutoActionError
+
+        if isinstance(exc, AutoActionError):
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise
 
 
 @router.get("/ai/watch/logs")
@@ -278,6 +373,7 @@ def ai_watch_room(rt: Runtime = Depends(get_runtime)) -> dict:
             "strategy": rt.watch_strategy.status(),
             "purchase_advisor": rt.purchase_advisor.status(),
             "auto_actions": rt.auto_actions.status() if rt.auto_actions is not None else None,
+            "standup": rt.standup.status() if rt.standup is not None else None,
         },
         "logs": logs,
         "proposals": proposals,

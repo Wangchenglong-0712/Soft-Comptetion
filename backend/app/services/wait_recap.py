@@ -322,4 +322,210 @@ def build_wait_recap(
     }
 
 
-__all__ = ["build_wait_recap", "DISCLAIMER"]
+_OUTCOME_LABELS = {
+    "candidate": "命中候选",
+    "hit": "命中",
+    "no_quotes": "暂无报价",
+    "source_failed": "数据源暂时失败",
+    "filtered": "被偏好条件过滤",
+    "over_budget": "超出预算",
+    "no_budget": "无预算内报价",
+    "same_as_last": "与上次相同（避免重复打扰）",
+}
+_OUTCOME_ADVICE = {
+    "over_budget": "可打开等待体检查看放宽预算/日期的历史命中，再决定是否改单",
+    "filtered": "偏好条件过滤了部分报价，可在等待体检里模拟放宽时段/直飞/航司",
+    "no_quotes": "暂无可比报价，继续蹲守积累样本；不要编造命中率",
+    "source_failed": "数据源暂时异常，系统会自动重试/熔断恢复",
+    "same_as_last": "候选报价与上次相同，AI 选择不重复打扰",
+    "no_budget": "暂无预算内报价，可等待体检查看预算放宽阶梯",
+}
+
+WEEKLY_DISCLAIMER = (
+    "每周等待复盘为本地记录汇总：巡检/决策卡/付款来自本人数据，命中次数为历史统计而非未来保证；"
+    "偏好观察只基于你明确的改单行为，拒绝决策卡不会被直接当作错误标签；AI 不代付、不自动下单"
+)
+
+
+def build_weekly_review(
+    session_factory: sessionmaker,
+    user_id: str,
+    *,
+    now: datetime | None = None,
+    price_basis: str = "final",
+    observations: list[dict] | None = None,
+) -> dict:
+    """每周等待复盘（只读汇总，零云端调用）：近 7 天活动 + 全量成绩单 + 行为观察。"""
+    from app.models import AIAutoAction, AIStrategyProposal, AIWatchLog
+
+    current = now or now_utc()
+    start = current - timedelta(days=7)
+    base = build_wait_recap(
+        session_factory, user_id, now=current, price_basis=price_basis, limit=50
+    )
+    with session_factory() as session:
+        order_ids = list(
+            session.scalars(
+                select(DelegationOrder.id).where(DelegationOrder.user_id == user_id)
+            ).all()
+        )
+        outcomes: dict[str, int] = defaultdict(int)
+        polls = 0
+        cards = {"total": 0, "confirmed": 0, "rejected": 0, "expired": 0, "pending": 0}
+        if order_ids:
+            diag_rows = session.execute(
+                select(OrderPollDiagnostic.outcome, func.count())
+                .where(
+                    OrderPollDiagnostic.order_id.in_(order_ids),
+                    OrderPollDiagnostic.created_at >= start,
+                )
+                .group_by(OrderPollDiagnostic.outcome)
+            ).all()
+            for outcome, count in diag_rows:
+                key = str(outcome or "unknown")
+                outcomes[key] = outcomes.get(key, 0) + int(count or 0)
+                polls += int(count or 0)
+            card_rows = session.execute(
+                select(DecisionCard.status, func.count())
+                .where(
+                    DecisionCard.order_id.in_(order_ids),
+                    DecisionCard.created_at >= start,
+                )
+                .group_by(DecisionCard.status)
+            ).all()
+            for status, count in card_rows:
+                key = status.value if isinstance(status, CardStatus) else str(status)
+                cards["total"] += int(count or 0)
+                cards[key] = cards.get(key, 0) + int(count or 0)
+            pay_rows = list(
+                session.scalars(
+                    select(Receipt).where(
+                        Receipt.order_id.in_(order_ids),
+                        Receipt.action == ReceiptAction.PAYMENT_CONFIRMED,
+                        Receipt.created_at >= start,
+                    )
+                ).all()
+            )
+        else:
+            pay_rows = []
+        payments_count = 0
+        paid_total = 0
+        for receipt in pay_rows:
+            detail = dict(receipt.detail or {})
+            amount = _to_int(detail.get("paid_amount"))
+            if amount is None:
+                amount = _to_int(detail.get("total_price")) or 0
+            payments_count += 1
+            paid_total += max(0, int(amount))
+        watch_rows = session.execute(
+            select(AIWatchLog.action, func.count())
+            .where(AIWatchLog.user_id == user_id, AIWatchLog.created_at >= start)
+            .group_by(AIWatchLog.action)
+        ).all()
+        watch_by_action = {str(action): int(count or 0) for action, count in watch_rows}
+        proposal_rows = session.execute(
+            select(AIStrategyProposal.status, func.count())
+            .where(
+                AIStrategyProposal.user_id == user_id,
+                AIStrategyProposal.created_at >= start,
+            )
+            .group_by(AIStrategyProposal.status)
+        ).all()
+        proposal_by_status = {str(status): int(count or 0) for status, count in proposal_rows}
+        action_rows = session.execute(
+            select(AIAutoAction.status, func.count())
+            .where(AIAutoAction.user_id == user_id, AIAutoAction.created_at >= start)
+            .group_by(AIAutoAction.status)
+        ).all()
+        auto_by_status = {str(status): int(count or 0) for status, count in action_rows}
+    decided = cards["confirmed"] + cards["rejected"] + cards["expired"]
+    confirm_rate = round(cards["confirmed"] / decided, 4) if decided > 0 else 0.0
+    blocker_priority = {
+        "over_budget": 0,
+        "filtered": 1,
+        "no_budget": 2,
+        "no_quotes": 3,
+        "source_failed": 4,
+        "same_as_last": 5,
+    }
+    blocker_keys = sorted(
+        (key for key in outcomes if key not in ("candidate", "hit")),
+        key=lambda key: (-outcomes[key], blocker_priority.get(key, 9), key),
+    )
+    top_blockers = [
+        {
+            "outcome": key,
+            "label": _OUTCOME_LABELS.get(key, key),
+            "count": outcomes[key],
+            "advice": _OUTCOME_ADVICE.get(key, "继续蹲守并积累更多巡检样本"),
+        }
+        for key in blocker_keys[:3]
+    ]
+    observations = list(observations or [])
+    pending_obs = [item for item in observations if isinstance(item, dict) and item.get("status") == "pending"]
+    watch_rounds = sum(watch_by_action.values())
+    insights: list[str] = []
+    if polls == 0:
+        insights.append("本周暂无新的巡检记录：确认委托已激活并开启真实盯票，或等待下一次巡检。")
+    if top_blockers:
+        top = top_blockers[0]
+        insights.append(f"本周主要卡在「{top['label']}」（{top['count']} 次）：{top['advice']}。")
+    elif polls > 0:
+        insights.append(f"本周完成 {polls} 轮巡检，暂未出现明显卡点。")
+    if cards["total"] > 0:
+        insights.append(
+            f"本周生成 {cards['total']} 张决策卡：确认 {cards['confirmed']} 张、拒绝 {cards['rejected']} 张、"
+            f"过期 {cards['expired']} 张，确认率 {round(confirm_rate * 100, 1)}%。"
+        )
+    else:
+        insights.append("本周没有生成决策卡，AI 值守会在命中条件时第一时间提醒你。")
+    if payments_count > 0:
+        insights.append(f"本周回填付款 {payments_count} 笔，实付合计 ¥{paid_total}。")
+    if watch_rounds > 0:
+        insights.append(
+            f"AI 值守完成 {watch_rounds} 轮：静默观察 {watch_by_action.get('silent', 0)} 轮、"
+            f"主动提醒 {watch_by_action.get('notify', 0)} 轮、策略建议 {watch_by_action.get('strategy_proposal', 0)} 轮。"
+        )
+    else:
+        insights.append("本周暂无 AI 值守回合记录。")
+    if pending_obs:
+        insights.append(f"AI 从你的明确改单行为中观察到 {len(pending_obs)} 条偏好线索，可在下方采纳或忽略。")
+    return {
+        "format": "wingwatch-weekly-review-v1",
+        "period": {
+            "start_local": utc_to_local(start).strftime("%Y-%m-%d"),
+            "end_local": utc_to_local(current).strftime("%Y-%m-%d"),
+            "days": 7,
+        },
+        "generated_at_local": utc_to_local(current).strftime("%Y-%m-%d %H:%M"),
+        "activity": {
+            "polls": polls,
+            "by_outcome": outcomes,
+            "cards": cards,
+            "confirm_rate": confirm_rate,
+            "payments_count": payments_count,
+            "paid_total": paid_total,
+        },
+        "top_blockers": top_blockers,
+        "all_time": base.get("summary") or {},
+        "ai_watch": {
+            "rounds": watch_rounds,
+            "by_action": watch_by_action,
+        },
+        "strategy_proposals": {
+            "pending": proposal_by_status.get("pending", 0),
+            "accepted": proposal_by_status.get("accepted", 0),
+            "rejected": proposal_by_status.get("rejected", 0),
+            "superseded": proposal_by_status.get("superseded", 0),
+        },
+        "auto_actions": {
+            "done": auto_by_status.get("done", 0),
+            "undone": auto_by_status.get("undone", 0),
+        },
+        "preference_observations": observations[:8],
+        "insights": insights[:6],
+        "disclaimer": WEEKLY_DISCLAIMER,
+    }
+
+
+__all__ = ["build_wait_recap", "build_weekly_review", "DISCLAIMER", "WEEKLY_DISCLAIMER"]

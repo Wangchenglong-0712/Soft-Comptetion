@@ -107,4 +107,6 @@ class ReceiptAction(str, Enum):
     PAYMENT_CHANGE_NOTICE = "payment_change_notice"  # 待付款期间报价/余票/官方链接变化提醒
     PAYMENT_EXPIRING = "payment_expiring"  # 待付款到期前催办提醒
     TRIP_REMINDER = "trip_reminder"  # 出行提醒助手：清单生成 / 订票成功 / 出发前提醒已推送
+    AI_ACTION = "ai_action"  # AI 在「助手代办」授权下自主完成的可逆小事（可撤销）
+    AI_ACTION_UNDONE = "ai_action_undone"  # 用户撤销了 AI 可逆小代办
     DATA_DELETED = "data_deleted"  # 用户行使数据主权：删除本人全部业务数据（仅保留匿名清理审计）

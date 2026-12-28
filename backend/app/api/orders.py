@@ -579,6 +579,10 @@ def payment_confirm(
         rt.ai_audit.mark_adopted(proof_invocation_id)
     rt.ws_notifier.push_order_update(order)
     trigger_trip_reminder(rt, order)
+    try:
+        rt.ai_watch.on_payment_confirmed(order.id)
+    except Exception:  # noqa: BLE001  # AI 可逆小代办失败不影响付款确认主链路
+        logger.exception("付款确认后的 AI 可逆小代办异常（忽略）: order=%s", order.id)
     payment_receipt = None
     with rt.session_factory() as session:
         receipt = session.scalars(

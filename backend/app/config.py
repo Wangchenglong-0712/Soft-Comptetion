@@ -133,6 +133,8 @@ class Settings(BaseSettings):
     ai_watch_notify_cooldown_minutes: int = Field(default=360, ge=0, le=10080)
     ai_watch_price_drop_notify_pct: float = Field(default=5.0, ge=0.1, le=100.0)
     ai_watch_max_orders_per_tick: int = Field(default=50, ge=1, le=500)
+    # AI 可逆小代办：仅当委托 ai_autonomy=assist 时触发（可一键撤销，非交易）
+    ai_auto_actions_enabled: bool = True
 
     # 决策卡确认窗口（分钟）：超时自动释放回蹲守，不确认绝不乱买
     card_confirm_window_minutes: int = Field(default=15, ge=1, le=1440)

@@ -8,14 +8,16 @@
 
 from __future__ import annotations
 
+import hashlib
 import statistics
 from datetime import datetime
 
 from sqlalchemy import delete, select
 from sqlalchemy.orm import sessionmaker
 
-from app.models import DelegationOrder, UserPreference
-from app.services.clock import now_utc
+from app.enums import ReceiptAction
+from app.models import DelegationOrder, Receipt, UserPreference
+from app.services.clock import now_utc, utc_to_local
 
 ALLOWED_KEYS = (
     "time_pref", "direct_only", "cabin", "airline", "quantity", "budget_max", "route",
@@ -151,14 +153,133 @@ class PreferenceMemoryService:
             entry["key"] = key
             entry["label"] = _entry_label(key, entry.get("value"))
             rows.append(entry)
+        observations = list(profile.get("observations") or [])
+        observations.sort(
+            key=lambda item: (
+                0 if item.get("status") == "pending" else 1,
+                -int(item.get("evidence_count") or 0),
+            )
+        )
         return {
             "user_id": user_id,
             "enabled": True,
             "learning_enabled": bool(profile.get("learning_enabled", True)),
             "entries": {row["key"]: row for row in rows},
             "list": rows,
+            "observations": observations[:12],
             "updated_at": profile.get("updated_at"),
         }
+
+    @staticmethod
+    def _coerce_updated_value(key: str, raw):
+        if key == "direct_only":
+            if raw in (None, "", False, "false", "0"):
+                return False
+            if raw in (True, "true", "1"):
+                return True
+            return None
+        if raw in (None, ""):
+            return None
+        if key in ("quantity", "budget_max"):
+            try:
+                return int(raw)
+            except (TypeError, ValueError):
+                return None
+        return str(raw)
+
+    @staticmethod
+    def _observation_id(key: str, value) -> str:
+        digest = hashlib.sha1(f"{key}|{value}".encode("utf-8")).hexdigest()[:10]
+        return f"obs_{digest}"
+
+    def _derive_observations(self, session, user_id: str, entries: dict, stored: list[dict]) -> list[dict]:
+        """从用户明确的改单回执中提炼可核对的偏好观察（不推断敏感属性、不跨用户）。
+
+        只根据 ``ReceiptAction.UPDATED`` 里记录的用户改单 changes（如把时段从早班改成晚班、
+        预算从 800 收紧到 700、取消只看直飞），不把拒绝决策卡直接当作错误标签。
+        """
+        resolved = {
+            str(item.get("id")): item
+            for item in stored
+            if isinstance(item, dict) and item.get("status") in ("accepted", "dismissed")
+        }
+        receipts = list(
+            session.scalars(
+                select(Receipt)
+                .join(DelegationOrder, Receipt.order_id == DelegationOrder.id)
+                .where(
+                    DelegationOrder.user_id == user_id,
+                    Receipt.action == ReceiptAction.UPDATED,
+                )
+                .order_by(Receipt.id.desc())
+                .limit(60)
+            ).all()
+        )
+        candidates: dict[str, dict] = {}
+        for receipt in receipts:
+            changes = (receipt.detail or {}).get("changes") or {}
+            if not isinstance(changes, dict):
+                continue
+            for key in ("time_pref", "direct_only", "cabin", "airline", "quantity", "budget_max"):
+                if key not in changes:
+                    continue
+                pair = changes.get(key)
+                if not isinstance(pair, (list, tuple)) or len(pair) < 2:
+                    continue
+                old_raw, new_raw = pair[0], pair[1]
+                value = self._coerce_updated_value(key, new_raw)
+                if value is None:
+                    continue
+                try:
+                    value = self._validate_entry(key, value)
+                except PreferenceError:
+                    continue
+                current = (entries.get(key) or {}).get("value")
+                if current == value:
+                    continue
+                oid = self._observation_id(key, value)
+                old_label = _entry_label(key, old_raw) if old_raw not in (None, "") else "未设置"
+                new_label = _entry_label(key, value)
+                item = candidates.get(oid)
+                if item is None:
+                    candidates[oid] = {
+                        "id": oid,
+                        "key": key,
+                        "label": _LABELS.get(key, key),
+                        "current_value": current,
+                        "current_label": _entry_label(key, current) if current not in (None, "") else "未设置",
+                        "proposed_value": value,
+                        "proposed_label": new_label,
+                        "title": f"从改单中学到：{_LABELS.get(key, key)}改为「{new_label}」",
+                        "summary": (
+                            f"你最近改单时把「{_LABELS.get(key, key)}」从「{old_label}」改为「{new_label}」；"
+                            "是否把这项作为默认偏好？采纳后为手工偏好，可随时编辑或清空。"
+                        ),
+                        "evidence_count": 1,
+                        "evidence_refs": [receipt.id],
+                        "last_evidence_local": utc_to_local(receipt.created_at).strftime("%m-%d %H:%M")
+                        if receipt.created_at
+                        else None,
+                        "status": "pending",
+                        "created_at": now_utc().isoformat(),
+                        "resolved_at": None,
+                    }
+                else:
+                    item["evidence_count"] += 1
+                    item["evidence_refs"].append(receipt.id)
+        result: list[dict] = []
+        for oid, item in candidates.items():
+            prev = resolved.get(oid)
+            if prev is not None:
+                result.append({**item, "status": prev.get("status"), "resolved_at": prev.get("resolved_at")})
+            else:
+                result.append(item)
+        # 保留已处理历史（最多 20 条），方便用户回看
+        pending_ids = set(candidates)
+        for oid, prev in resolved.items():
+            if oid not in pending_ids:
+                result.append(prev)
+        return result[:20]
 
     def get_profile(self, user_id: str, *, refresh: bool = True) -> dict:
         with self._session_factory.begin() as session:
@@ -181,9 +302,13 @@ class PreferenceMemoryService:
                     if entry.get("source") == "manual":
                         merged[key] = entry
                 entries = merged
+                observations = self._derive_observations(
+                    session, user_id, entries, list(profile.get("observations") or [])
+                )
                 profile = {
                     **profile,
                     "entries": entries,
+                    "observations": observations,
                     "learning_enabled": True,
                     "updated_at": now_utc().isoformat(),
                 }
@@ -197,6 +322,16 @@ class PreferenceMemoryService:
                     user_id,
                     {"entries": {}, "learning_enabled": True, "updated_at": None},
                 )
+            elif self._enabled and refresh:
+                observations = self._derive_observations(
+                    session, user_id, entries, list(profile.get("observations") or [])
+                )
+                profile = {
+                    **profile,
+                    "observations": observations,
+                    "learning_enabled": False,
+                }
+                row.profile = profile
         return self._out(user_id, profile)
 
     def _validate_entry(self, key: str, value) -> object:
@@ -286,6 +421,7 @@ class PreferenceMemoryService:
             row = self._load_row(session, user_id)
             profile = {
                 "entries": {},
+                "observations": [],
                 "learning_enabled": not pause_learning,
                 "updated_at": now_utc().isoformat(),
                 "cleared_at": now_utc().isoformat(),
@@ -308,6 +444,98 @@ class PreferenceMemoryService:
             else:
                 row.profile = profile
         return self.get_profile(user_id, refresh=True)
+
+    def list_observations(self, user_id: str, *, refresh: bool = True) -> list[dict]:
+        """可见的偏好观察（从明确改单行为提炼，待用户采纳/忽略）。"""
+        profile = self.get_profile(user_id, refresh=refresh)
+        return list(profile.get("observations") or [])
+
+    def accept_observation(self, user_id: str, observation_id: str) -> dict:
+        """采纳一条偏好观察：写入手工偏好（后续自动学习不会覆盖），状态 accepted。"""
+        with self._session_factory.begin() as session:
+            row = self._load_row(session, user_id)
+            if row is None:
+                raise PreferenceError("没有可采纳的偏好观察")
+            profile = dict(row.profile or {})
+            observations = list(profile.get("observations") or [])
+            found = next(
+                (
+                    item
+                    for item in observations
+                    if isinstance(item, dict) and item.get("id") == observation_id
+                ),
+                None,
+            )
+            if found is None:
+                raise LookupError("偏好观察不存在或已更新")
+            if found.get("status") != "pending":
+                raise PreferenceError("该偏好观察已处理")
+            key = str(found.get("key") or "")
+            value = self._validate_entry(key, found.get("proposed_value"))
+            entries = dict(profile.get("entries") or {})
+            entries[key] = {
+                "key": key,
+                "value": value,
+                "label": _entry_label(key, value),
+                "confidence": 1.0,
+                "evidence": int(found.get("evidence_count") or 0),
+                "total": int(found.get("evidence_count") or 0),
+                "source": "manual",
+            }
+            now = now_utc()
+            updated_observations = []
+            for item in observations:
+                if isinstance(item, dict) and item.get("id") == observation_id:
+                    updated_observations.append(
+                        {**item, "status": "accepted", "resolved_at": now.isoformat()}
+                    )
+                else:
+                    updated_observations.append(item)
+            profile = {
+                **profile,
+                "entries": entries,
+                "observations": updated_observations,
+                "updated_at": now.isoformat(),
+            }
+            row.profile = profile
+            row.updated_at = now
+        return self._out(user_id, profile)
+
+    def dismiss_observation(self, user_id: str, observation_id: str) -> dict:
+        """忽略一条偏好观察（不修改偏好；记录 dismissed 防止重复打扰）。"""
+        with self._session_factory.begin() as session:
+            row = self._load_row(session, user_id)
+            if row is None:
+                raise LookupError("偏好观察不存在")
+            profile = dict(row.profile or {})
+            observations = list(profile.get("observations") or [])
+            found = next(
+                (
+                    item
+                    for item in observations
+                    if isinstance(item, dict) and item.get("id") == observation_id
+                ),
+                None,
+            )
+            if found is None:
+                raise LookupError("偏好观察不存在或已更新")
+            now = now_utc()
+            updated_observations = []
+            for item in observations:
+                if isinstance(item, dict) and item.get("id") == observation_id:
+                    updated_observations.append(
+                        {**item, "status": "dismissed", "resolved_at": now.isoformat()}
+                    )
+                else:
+                    updated_observations.append(item)
+            profile = {
+                **profile,
+                "observations": updated_observations,
+                "updated_at": now.isoformat(),
+            }
+            row.profile = profile
+            row.updated_at = now
+        return self._out(user_id, profile)
 
     def suggest_defaults(self, user_id: str) -> dict:
         profile = self.get_profile(user_id, refresh=True)

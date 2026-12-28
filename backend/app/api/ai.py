@@ -46,6 +46,11 @@ def ai_status(rt: Runtime = Depends(get_runtime)) -> dict:
         "explain": rt.explain.status(),
         "share_mediator": rt.share_mediator.status(),
         "history_memory": rt.history_memory.status(),
+        "watch": rt.ai_watch.status(),
+        "watch_strategy": rt.watch_strategy.status(),
+        "purchase_advisor": rt.purchase_advisor.status(),
+        "auto_actions": rt.auto_actions.status() if rt.auto_actions is not None else None,
+        "standup": rt.standup.status() if rt.standup is not None else None,
         "feishu_bot_configured": bool(rt.feishu_client.configured),
         "feishu_inbound_enabled": True,
         "agent": {
@@ -75,6 +80,13 @@ def ai_status(rt: Runtime = Depends(get_runtime)) -> dict:
             "calibrated_forecast_probability",
             "share_ai_mediator",
             "local_history_memory",
+            "ai_watch_rounds",
+            "ai_watch_strategy_planner",
+            "ai_purchase_advisor",
+            "ai_standup",
+            "ai_weekly_review",
+            "ai_tiered_autonomy",
+            "ai_reversible_actions",
         ],
     }
 
@@ -166,7 +178,13 @@ def ai_ops(rt: Runtime = Depends(get_runtime)) -> dict:
             "explain": rt.explain.status(),
             "share_mediator": rt.share_mediator.status(),
             "history_memory": rt.history_memory.status(),
+            "watch": rt.ai_watch.status(),
+            "watch_strategy": rt.watch_strategy.status(),
+            "purchase_advisor": rt.purchase_advisor.status(),
+            "auto_actions": rt.auto_actions.status() if rt.auto_actions is not None else None,
+            "standup": rt.standup.status() if rt.standup is not None else None,
         },
+        "watch": rt.ai_watch.ops_stats(),
     }
 
 

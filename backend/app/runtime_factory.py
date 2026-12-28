@@ -30,6 +30,7 @@ from app.services.agent_service import AgentService
 from app.services.agent_tools import AgentToolDeps
 from app.services.ai_assistant import AIAssistantService
 from app.services.ai_audit import AIAuditService
+from app.services.ai_auto_actions import AIAutoActionService
 from app.services.ai_quota import AIQuotaGuard
 from app.services.ai_policy import AIPolicyService
 from app.services.ai_watch import AIWatchService
@@ -77,6 +78,7 @@ from app.services.reminder_assistant import ReminderAssistant
 from app.services.shared_delegation import SharedDelegationService
 from app.services.share_mediator import ShareMediatorService
 from app.services.source_health import SourceHealthTracker
+from app.services.standup import StandupService
 from app.services.sweeper import Sweeper
 from app.services.trip_alternatives import TripAlternativesService
 from app.services.trip_planning import TripPlanningService
@@ -576,6 +578,14 @@ def build_runtime(
         audit=ai_audit,
         ai_policy=ai_policy,
     )
+    auto_actions = AIAutoActionService(
+        session_factory,
+        settings,
+        reminder_assistant=reminder_assistant,
+        alternatives=alternatives,
+        ws_notifier=ws_notifier,
+        audit=ai_audit,
+    )
     ai_watch = AIWatchService(
         session_factory,
         settings,
@@ -585,6 +595,7 @@ def build_runtime(
         wait_insight=wait_insight,
         strategy=watch_strategy,
         advisor=purchase_advisor,
+        auto_actions=auto_actions,
         llm=llm,
         audit=ai_audit,
         ai_policy=ai_policy,
@@ -623,6 +634,15 @@ def build_runtime(
         local_engine=local_ai,
         ws_notifier=ws_notifier,
         ai_policy=ai_policy,
+    )
+    standup = StandupService(
+        session_factory,
+        settings,
+        daily_brief=daily_brief,
+        agent=agent_service,
+        watch_strategy=watch_strategy,
+        preferences=preferences,
+        ai_watch=ai_watch,
     )
     channel_bot = ChannelBotService(
         session_factory,
@@ -712,6 +732,8 @@ def build_runtime(
             watch_strategy=watch_strategy,
             purchase_advisor=purchase_advisor,
             ai_watch=ai_watch,
+            auto_actions=auto_actions,
+            standup=standup,
         ),
         platform=RuntimePlatform(
             audit_chain=audit_chain,
