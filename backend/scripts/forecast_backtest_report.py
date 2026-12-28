@@ -119,12 +119,15 @@ def summarize_reports(reports: list[dict]) -> dict:
         "backtest_days_total": backtest_days,
         "weighted_direction_accuracy": _weighted_metric(sufficient, "direction_accuracy"),
         "weighted_mae": _weighted_metric(sufficient, "mae"),
+        "weighted_naive_mae": _weighted_metric(sufficient, "naive_mae"),
+        "weighted_mae_skill_vs_naive": _weighted_metric(sufficient, "mae_skill_vs_naive"),
         "weighted_mape_pct": _weighted_metric(sufficient, "mape_pct"),
         "weighted_brier_score": _weighted_metric(sufficient, "brier_score"),
         "calibration_bins": _merged_calibration_bins(sufficient),
         "honest_note": (
             "基于真实历史快照的本地统计回测，不构成价格保证；"
-            "样本不足的委托不进入准确率加权，避免用少量样本宣称预测效果。"
+            "样本不足的委托不进入准确率加权，避免用少量样本宣称预测效果；"
+            "已同时汇总 naive 持平基线误差与相对基线增益（无增益应如实写明）。"
         ),
     }
 
