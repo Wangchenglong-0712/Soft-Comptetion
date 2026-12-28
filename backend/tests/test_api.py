@@ -97,8 +97,15 @@ def test_spa_and_pwa_files_served_when_dist_exists(db_engine, monkeypatch, tmp_p
     dist = tmp_path / "dist"
     (dist / "assets").mkdir(parents=True)
     (dist / "index.html").write_text("<html>wingwatch spa</html>", encoding="utf-8")
-    (dist / "manifest.webmanifest").write_text('{"name": "望航"}', encoding="utf-8")
+    (dist / "manifest.webmanifest").write_text(
+        '{"name": "望航", "icons": [{"src": "/icon-192.png"}, {"src": "/icon-512.png"}]}',
+        encoding="utf-8",
+    )
     (dist / "icon.svg").write_text("<svg></svg>", encoding="utf-8")
+    (dist / "icon-192.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    (dist / "icon-512.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    (dist / "apple-touch-icon.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    (dist / "sw.js").write_text("// sw", encoding="utf-8")
     monkeypatch.setattr("app.main.FRONTEND_DIST", dist)
 
     session_factory = sessionmaker(bind=db_engine, expire_on_commit=False)
@@ -121,5 +128,14 @@ def test_spa_and_pwa_files_served_when_dist_exists(db_engine, monkeypatch, tmp_p
         icon = spa_client.get("/icon.svg")
         assert icon.status_code == 200
         assert icon.headers["content-type"].startswith("image/svg+xml")
+        for name in ("icon-192.png", "icon-512.png", "apple-touch-icon.png"):
+            png = spa_client.get(f"/{name}")
+            assert png.status_code == 200, name
+            assert png.headers["content-type"].startswith("image/png"), name
+        sw = spa_client.get("/sw.js")
+        assert sw.status_code == 200
+        assert "javascript" in sw.headers["content-type"]
+        # 缺失的静态资源必须 404，不能返回 index.html 伪装成功
+        assert spa_client.get("/missing-icon.png").status_code == 404
         # API 不被 SPA 回退吞掉：仍按接口鉴权返回 401
         assert spa_client.get("/api/orders").status_code == 401

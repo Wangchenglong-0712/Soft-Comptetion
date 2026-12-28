@@ -49,3 +49,10 @@ def next_weekday(weekday: int, from_date: date | None = None) -> date:
 def weekday_char(d: date) -> str:
     """date → 中文星期字符（用于提示词）。"""
     return WEEKDAY_CN[d.weekday()]
+
+
+def next_annual_date(month: int, day: int, from_date: date | None = None) -> date:
+    """最近一个尚未过去的月日（当天算今年；与自然语言解析器的年份规则一致）。"""
+    base = from_date or shanghai_now().date()
+    year = base.year if (month, day) >= (base.month, base.day) else base.year + 1
+    return date(year, month, day)

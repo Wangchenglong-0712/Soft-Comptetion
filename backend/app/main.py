@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import mimetypes
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -202,22 +203,31 @@ def _mount_spa(app: FastAPI) -> None:
 
     app.mount("/assets", StaticFiles(directory=FRONTEND_DIST / "assets"), name="assets")
 
-    # PWA 根文件（Vite 从 frontend/public 拷贝到 dist 根目录）：manifest 与图标
-    pwa_files = {
-        "manifest.webmanifest": "application/manifest+json",
-        "icon.svg": "image/svg+xml",
-        "sw.js": "application/javascript; charset=utf-8",
+    # PWA 根文件（Vite 从 frontend/public 拷贝到 dist 根目录）：manifest、图标、Service Worker 等。
+    # 统一挂载 dist 根目录下的所有静态文件，避免新增 PNG 图标/隐私文件时遗漏而落入 SPA fallback。
+    pwa_media_types = {
+        ".webmanifest": "application/manifest+json",
+        ".svg": "image/svg+xml",
+        ".png": "image/png",
+        ".ico": "image/x-icon",
+        ".js": "application/javascript; charset=utf-8",
+        ".txt": "text/plain; charset=utf-8",
+        ".xml": "application/xml; charset=utf-8",
+        ".json": "application/json; charset=utf-8",
     }
-    for filename, media_type in pwa_files.items():
-        file_path = FRONTEND_DIST / filename
-        if file_path.exists():
+    for file_path in sorted(FRONTEND_DIST.iterdir()):
+        if not file_path.is_file() or file_path.name == "index.html":
+            continue
+        media_type = pwa_media_types.get(file_path.suffix.lower())
+        if media_type is None:
+            media_type = mimetypes.guess_type(file_path.name)[0] or "application/octet-stream"
 
-            def _make_route(path: Path = file_path, mt: str = media_type) -> None:
-                @app.get(f"/{path.name}", include_in_schema=False)
-                def _pwa_file() -> FileResponse:
-                    return FileResponse(path, media_type=mt)
+        def _make_route(path: Path = file_path, mt: str = media_type) -> None:
+            @app.get(f"/{path.name}", include_in_schema=False)
+            def _pwa_file() -> FileResponse:
+                return FileResponse(path, media_type=mt)
 
-            _make_route()
+        _make_route()
 
     @app.middleware("http")
     async def asset_cache_headers(request, call_next):
@@ -230,8 +240,12 @@ def _mount_spa(app: FastAPI) -> None:
 
     @app.get("/{full_path:path}", include_in_schema=False)
     def spa_fallback(full_path: str) -> FileResponse:
-        # API 与静态资源各自已有处理器；这里只服务前端路由（/u 用户端、/admin 管理员端）
-        if full_path.startswith(("api/", "assets/", "health", "ready")):
+        # API 与静态资源各自已有处理器；这里只服务前端路由（/u 用户端、/admin 管理员端）。
+        # 带扩展名的资源缺失时必须 404，不能返回 index.html 伪装成功。
+        if (
+            full_path.startswith(("api/", "assets/", "health", "ready"))
+            or Path(full_path).suffix
+        ):
             raise HTTPException(status_code=404)
         return FileResponse(index_html)
 

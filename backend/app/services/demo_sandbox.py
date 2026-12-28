@@ -19,11 +19,11 @@ from sqlalchemy import delete, select
 from app.engines.order_parser import ParsedOrderSpec
 from app.enums import OrderCategory
 from app.models import DelegationOrder, FlightOfferSnapshot, User
-from app.services.clock import now_utc, shanghai_now
+from app.services.clock import next_annual_date, next_weekday, now_utc, shanghai_now
 from app.services.live_mode import DEMO_OWNER_IDS
 
 ROUTE = "福州-成都"
-FLIGHT_DATE = "2027-02-14"
+FLIGHT_DATE = next_annual_date(2, 14).isoformat()
 DEFAULT_SEED_USER_ID = "u_seed"
 logger = logging.getLogger(__name__)
 
@@ -80,6 +80,7 @@ def reset_demo_data(
 def seed_specs() -> list[dict]:
     """3 条演示机票蹲守单：指定航班晚班 / 后天出行 / 下周灵活窗口只直飞经济舱。"""
     today = shanghai_now().date()
+    flight_date = next_annual_date(2, 14, today).isoformat()
     soon_date_value = today + timedelta(days=2)
     soon_date = soon_date_value.isoformat()
     days_until_monday = (7 - today.weekday()) % 7 or 7
@@ -99,7 +100,7 @@ def seed_specs() -> list[dict]:
             "conditions": {
                 "flight_no": "MU5108",
                 "route": ROUTE,
-                "date": FLIGHT_DATE,
+                "date": flight_date,
                 "time_pref": "晚",
             },
             "quantity": 2,
@@ -135,6 +136,7 @@ def seed_insight_history(rt: Any, specs: list[dict]) -> int:
     """为演示种子写入近 14 天本地历史报价（等待洞察 / What-if 可现场演示）；幂等重建 seed 行。"""
     now = now_utc()
     route = ROUTE
+    flight_date = next_annual_date(2, 14).isoformat()
     rows: list[FlightOfferSnapshot] = []
     price_basis = "final" if rt.settings.flight_fare_include_fees else "ticket"
 
@@ -167,10 +169,10 @@ def seed_insight_history(rt: Any, specs: list[dict]) -> int:
             )
         )
 
-    add(FLIGHT_DATE, "MU5108", 860, 1, hour="20:10", airway="东航")
-    add(FLIGHT_DATE, "MU5108", 900, 4, hour="20:10", airway="东航")
-    add(FLIGHT_DATE, "CA1801", 760, 2, hour="21:00", airway="国航")
-    add(FLIGHT_DATE, "3U7001", 790, 3, hour="18:30", airway="川航", journey="中转")
+    add(flight_date, "MU5108", 860, 1, hour="20:10", airway="东航")
+    add(flight_date, "MU5108", 900, 4, hour="20:10", airway="东航")
+    add(flight_date, "CA1801", 760, 2, hour="21:00", airway="国航")
+    add(flight_date, "3U7001", 790, 3, hour="18:30", airway="川航", journey="中转")
     soon_date = (shanghai_now().date() + timedelta(days=2)).isoformat()
     add(soon_date, "MU5209", 830, 1, hour="19:40", airway="东航")
     add(soon_date, "ZH9001", 850, 2, hour="20:20", airway="深航")
@@ -205,10 +207,11 @@ def seed_insight_history(rt: Any, specs: list[dict]) -> int:
 def mock_category_specs() -> list[dict]:
     """跨品类 Mock 演示委托（展览退票 + 餐厅空位）：复用同一委托/规则/执行引擎。"""
     valid_until = now_utc() + timedelta(days=7)
+    saturday = next_weekday(5).isoformat()
     return [
         {
             "target": "周六·梵高光影艺术展",
-            "conditions": {"date": "2026-12-26"},
+            "conditions": {"date": saturday},
             "quantity": 2,
             "budget_max": 200,
             "valid_until": valid_until,
@@ -217,7 +220,7 @@ def mock_category_specs() -> list[dict]:
         },
         {
             "target": "海底捞·软件园店",
-            "conditions": {"date": "2026-12-26", "time_slot": "19:00-20:30"},
+            "conditions": {"date": saturday, "time_slot": "19:00-20:30"},
             "quantity": 4,
             "budget_max": None,
             "valid_until": valid_until,

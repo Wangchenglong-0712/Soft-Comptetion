@@ -1,6 +1,10 @@
 """WebSocket 实时推送测试：管理员端收全量、按角色鉴权。"""
 
+import queue
+import threading
+
 TICKET_TEXT = "帮我蹲周六的梵高光影艺术展退票，预算200，两张，出现先问我，周五前有效"
+RECEIVE_TIMEOUT_SECONDS = 5.0
 
 
 def _create_watching_order(client) -> None:
@@ -10,17 +14,38 @@ def _create_watching_order(client) -> None:
     client.post(f"/api/orders/{order['id']}/activate")
 
 
+def _receive_json(ws, timeout: float = RECEIVE_TIMEOUT_SECONDS) -> dict:
+    """带超时的接收：避免消息缺失时整个测试进程永久阻塞。"""
+    result: queue.Queue = queue.Queue(maxsize=1)
+
+    def _reader() -> None:
+        try:
+            result.put(("ok", ws.receive_json()))
+        except Exception as exc:  # noqa: BLE001  # 交回主线程断言，附原始异常
+            result.put(("err", exc))
+
+    threading.Thread(target=_reader, daemon=True).start()
+    try:
+        kind, payload = result.get(timeout=timeout)
+    except queue.Empty as exc:
+        raise AssertionError(f"等待 WebSocket 消息超时（{timeout}s）") from exc
+    if kind == "err":
+        raise payload
+    return payload
+
+
 def _drain(ws, expected_types: set[str], limit: int = 10) -> list[dict]:
-    """收到全部期望类型的消息为止。"""
+    """收到全部期望类型的消息为止；每条消息都有超时保护。"""
     messages: list[dict] = []
     seen: set[str] = set()
     for _ in range(limit):
-        msg = ws.receive_json()
+        msg = _receive_json(ws)
         messages.append(msg)
         if msg["type"] in expected_types:
             seen.add(msg["type"])
         if seen == expected_types:
             break
+    assert seen == expected_types, f"未收到期望消息: expected={expected_types}, got={seen}"
     return messages
 
 
@@ -30,7 +55,7 @@ def test_ws_hello_and_card_broadcast(client, runtime):
 
     with client.websocket_connect("/ws") as ws:
         ws.send_json({"type": "auth", "admin_token": token})
-        hello = ws.receive_json()
+        hello = _receive_json(ws)
         assert hello["type"] == "hello"
         assert hello["role"] == "admin"
 
@@ -53,7 +78,7 @@ def test_ws_blocked_broadcast_for_scalper(client, runtime):
 
     with client.websocket_connect("/ws") as ws:
         ws.send_json({"type": "auth", "admin_token": token})
-        ws.receive_json()  # hello
+        _receive_json(ws)  # hello
 
         client.post("/api/demo/inject/scalper_high_price")
         messages = _drain(ws, {"blocked", "event"})
@@ -72,7 +97,7 @@ def test_ws_card_update_after_confirm(client, runtime):
 
     with client.websocket_connect("/ws") as ws:
         ws.send_json({"type": "auth", "admin_token": token})
-        ws.receive_json()  # hello
+        _receive_json(ws)  # hello
         client.post(f"/api/cards/{card['id']}/confirm")
 
         messages = _drain(ws, {"card_update"})
