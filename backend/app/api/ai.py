@@ -150,6 +150,15 @@ def ai_ops(rt: Runtime = Depends(get_runtime)) -> dict:
         "agent": rt.agent.ops_stats(),
         "quota": {
             "daily_cloud_call_limit": int(rt.settings.ai_daily_cloud_call_limit),
+            "daily_cloud_token_limit": int(
+                getattr(rt.settings, "ai_daily_cloud_token_limit", 0) or 0
+            ),
+            "price_prompt_per_mtok": float(
+                getattr(rt.settings, "ai_price_prompt_per_mtok", 0.0) or 0.0
+            ),
+            "price_completion_per_mtok": float(
+                getattr(rt.settings, "ai_price_completion_per_mtok", 0.0) or 0.0
+            ),
         },
         "features": {
             "payment_proof_ai": rt.payment_proof.status(),

@@ -18,10 +18,77 @@ from app.config import Settings
 logger = logging.getLogger(__name__)
 
 _RETRYABLE_STATUS = {408, 429, 500, 502, 503, 504}
+_USAGE_KEYS = ("prompt_tokens", "completion_tokens", "total_tokens")
 
 
 class LLMError(RuntimeError):
     """LLM 调用失败（网络/HTTP 状态/响应解析）。"""
+
+
+def normalize_usage(raw: object) -> dict:
+    """把 OpenAI 兼容响应的 usage 归一为 prompt/completion/total 三个非负整数。
+
+    缺失或非法字段一律按 0 处理（不编造用量）；兼容 input_tokens/output_tokens 别名。
+    """
+    data = raw if isinstance(raw, dict) else {}
+
+    def _as_int(value: object) -> int:
+        try:
+            return max(0, int(value or 0))
+        except (TypeError, ValueError):
+            return 0
+
+    prompt = _as_int(data.get("prompt_tokens", data.get("input_tokens")))
+    completion = _as_int(data.get("completion_tokens", data.get("output_tokens")))
+    total = _as_int(data.get("total_tokens")) or (prompt + completion)
+    return {"prompt_tokens": prompt, "completion_tokens": completion, "total_tokens": total}
+
+
+def merge_usage(current: object, extra: object) -> dict:
+    """累加多轮调用的 token 用量（例如智能体多步工具循环）。"""
+    left = normalize_usage(current)
+    right = normalize_usage(extra)
+    return {key: left[key] + right[key] for key in _USAGE_KEYS}
+
+
+def empty_usage() -> dict:
+    return {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+
+
+def chat_json_with_usage(
+    llm, system_prompt: str, user_prompt: str, *, temperature: float | None = None
+) -> tuple[dict, dict]:
+    """调用 chat_json 并尽量取回 token 用量，兼容只实现 chat_json/parse_json 的测试桩。"""
+    fn = getattr(llm, "chat_json_with_usage", None)
+    if callable(fn):
+        usage: object = None
+        if temperature is None:
+            data, usage = fn(system_prompt, user_prompt)
+        else:
+            data, usage = fn(system_prompt, user_prompt, temperature=temperature)
+        return data, normalize_usage(usage)
+    call_kwargs = {} if temperature is None else {"temperature": temperature}
+    try:
+        data = llm.chat_json(system_prompt, user_prompt, **call_kwargs)
+    except AttributeError:
+        data = llm.parse_json(system_prompt, user_prompt)
+    return data, empty_usage()
+
+
+def extract_json_with_usage(
+    vision,
+    system_prompt: str,
+    user_prompt: str,
+    image_b64: str,
+    media_type: str = "image/png",
+) -> tuple[dict, dict]:
+    """调用多模态 extract_json 并尽量取回 token 用量（测试桩无 usage 时返回 0）。"""
+    fn = getattr(vision, "extract_json_with_usage", None)
+    if callable(fn):
+        data, usage = fn(system_prompt, user_prompt, image_b64, media_type)
+        return data, normalize_usage(usage)
+    data = vision.extract_json(system_prompt, user_prompt, image_b64, media_type)
+    return data, empty_usage()
 
 
 def _post_with_retry(
@@ -128,6 +195,7 @@ def _normalize_tool_response(data: dict) -> dict:
         "content": str(content),
         "tool_calls": tool_calls,
         "finish_reason": str(choice.get("finish_reason") or ""),
+        "usage": normalize_usage(data.get("usage")),
     }
 
 
@@ -153,8 +221,10 @@ class DeepSeekClient:
     def model(self) -> str:
         return self._model
 
-    def chat_json(self, system_prompt: str, user_prompt: str, *, temperature: float = 0.1) -> dict:
-        """调用兼容 chat/completions（JSON mode）并解析为 dict。"""
+    def chat_json_with_usage(
+        self, system_prompt: str, user_prompt: str, *, temperature: float = 0.1
+    ) -> tuple[dict, dict]:
+        """调用兼容 chat/completions（JSON mode），返回 (解析后的 dict, 归一化 token 用量)。"""
         url = f"{self._base_url}/chat/completions"
         headers = {}
         if self._api_key:
@@ -177,10 +247,18 @@ class DeepSeekClient:
                 max_retries=int(getattr(self._settings, "deepseek_max_retries", 1) or 0),
                 backoff_seconds=float(getattr(self._settings, "deepseek_backoff_seconds", 0.3) or 0.0),
             )
-            content = response.json()["choices"][0]["message"]["content"]
-            return json.loads(content)
+            body = response.json()
+            content = body["choices"][0]["message"]["content"]
+            return json.loads(content), normalize_usage(body.get("usage"))
         except (httpx.HTTPError, KeyError, TypeError, ValueError, IndexError, LLMError) as exc:
             raise LLMError(f"LLM 调用失败: {exc}") from exc
+
+    def chat_json(self, system_prompt: str, user_prompt: str, *, temperature: float = 0.1) -> dict:
+        """调用兼容 chat/completions（JSON mode）并解析为 dict（向后兼容，不返回 usage）。"""
+        data, _usage = self.chat_json_with_usage(
+            system_prompt, user_prompt, temperature=temperature
+        )
+        return data
 
     def parse_json(self, system_prompt: str, user_prompt: str) -> dict:
         """向后兼容旧调用：同 chat_json。"""
@@ -195,11 +273,14 @@ class DeepSeekClient:
         on_delta,
     ) -> dict:
         """真正的流式 function calling：逐块解析 SSE，内容 token 立即回调 on_delta。"""
-        stream_payload = {**payload, "stream": True}
+        # stream_options.include_usage 让 OpenAI 兼容服务在末尾额外返回一条 usage 块；
+        # 不支持该选项的服务会忽略它（此时 usage 保持 0，不编造用量）。
+        stream_payload = {**payload, "stream": True, "stream_options": {"include_usage": True}}
         response: httpx.Response | None = None
         content_parts: list[str] = []
         tool_parts: dict[int, dict] = {}
         finish_reason = ""
+        usage = empty_usage()
         try:
             response = _send_stream_with_retry(
                 self._http,
@@ -228,6 +309,8 @@ class DeepSeekClient:
                     chunk = json.loads(data_text)
                 except ValueError:
                     continue
+                if isinstance(chunk, dict) and chunk.get("usage"):
+                    usage = normalize_usage(chunk.get("usage"))
                 choices = chunk.get("choices") or []
                 if not choices or not isinstance(choices[0], dict):
                     continue
@@ -295,6 +378,7 @@ class DeepSeekClient:
             "content": "".join(content_parts),
             "tool_calls": tool_calls,
             "finish_reason": finish_reason,
+            "usage": usage,
         }
 
     def chat_with_tools(
@@ -388,9 +472,10 @@ class VisionClient:
                     raise LLMError(f"多模态模型输出不是合法 JSON: {exc}") from exc
             raise LLMError("多模态模型输出不是合法 JSON") from None
 
-    def extract_json(
+    def extract_json_with_usage(
         self, system_prompt: str, user_prompt: str, image_b64: str, media_type: str = "image/png"
-    ) -> dict:
+    ) -> tuple[dict, dict]:
+        """多模态提取 JSON，返回 (解析后的 dict, 归一化 token 用量)。"""
         if not self._api_key:
             raise LLMError("未配置多模态模型密钥")
         data_uri = f"data:{media_type};base64,{image_b64}"
@@ -419,10 +504,29 @@ class VisionClient:
                 max_retries=int(getattr(self._settings, "deepseek_max_retries", 1) or 0),
                 backoff_seconds=float(getattr(self._settings, "deepseek_backoff_seconds", 0.3) or 0.0),
             )
-            content = response.json()["choices"][0]["message"]["content"]
-            return self._parse_json_content(content)
+            body = response.json()
+            content = body["choices"][0]["message"]["content"]
+            return self._parse_json_content(content), normalize_usage(body.get("usage"))
         except (httpx.HTTPError, KeyError, TypeError, ValueError, IndexError, LLMError) as exc:
             raise LLMError(f"多模态模型调用失败: {exc}") from exc
 
+    def extract_json(
+        self, system_prompt: str, user_prompt: str, image_b64: str, media_type: str = "image/png"
+    ) -> dict:
+        """向后兼容旧调用：同 extract_json_with_usage，但不返回 usage。"""
+        data, _usage = self.extract_json_with_usage(
+            system_prompt, user_prompt, image_b64, media_type
+        )
+        return data
 
-__all__ = ["DeepSeekClient", "VisionClient", "LLMError"]
+
+__all__ = [
+    "DeepSeekClient",
+    "VisionClient",
+    "LLMError",
+    "normalize_usage",
+    "merge_usage",
+    "empty_usage",
+    "chat_json_with_usage",
+    "extract_json_with_usage",
+]

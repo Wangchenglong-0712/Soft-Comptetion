@@ -18,7 +18,7 @@ from app.config import Settings
 from app.services.ai_audit import AIAuditService
 from app.services.ai_policy import cloud_allowed_for
 from app.services.clock import shanghai_now
-from app.services.llm_client import DeepSeekClient, LLMError
+from app.services.llm_client import DeepSeekClient, LLMError, chat_json_with_usage
 
 logger = logging.getLogger(__name__)
 
@@ -86,11 +86,18 @@ class ShareMediatorService:
         return self._audit.record(**kwargs)
 
     def _cloud_quota_left(self, user_id: str | None) -> bool:
+        if not user_id or self._audit is None:
+            return True
         limit = int(getattr(self._settings, "ai_daily_cloud_call_limit", 0) or 0)
-        if limit <= 0 or not user_id or self._audit is None:
+        token_limit = int(getattr(self._settings, "ai_daily_cloud_token_limit", 0) or 0)
+        if limit <= 0 and token_limit <= 0:
             return True
         try:
-            return self._audit.count_cloud_today(user_id) < limit
+            if limit > 0 and self._audit.count_cloud_today(user_id) >= limit:
+                return False
+            if token_limit > 0 and self._audit.count_cloud_tokens_today(user_id) >= token_limit:
+                return False
+            return True
         except Exception:  # noqa: BLE001
             return True
 
@@ -324,9 +331,11 @@ class ShareMediatorService:
             "注意：输出中出现的数字（金额/人数/日期/评分）必须原样来自事实 JSON，否则不要写；"
             "语气中立，不偏袒任何成员；提醒最终由发起人确认后才会改单，AI 不代付、不自动下单。"
         )
-        data = self._llm.chat_json(system_prompt, facts_text)
+        data, usage = chat_json_with_usage(self._llm, system_prompt, facts_text)
         if not isinstance(data, dict) or not _grounded(data, facts_text):
-            raise LLMError("LLM 输出包含事实之外的数字，已拒绝（防幻觉）")
+            error = LLMError("LLM 输出包含事实之外的数字，已拒绝（防幻觉）")
+            error.usage = usage  # type: ignore[attr-defined]
+            raise error
         merged = {
             **local,
             "headline": str(data.get("headline") or "").strip()[:160] or local["headline"],
@@ -378,6 +387,7 @@ class ShareMediatorService:
             output_summary=merged.get("headline", ""),
             checks_passed=True,
             detail={"stance": merged["stance"], "source": "cloud_llm"},
+            usage=usage,
         )
         merged["invocation_id"] = invocation_id
         return merged
@@ -440,6 +450,7 @@ class ShareMediatorService:
                     output_summary=payload.get("headline", ""),
                     checks_passed="事实之外的数字" not in reason,
                     detail={"fallback_reason": reason},
+                    usage=getattr(exc, "usage", None),
                 )
                 payload["invocation_id"] = invocation_id
         else:

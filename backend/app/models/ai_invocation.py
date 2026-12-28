@@ -22,6 +22,10 @@ class AIInvocation(Base):
     mode: Mapped[str] = mapped_column(String(16), default="local")  # cloud / local / fallback / rules
     status: Mapped[str] = mapped_column(String(16), default="ok")  # ok / fallback / error
     latency_ms: Mapped[int] = mapped_column(Integer, default=0)
+    # 云端大模型 token 用量（服务端返回的 usage；本地/规则调用恒为 0，不估算编造）
+    prompt_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    completion_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    total_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     input_summary: Mapped[str] = mapped_column(String(320), default="")
     output_summary: Mapped[str] = mapped_column(String(320), default="")
     checks_passed: Mapped[bool | None] = mapped_column(Boolean, nullable=True)

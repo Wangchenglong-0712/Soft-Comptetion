@@ -2,6 +2,9 @@
 ====================================================
 更新日期: 2026-12-28（v4.9 最终加固：可吊销管理员会话 admin_sessions + TOTP 防重放 admin_totp_counters
           （迁移 0023_admin_sessions；POST /api/admin/logout 立即吊销旧令牌；TOTP 登录与直连均防重放）/
+          更新: 2026-12-28：v4.10 AI token 用量与成本可观测（迁移 0024_ai_token_usage；
+          云端调用回填 token 用量、AI 运营面板展示 Token 与可选单价估算成本、每日 token 配额
+          AI_DAILY_CLOUD_TOKEN_LIMIT 与调用次数配额并行）/
           PWA 离线应用壳（ww-shell-4.9 版本化缓存，/api 与 /ws 不缓存）+ 离线只读快照（按身份绑定、
           14 天过期、切换身份清除、断网展示离线条并在恢复网络后自动刷新）/ 保留期清理补齐
           rate_limit_events 与过期 admin_sessions / 版本 4.9.0；无新增 pip/npm 下载）
@@ -46,7 +49,7 @@ Python   : 3.12.16
   - pydantic-settings 2.16.4 配置管理
   - sqlalchemy 2.1.10        ORM (SQLite 存储)
   - httpx 0.29.0             HTTP 客户端 (DeepSeek / 高德 / Webhook / 核价 / 压测脚本)
-  - pytest 9.2.0             单元测试 (当前 657 项后端 / 84 个测试文件 + 45 项前端 node:test（含组件 SSR 渲染）+ 浏览器 E2E，零网络)
+  - pytest 9.2.0             单元测试 (当前 667 项后端 / 85 个测试文件 + 45 项前端 node:test（含组件 SSR 渲染）+ 浏览器 E2E，零网络)
   - cryptography 51.0.1      飞书加密事件 AES-256-CBC 解密 + 本地 HTTPS 自签名证书生成 + Web Push VAPID/内容加密
   - python-dotenv 1.2.4       .env 密钥管理 (API Key 不入库)
   - nodejs 22.24.0 (conda-forge)  前端构建工具链
@@ -143,7 +146,7 @@ Python   : 3.12.16
 公开数据源接口: GET /api/intel/status · /api/intel/weather · /api/intel/airport-weather · /api/intel/route ·
   /api/intel/fx · /api/intel/holidays · /api/intel/travel-advice · /api/intel/orders/{id}（其余见 /docs）
 运维指标: GET /metrics (需请求头 X-Admin-Token) · GET /ready · GET /health
-数据库迁移与回滚 (backend/ 目录; 启动也会自动 upgrade; 当前最新 0023_admin_sessions):
+数据库迁移与回滚 (backend/ 目录; 启动也会自动 upgrade; 当前最新 0024_ai_token_usage):
   C:\miniconda3\envs\dasai\python.exe -X utf8 -m app.migrate status|upgrade|check
   C:\miniconda3\envs\dasai\python.exe -X utf8 -m app.migrate rollback --to 0019_calendar_subscriptions --yes
   (回滚会删除后续迁移新增的表/列，执行前先用 backup_db.py 备份)
@@ -161,6 +164,8 @@ Python   : 3.12.16
 - ADMIN_TOTP_SECRET / ADMIN_TOTP_WINDOW / ADMIN_AUTH_FAILURE_LIMIT_PER_MINUTE : 管理员 TOTP 动态口令/窗口/全局失败限流
 - AUDIT_CHAIN_HMAC_KEY_PREVIOUS : 审计链 HMAC 密钥轮换过渡密钥（旧签名校验后自动用新密钥重签）
 - AI_DAILY_CLOUD_CALL_LIMIT : 单用户每日云端 AI 调用上限（成本护栏，默认 100；0 不限制）
+  - AI_DAILY_CLOUD_TOKEN_LIMIT : 单用户每日云端 AI token 上限（默认 0 不限制；与调用次数配额并行，超限 429）
+  - AI_PRICE_PROMPT_PER_MTOK / AI_PRICE_COMPLETION_PER_MTOK : 可选云端模型每百万 token 单价（美元），用于管理端估算成本；留空只统计 token
 - WEB_PUSH_ENABLED / WEB_PUSH_VAPID_SUBJECT / WEB_PUSH_VAPID_PUBLIC_KEY / WEB_PUSH_VAPID_PRIVATE_KEY / WEB_PUSH_TTL_SECONDS :
   Web Push 系统通知（VAPID；未配置密钥时首次启动自动生成并存入 web_push_keys 表，生产建议环境变量）
 - FLIGHT_SECONDARY_SOURCE_* : 可选第二真实数据源（HTTP JSON 适配器 + 自动 failover）
@@ -201,9 +206,9 @@ Python   : 3.12.16
   * 每个用户可在用户端「我的数据 → AI 数据边界」开启「仅本地 AI」：AI 帮填/行程规划/智能体/核价
     跳过云端调用，强制本地模型/规划器/规则（GET/PUT /api/me/ai-policy，迁移 0014）
   * 语音输入：优先服务端离线识别（浏览器录制短 WAV → 后端 /api/voice/transcribe 调用 Windows System.Speech，零云端；临时音频请求结束即删，不落库），不可用时回退浏览器 Web Speech API（Linux 服务器/容器已默认关闭，仅回填草稿输入框，不自动提交）；不支持或网络不可用（Chrome 常见 network）自动提示改用文字/截图；相关开关 VOICE_LOCAL_ASR_* / VOICE_RATE_LIMIT_PER_MINUTE（见 backend/.env.example）
-- 数据表/迁移：迁移当前最新 0023_admin_sessions（0013 outbox user_id、0014 user_ai_settings、
+- 数据表/迁移：迁移当前最新 0024_ai_token_usage（0013 outbox user_id、0014 user_ai_settings、
   0015 报价时长/到达时间、0016 Web Push 订阅与 VAPID 密钥表、0017 AI 守候日报表 daily_briefs、
-  0018_order_poll_diagnostics 巡检未命中诊断 order_poll_diagnostics、0019_calendar_subscriptions 日历只读订阅 calendar_subscriptions、0020_admin_action_logs 管理员写操作归属审计 admin_action_logs、0021_notification_channel_events 通知通道最近投递结果事件 notification_channel_events、0022_order_scheduler_states 真实盯票调度状态 order_scheduler_states、0023_admin_sessions 可吊销管理员会话 admin_sessions 与 TOTP 防重放计数 admin_totp_counters）；
+  0018_order_poll_diagnostics 巡检未命中诊断 order_poll_diagnostics、0019_calendar_subscriptions 日历只读订阅 calendar_subscriptions、0020_admin_action_logs 管理员写操作归属审计 admin_action_logs、0021_notification_channel_events 通知通道最近投递结果事件 notification_channel_events、0022_order_scheduler_states 真实盯票调度状态 order_scheduler_states、0023_admin_sessions 可吊销管理员会话 admin_sessions 与 TOTP 防重放计数 admin_totp_counters、0024_ai_token_usage AI 调用审计 token 用量 prompt_tokens/completion_tokens/total_tokens）；
   启动时自动建表/迁移，无需手工执行；
   每个迁移定义 revert，可用 `python -X utf8 -m app.migrate rollback --to <version> --yes` 回滚（先备份）
 - 支付回执：/api/orders/{id}/payment/confirm 可回填飞猪订单号（6–32 位字母/数字/短横线）与实付金额（须等于锁定金额），
@@ -261,5 +266,5 @@ Python   : 3.12.16
   本地演示时才先运行 .\启动服务.ps1 并自动发现/填写局域网地址（只填 IP:端口 私网会自动补 http://，公网域名默认 https://）。
   完整说明见 docs\APK打包说明.md，服务器部署见 docs\服务器部署.md。
 
-数据库迁移最新：0023_admin_sessions（admin_sessions 可吊销管理员会话 + admin_totp_counters TOTP 防重放；另含 0022_order_scheduler_states 真实盯票调度状态持久化）。
+数据库迁移最新：0024_ai_token_usage（ai_invocations 增加 prompt_tokens/completion_tokens/total_tokens token 用量；另含 0023_admin_sessions 可吊销管理员会话 + TOTP 防重放、0022_order_scheduler_states 真实盯票调度状态持久化）。
 

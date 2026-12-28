@@ -30,7 +30,13 @@ from app.services.ai_policy import cloud_allowed_for
 from app.services.city_adcode import city_adcode
 from app.services.clock import shanghai_now, utc_to_local
 from app.services.flight_fees import PRICE_BASIS_FINAL, segment_distance_km
-from app.services.llm_client import DeepSeekClient, LLMError, VisionClient
+from app.services.llm_client import (
+    DeepSeekClient,
+    LLMError,
+    VisionClient,
+    chat_json_with_usage,
+    extract_json_with_usage,
+)
 from app.services.local_ai import LocalAIEngine
 
 logger = logging.getLogger(__name__)
@@ -209,7 +215,7 @@ class TripPlanningService:
         facts["live_intel"] = live_intel
         return order, facts
 
-    def _vision_extract(self, image_b64: str, media_type: str) -> dict:
+    def _vision_extract(self, image_b64: str, media_type: str) -> tuple[dict, dict]:
         if self._vision is None or not getattr(self._vision, "configured", True):
             raise LLMError("未配置多模态模型（AI_VISION_API_KEY 或 DEEPSEEK_API_KEY + deepseek-flash）")
         prompt = (
@@ -217,10 +223,10 @@ class TripPlanningService:
             "只输出 JSON：{\"recognized_text\": \"...\", \"facts\": [{\"title\": \"...\", \"detail\": \"...\"}], "
             "\"notes\": \"...\"}。只提取明确出现的信息，不要编造。"
         )
-        data = self._vision.extract_json(
-            prompt, "请提取图片中的行程相关事实并输出 JSON。", image_b64, media_type
+        data, usage = extract_json_with_usage(
+            self._vision, prompt, "请提取图片中的行程相关事实并输出 JSON。", image_b64, media_type
         )
-        return data if isinstance(data, dict) else {}
+        return (data if isinstance(data, dict) else {}), usage
 
     def build_plan(
         self,
@@ -242,7 +248,7 @@ class TripPlanningService:
         if image_b64 and cloud_allowed:
             v_started = time.monotonic()
             try:
-                vision_data = self._vision_extract(image_b64, image_media_type)
+                vision_data, vision_usage = self._vision_extract(image_b64, image_media_type)
                 image_used = True
                 for item in vision_data.get("facts") or []:
                     if isinstance(item, dict):
@@ -269,6 +275,7 @@ class TripPlanningService:
                     output_summary="；".join(item["title"] for item in image_facts) or "已识别",
                     checks_passed=True,
                     detail={"facts_count": len(image_facts)},
+                    usage=vision_usage,
                 )
             except LLMError as exc:
                 image_note = f"图片识别失败或未配置多模态模型，已仅使用订单/文字信息：{str(exc)[:120]}"
@@ -312,8 +319,11 @@ class TripPlanningService:
                 "\"checklist_additions\": [\"额外携带物品\"]}。\n"
                 "注意：所有数字（包括日期、时间、金额）必须原样来自事实或用户备注，否则不要写。"
             )
+            narrative_usage = None
             try:
-                data = self._llm.chat_json(system_prompt, json.dumps(facts, ensure_ascii=False))
+                data, narrative_usage = chat_json_with_usage(
+                    self._llm, system_prompt, json.dumps(facts, ensure_ascii=False)
+                )
                 allowed_text = json.dumps(facts, ensure_ascii=False)
                 if not _grounded(data, allowed_text):
                     raise LLMError("LLM 输出包含事实之外的数字，已拒绝（防幻觉）")
@@ -361,6 +371,7 @@ class TripPlanningService:
                 output_summary=plan.get("summary", ""),
                 checks_passed=checks_passed,
                 detail={"fallback_reason": fallback_reason, **llm_detail},
+                usage=narrative_usage,
             )
         else:
             plan = local_plan

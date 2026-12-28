@@ -180,6 +180,17 @@ function aiPurposeLabel(p) {
 function aiPercent(rate) {
   return `${Math.round(Number(rate || 0) * 100)}%`
 }
+function formatTokens(n) {
+  const value = Number(n || 0)
+  if (value >= 1000000) return `${(value / 1000000).toFixed(2)}M`
+  if (value >= 1000) return `${(value / 1000).toFixed(1)}k`
+  return String(value)
+}
+function aiCostLabel(stats) {
+  const cost = stats && stats.cost
+  if (!cost || !cost.configured || cost.estimated_usd == null) return '未配置单价'
+  return `$${Number(cost.estimated_usd).toFixed(4)}`
+}
 function aiModeLabel(m) {
   return { cloud: '云端', local: '本地', fallback: '降级', rules: '规则' }[m] || m
 }
@@ -655,6 +666,8 @@ onUnmounted(() => {
             <div><span>降级/规则</span><b>{{ ((aiStats.by_mode && aiStats.by_mode.fallback) || 0) + ((aiStats.by_mode && aiStats.by_mode.rules) || 0) }}</b></div>
             <div><span>已采纳</span><b>{{ aiStats.adopted }}</b></div>
             <div><span>护栏未过</span><b>{{ aiStats.checks_failed }}</b></div>
+            <div><span>总 Token</span><b>{{ formatTokens(aiStats.tokens && aiStats.tokens.total_tokens) }}</b></div>
+            <div><span>估算成本</span><b>{{ aiCostLabel(aiStats) }}</b></div>
           </div>
           <div v-if="aiOps" class="ai-stats-grid">
             <div><span>降级率</span><b>{{ aiPercent(aiOps.audit.fallback_rate) }}</b></div>
@@ -665,6 +678,10 @@ onUnmounted(() => {
             <div><span>方案确认率</span><b>{{ aiOps.agent.proposal_feedback ? aiPercent(aiOps.agent.proposal_feedback.confirmation_rate) : '—' }}</b></div>
             <div><span>澄清追问</span><b>{{ aiOps.agent.clarification_runs || 0 }}</b></div>
             <div><span>护栏拦截</span><b>{{ aiOps.agent.guardrail_blocked }}</b></div>
+            <div><span>每日 Token 上限</span><b>{{ (aiOps.quota && aiOps.quota.daily_cloud_token_limit > 0) ? formatTokens(aiOps.quota.daily_cloud_token_limit) : '不限' }}</b></div>
+          </div>
+          <div v-if="aiStats && aiStats.cost && aiStats.cost.configured === false" class="health-meta">
+            Token 用量来自云端模型返回的 usage；未配置每百万 token 单价（AI_PRICE_PROMPT_PER_MTOK / AI_PRICE_COMPLETION_PER_MTOK），因此不估算金额。
           </div>
           <div v-if="aiOps && (aiOps.agent.top_tools || []).length" class="health-meta">
             智能体常用工具：
@@ -688,6 +705,7 @@ onUnmounted(() => {
             </div>
             <div class="ai-inv-meta">
               <span>{{ inv.latency_ms }} ms</span>
+              <span v-if="inv.tokens && inv.tokens.total_tokens">tokens {{ inv.tokens.total_tokens }}（入 {{ inv.tokens.prompt_tokens }} / 出 {{ inv.tokens.completion_tokens }}）</span>
               <span v-if="inv.order_id">委托 #{{ inv.order_id }}</span>
               <span v-if="inv.checks_passed === false" class="bad">护栏未通过</span>
               <span v-else-if="inv.checks_passed === true" class="ok">护栏通过</span>

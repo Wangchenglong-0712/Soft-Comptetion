@@ -22,7 +22,7 @@ from app.models import DelegationOrder
 from app.services.ai_audit import AIAuditService
 from app.services.ai_policy import cloud_allowed_for
 from app.services.clock import shanghai_now
-from app.services.llm_client import LLMError, VisionClient
+from app.services.llm_client import LLMError, VisionClient, extract_json_with_usage
 
 logger = logging.getLogger(__name__)
 
@@ -238,7 +238,7 @@ class PaymentProofService:
 
         def finish_manual(note: str, *, mode: str = "local", status: str = "fallback",
                           provider: str = "local", model: str = "manual-fallback",
-                          fallback_reason: str | None = None) -> dict:
+                          fallback_reason: str | None = None, usage: dict | None = None) -> dict:
             result["source"] = "manual"
             result["provider"] = provider
             result["model"] = model
@@ -265,6 +265,7 @@ class PaymentProofService:
                     "locked_total": int(locked_total),
                     "fallback_reason": fallback_reason or note,
                 },
+                usage=usage,
             )
             result["invocation_id"] = invocation_id
             return result
@@ -280,8 +281,10 @@ class PaymentProofService:
                 fallback_reason="vision_unavailable",
             )
 
+        vision_usage: dict | None = None
         try:
-            data = self._vision.extract_json(
+            data, vision_usage = extract_json_with_usage(
+                self._vision,
                 _vision_prompt(self._now_fn()),
                 "请从这张付款截图提取结构化凭证字段并输出 JSON。",
                 image_b64,
@@ -295,6 +298,7 @@ class PaymentProofService:
                 provider="vision",
                 model=getattr(self._vision, "model", self._settings.ai_vision_model),
                 fallback_reason=str(exc)[:200],
+                usage=getattr(exc, "usage", None),
             )
         if not isinstance(data, dict):
             data = {}
@@ -310,6 +314,7 @@ class PaymentProofService:
                 provider="vision",
                 model=getattr(self._vision, "model", self._settings.ai_vision_model),
                 fallback_reason="prompt_injection_detected",
+                usage=vision_usage,
             )
 
         order_no = _clean_order_no(data.get("order_no"))
@@ -421,6 +426,7 @@ class PaymentProofService:
                 "platform_expected": platform_expected,
                 "target": target[:80],
             },
+            usage=vision_usage,
         )
         result["invocation_id"] = invocation_id
         return result

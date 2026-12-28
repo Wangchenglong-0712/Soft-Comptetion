@@ -45,12 +45,14 @@ REQUIRED_TERMS: dict[str, list[str]] = {
         "webcal", "ADMIN_OPERATOR_TOKENS", "Docker", "notification_channel_events",
         "export_ai_feedback", "audit_python_deps", "useDataCenter",
         "admin_sessions", "ww-shell-4.9", "rate_limit_events", "0023_admin_sessions",
+        "0024_ai_token_usage", "AI_DAILY_CLOUD_TOKEN_LIMIT", "AI_PRICE_PROMPT_PER_MTOK",
     ],
     "环境说明.txt": [
         "Web Push", "TOTP", "REQUIRE_HTTPS", "anchor_audit_chain", "backup_drill",
         "eval_ai", "回滚", "多品类", "AI_DAILY_CLOUD_CALL_LIMIT",
         "NOTIFY_WECOM_WEBHOOK_URL", "ADMIN_OPERATOR_TOKENS", "webcal",
-        "0021_notification_channel_events", "0023_admin_sessions", "export_ai_feedback",
+        "0021_notification_channel_events", "0023_admin_sessions", "0024_ai_token_usage",
+        "AI_DAILY_CLOUD_TOKEN_LIMIT", "AI_PRICE_PROMPT_PER_MTOK", "export_ai_feedback",
         "audit_python_deps", "admin_sessions", "ww-shell-4.9", "rate_limit_events",
     ],
     "项目计划书.md": [
@@ -58,12 +60,14 @@ REQUIRED_TERMS: dict[str, list[str]] = {
         "AI 离线评测", "未命中诊断", "webcal", "ADMIN_OPERATOR_TOKENS", "ww-ai-eval-v3",
         "last_event", "export_ai_feedback", "audit_python_deps", "useDataCenter",
         "admin_sessions", "ww-shell-4.9", "rate_limit_events", "0023_admin_sessions",
+        "0024_ai_token_usage", "AI_DAILY_CLOUD_TOKEN_LIMIT",
     ],
     "工程化说明.md": [
         "Web Push", "离线锚点", "回滚", "文档一致性", "TOTP", "备份恢复演练",
         "check_secrets", "未命中诊断", "webcal", "12 步", "OSV",
         "notification_channel_events", "export_ai_feedback", "useDataCenter",
         "admin_sessions", "offlineSnapshot", "rate_limit_events", "0023_admin_sessions",
+        "0024_ai_token_usage", "AI_DAILY_CLOUD_TOKEN_LIMIT",
     ],
     "演示与验收.md": [
         "Web Push", "多品类", "恢复码", "支付回执", "eval_ai", "backup_drill",
@@ -75,11 +79,13 @@ REQUIRED_TERMS: dict[str, list[str]] = {
         "未命中诊断", "日历只读订阅", "admin_action_logs",
         "notification_channel_events", "export_ai_feedback",
         "ww_offline_snapshot_v1", "admin_sessions", "admin_totp_counters",
+        "0024_ai_token_usage", "token",
     ],
     "一页纸介绍.md": [
         "Web Push", "TOTP", "锚点", "多品类", "回滚", "离线 AI 评测",
         "v4.6", "v4.7", "v4.9", "未命中诊断", "webcal", "0021_notification_channel_events",
-        "0023_admin_sessions", "admin_sessions", "ww-shell-4.9",
+        "0023_admin_sessions", "0024_ai_token_usage", "AI_DAILY_CLOUD_TOKEN_LIMIT",
+        "admin_sessions", "ww-shell-4.9",
     ],
     "智能体架构.md": [
         "AI_DAILY_CLOUD_CALL_LIMIT", "eval_ai", "离线评测", "护栏",
@@ -96,6 +102,9 @@ ENV_REQUIRED_KEYS = [
     "ADMIN_AUTH_FAILURE_LIMIT_PER_MINUTE",
     "AUDIT_CHAIN_HMAC_KEY_PREVIOUS",
     "AI_DAILY_CLOUD_CALL_LIMIT",
+    "AI_DAILY_CLOUD_TOKEN_LIMIT",
+    "AI_PRICE_PROMPT_PER_MTOK",
+    "AI_PRICE_COMPLETION_PER_MTOK",
     "WEB_PUSH_ENABLED",
     "WEB_PUSH_VAPID_SUBJECT",
     "WEB_PUSH_VAPID_PUBLIC_KEY",
@@ -258,6 +267,7 @@ def run_checks() -> list[str]:
         "0021_notification_channel_events",
         "0022_order_scheduler_states",
         "0023_admin_sessions",
+        "0024_ai_token_usage",
     ):
         for name in ("README.md", "环境说明.txt", "工程化说明.md", "项目计划书.md"):
             if version not in texts.get(name, ""):
@@ -266,6 +276,7 @@ def run_checks() -> list[str]:
     latest_patterns = [
         r"当前最新\s*`?0021_notification_channel_events`?",
         r"当前最新\s*`?0022_order_scheduler_states`?",
+        r"当前最新\s*`?0023_admin_sessions`?",
         r"迁移最新\s*仍?为\s*`?0021_notification_channel_events`?",
     ]
     for name, text in texts.items():

@@ -19,7 +19,14 @@ from app.engines.order_parser import ParsedOrderSpec
 from app.services.ai_audit import AIAuditService
 from app.services.ai_policy import cloud_allowed_for
 from app.services.clock import shanghai_now, weekday_char
-from app.services.llm_client import DeepSeekClient, LLMError, VisionClient
+from app.services.llm_client import (
+    DeepSeekClient,
+    LLMError,
+    VisionClient,
+    empty_usage,
+    extract_json_with_usage,
+    merge_usage,
+)
 from app.services.local_ai import LocalAIEngine
 from app.services.preference_memory import PreferenceMemoryService
 
@@ -91,6 +98,15 @@ class AIAssistantService:
             raise LLMError("解析器未装配")
         return self._parser._parse_via_llm(text)  # noqa: SLF001
 
+    def _parse_cloud_with_usage(self, text: str) -> tuple[ParsedOrderSpec, dict]:
+        if self._parser is None:
+            raise LLMError("解析器未装配")
+        fn = getattr(self._parser, "_parse_via_llm_with_usage", None)
+        if callable(fn):
+            spec, usage = fn(text)
+            return spec, usage
+        return self._parse_cloud(text), empty_usage()
+
     def _parse_local(self, text: str) -> dict:
         local = self._local.draft_flight_spec(text)
         spec = ParsedOrderSpec.model_validate(
@@ -120,6 +136,7 @@ class AIAssistantService:
         image_note: str | None = None
         vision_facts: dict = {}
         vision_meta: dict = {}
+        usage_total = empty_usage()
         today = self._now_fn().date()
         cloud_allowed = bool(allow_cloud) and self._cloud_allowed(user_id)
 
@@ -130,12 +147,14 @@ class AIAssistantService:
             elif self._vision is not None and getattr(self._vision, "configured", True):
                 v_started = time.monotonic()
                 try:
-                    data = self._vision.extract_json(
+                    data, vision_usage = extract_json_with_usage(
+                        self._vision,
                         _vision_prompt(today),
                         "请识别这张图片中的出行信息并输出 JSON。",
                         image_b64,
                         image_media_type,
                     )
+                    usage_total = merge_usage(usage_total, vision_usage)
                     vision_facts = data if isinstance(data, dict) else {}
                     image_used = True
                     vision_meta = {
@@ -157,6 +176,7 @@ class AIAssistantService:
                         output_summary=str(vision_facts.get("recognized_text") or ""),
                         checks_passed=True,
                         detail={"route": vision_facts.get("route"), "date": vision_facts.get("date")},
+                        usage=vision_usage,
                     )
                     recognized = str(vision_facts.get("recognized_text") or "").strip()
                     if recognized:
@@ -212,7 +232,8 @@ class AIAssistantService:
         # 2) 云端 LLM 优先（用户开启仅本地 AI 时跳过）
         if raw_text and self._llm is not None and self._settings.ai_assistant_enabled and cloud_allowed:
             try:
-                spec = self._parse_cloud(raw_text)
+                spec, parse_usage = self._parse_cloud_with_usage(raw_text)
+                usage_total = merge_usage(usage_total, parse_usage)
                 source, provider, model, mode, confidence = (
                     "cloud_llm", "deepseek", getattr(self._llm, "model", self._settings.deepseek_model), "cloud", 0.92,
                 )
@@ -337,6 +358,7 @@ class AIAssistantService:
                 "fallback_reason": fallback_reason,
                 "vision": vision_meta,
             },
+            usage=usage_total,
         )
         spec_dict["parse_mode"] = "llm" if source in ("cloud_llm", "cloud_vision") else "rules"
         return {

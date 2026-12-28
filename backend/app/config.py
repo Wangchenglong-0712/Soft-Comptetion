@@ -252,8 +252,12 @@ class Settings(BaseSettings):
     voice_local_asr_max_bytes: int = Field(default=2_000_000, ge=10_000, le=20_000_000)
     voice_rate_limit_per_minute: int = Field(default=12, ge=1, le=10_000)
 
-    # AI 成本护栏：单用户每日云端 AI 调用上限（0 表示不限制；超限自动拒绝并提示改用本地能力）
+    # AI 成本护栏：单用户每日云端 AI 调用上限与 token 上限（0 表示不限制；超限自动拒绝并提示改用本地能力）
     ai_daily_cloud_call_limit: int = Field(default=100, ge=0, le=100_000)
+    ai_daily_cloud_token_limit: int = Field(default=0, ge=0, le=100_000_000)
+    # 可选：云端模型每百万 token 单价（美元），用于管理端估算成本；均留空/0 时只统计 token、不估算金额
+    ai_price_prompt_per_mtok: float = Field(default=0.0, ge=0.0, le=10_000.0)
+    ai_price_completion_per_mtok: float = Field(default=0.0, ge=0.0, le=10_000.0)
 
     # 免 Key / 复用已有 Key 的公开数据源（v4.5）：机场目录/时区、Open-Meteo、NOAA 航空气象、
     # OpenSky 匿名航班状态、高德 Web 服务扩展、汇率、节假日、GOV.UK 旅行建议。全部可独立关闭并自动降级。

@@ -564,6 +564,24 @@ def _revert_admin_sessions(conn: Connection) -> None:
     _drop_table_if_exists(conn, "admin_totp_counters")
 
 
+def _migrate_ai_token_usage(conn: Connection) -> None:
+    """0024：AI 调用审计记录云端 token 用量（prompt/completion/total，旧行默认 0）。"""
+    _add_column_if_missing(
+        conn, "ai_invocations", "prompt_tokens", "prompt_tokens INTEGER NOT NULL DEFAULT 0"
+    )
+    _add_column_if_missing(
+        conn, "ai_invocations", "completion_tokens", "completion_tokens INTEGER NOT NULL DEFAULT 0"
+    )
+    _add_column_if_missing(
+        conn, "ai_invocations", "total_tokens", "total_tokens INTEGER NOT NULL DEFAULT 0"
+    )
+
+
+def _revert_ai_token_usage(conn: Connection) -> None:
+    for column in ("prompt_tokens", "completion_tokens", "total_tokens"):
+        _drop_column_if_exists(conn, "ai_invocations", column)
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(version=BASELINE_VERSION, name="baseline schema managed by SQLAlchemy models"),
     Migration(
@@ -697,6 +715,12 @@ MIGRATIONS: tuple[Migration, ...] = (
         name="revocable admin sessions and TOTP replay counters",
         apply=_migrate_admin_sessions,
         revert=_revert_admin_sessions,
+    ),
+    Migration(
+        version="0024_ai_token_usage",
+        name="AI invocation token usage (prompt/completion/total)",
+        apply=_migrate_ai_token_usage,
+        revert=_revert_ai_token_usage,
     ),
 )
 

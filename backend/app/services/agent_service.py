@@ -559,6 +559,7 @@ class AgentService:
                     "guardrails": guardrails,
                     "fallback_reason": fallback_reason,
                 },
+                usage=getattr(state, "usage", None),
             )
 
         # 7) 持久化运行记录与会话上下文

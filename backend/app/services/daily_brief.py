@@ -25,7 +25,7 @@ from app.models import DailyBrief, DecisionCard, DelegationOrder
 from app.services.ai_audit import AIAuditService
 from app.services.ai_policy import cloud_allowed_for
 from app.services.clock import now_utc, utc_to_local
-from app.services.llm_client import DeepSeekClient, LLMError
+from app.services.llm_client import DeepSeekClient, LLMError, chat_json_with_usage
 
 logger = logging.getLogger(__name__)
 
@@ -141,11 +141,18 @@ class DailyBriefService:
         return self._audit.record(**kwargs)
 
     def _cloud_quota_left(self, user_id: str) -> bool:
+        if self._audit is None:
+            return True
         limit = int(getattr(self._settings, "ai_daily_cloud_call_limit", 0) or 0)
-        if limit <= 0 or self._audit is None:
+        token_limit = int(getattr(self._settings, "ai_daily_cloud_token_limit", 0) or 0)
+        if limit <= 0 and token_limit <= 0:
             return True
         try:
-            return self._audit.count_cloud_today(user_id) < limit
+            if limit > 0 and self._audit.count_cloud_today(user_id) >= limit:
+                return False
+            if token_limit > 0 and self._audit.count_cloud_tokens_today(user_id) >= token_limit:
+                return False
+            return True
         except Exception:  # noqa: BLE001
             return True
 
@@ -332,14 +339,19 @@ class DailyBriefService:
             "user_id": user_id,
             "input_summary": f"守候简报 {brief['brief_date']} · {len(order_facts)} 个委托",
         }
-        data = self._llm.chat_json(system_prompt, json.dumps(facts_payload, ensure_ascii=False))
+        data, usage = chat_json_with_usage(
+            self._llm, system_prompt, json.dumps(facts_payload, ensure_ascii=False)
+        )
         if not isinstance(data, dict):
-            raise LLMError("LLM 输出格式错误（不是 JSON 对象），已拒绝")
+            error = LLMError("LLM 输出格式错误（不是 JSON 对象），已拒绝")
+            error.usage = usage  # type: ignore[attr-defined]
+            raise error
         allowed_text = json.dumps(facts_payload, ensure_ascii=False)
         unexpected = _unexpected_numbers(data, allowed_text)
         if unexpected:
             error = LLMError("LLM 输出包含事实之外的数字，已拒绝（防幻觉）")
             error.unexpected_numbers = unexpected  # type: ignore[attr-defined]
+            error.usage = usage  # type: ignore[attr-defined]
             raise error
         merged = dict(brief)
         headline = str(data.get("headline") or "").strip()[:120]
@@ -390,6 +402,7 @@ class DailyBriefService:
             output_summary=merged.get("summary", ""),
             checks_passed=True,
             detail={"order_count": len(order_facts), "source": "cloud_llm"},
+            usage=usage,
         )
         merged["invocation_id"] = invocation_id
         return merged, {"status": "ok", "latency_ms": latency_ms}
@@ -433,6 +446,7 @@ class DailyBriefService:
                     output_summary=brief.get("summary", ""),
                     checks_passed="事实之外的数字" not in reason,
                     detail=detail,
+                    usage=getattr(exc, "usage", None),
                 )
                 brief["mode"] = "fallback"
                 brief["fallback_reason"] = reason

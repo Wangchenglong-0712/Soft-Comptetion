@@ -17,7 +17,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from app.services.llm_client import LLMError
+from app.services.llm_client import LLMError, empty_usage, merge_usage
 
 logger = logging.getLogger(__name__)
 
@@ -92,6 +92,8 @@ class AgentRunState:
     proposals: list[dict] = field(default_factory=list)
     tool_calls: int = 0
     proposal_keys: set[str] = field(default_factory=set)
+    # 云端多步工具循环累计的 token 用量（无云端/本地规划器时保持 0）
+    usage: dict = field(default_factory=empty_usage)
 
     def observation_text(self) -> str:
         return json.dumps(self.observations, ensure_ascii=False, default=str)
@@ -216,6 +218,7 @@ class AgentEngine:
         stream_kwargs = {"on_delta": on_delta} if callable(on_delta) else {}
         for _ in range(self._max_steps):
             response = llm.chat_with_tools(conversation, schemas, **stream_kwargs)
+            state.usage = merge_usage(state.usage, response.get("usage"))
             content = str(response.get("content") or "").strip()
             calls = response.get("tool_calls") or []
             if calls and content and callable(on_delta_reset):
@@ -320,6 +323,7 @@ class AgentEngine:
         )
         try:
             final = llm.chat_with_tools(conversation, [], **stream_kwargs)
+            state.usage = merge_usage(state.usage, final.get("usage"))
             content = str(final.get("content") or "").strip()
         except LLMError:
             content = ""

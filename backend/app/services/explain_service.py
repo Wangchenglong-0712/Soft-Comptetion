@@ -22,7 +22,7 @@ from app.models import DecisionCard, DelegationOrder
 from app.services.ai_audit import AIAuditService
 from app.services.ai_policy import cloud_allowed_for
 from app.services.clock import shanghai_now, utc_to_local
-from app.services.llm_client import DeepSeekClient, LLMError
+from app.services.llm_client import DeepSeekClient, LLMError, chat_json_with_usage
 
 logger = logging.getLogger(__name__)
 
@@ -93,11 +93,18 @@ class DecisionExplainService:
         return self._audit.record(**kwargs)
 
     def _cloud_quota_left(self, user_id: str) -> bool:
+        if self._audit is None:
+            return True
         limit = int(getattr(self._settings, "ai_daily_cloud_call_limit", 0) or 0)
-        if limit <= 0 or self._audit is None:
+        token_limit = int(getattr(self._settings, "ai_daily_cloud_token_limit", 0) or 0)
+        if limit <= 0 and token_limit <= 0:
             return True
         try:
-            return self._audit.count_cloud_today(user_id) < limit
+            if limit > 0 and self._audit.count_cloud_today(user_id) >= limit:
+                return False
+            if token_limit > 0 and self._audit.count_cloud_tokens_today(user_id) >= token_limit:
+                return False
+            return True
         except Exception:  # noqa: BLE001
             return True
 
@@ -221,9 +228,11 @@ class DecisionExplainService:
             "注意：输出中出现的所有数字（金额/日期/数量/评分/概率）必须原样来自事实 JSON，"
             "否则不要写；语气克制，强调最终由用户本人确认，不代付、不自动下单。"
         )
-        data = self._llm.chat_json(system_prompt, facts_text)
+        data, usage = chat_json_with_usage(self._llm, system_prompt, facts_text)
         if not isinstance(data, dict) or not _grounded(data, facts_text):
-            raise LLMError("LLM 输出包含事实之外的数字，已拒绝（防幻觉）")
+            error = LLMError("LLM 输出包含事实之外的数字，已拒绝（防幻觉）")
+            error.usage = usage  # type: ignore[attr-defined]
+            raise error
         stance = str(data.get("stance") or "").strip()
         if stance not in _ALLOWED_STANCES:
             stance = local["stance"]
@@ -258,6 +267,7 @@ class DecisionExplainService:
             output_summary=f"{payload['stance_label']}：{payload['headline']}",
             checks_passed=True,
             detail={"stance": stance, "source": "cloud_llm"},
+            usage=usage,
         )
         payload["invocation_id"] = invocation_id
         return payload
@@ -371,6 +381,7 @@ class DecisionExplainService:
                     output_summary=f"{payload['stance_label']}：{payload['headline']}",
                     checks_passed="事实之外的数字" not in fallback_reason,
                     detail={"fallback_reason": fallback_reason},
+                    usage=getattr(exc, "usage", None),
                 )
                 payload["invocation_id"] = invocation_id
         else:

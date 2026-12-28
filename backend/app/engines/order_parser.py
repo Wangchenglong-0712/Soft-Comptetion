@@ -22,7 +22,7 @@ from app.services.clock import (
     shanghai_now,
     weekday_char,
 )
-from app.services.llm_client import DeepSeekClient, LLMError
+from app.services.llm_client import DeepSeekClient, LLMError, chat_json_with_usage
 
 logger = logging.getLogger(__name__)
 
@@ -284,8 +284,16 @@ class OrderParser:
     # ---------- LLM 路径 ----------
 
     def _parse_via_llm(self, text: str) -> ParsedOrderSpec:
+        spec, _usage = self._parse_via_llm_with_usage(text)
+        return spec
+
+    def _parse_via_llm_with_usage(self, text: str) -> tuple[ParsedOrderSpec, dict]:
+        """云端 LLM 解析委托并返回 (spec, usage)，供 AI 审计记录 token 用量。"""
         today = self._now_fn().date()
-        data = self._llm.parse_json(_system_prompt(today), f"用户：{text}")
+        data, usage = chat_json_with_usage(self._llm, _system_prompt(today), f"用户：{text}")
+        return self._spec_from_llm_data(data, text), usage
+
+    def _spec_from_llm_data(self, data: dict, text: str) -> ParsedOrderSpec:
         try:
             category = OrderCategory(str(data.get("category") or "other"))
         except ValueError as exc:
@@ -498,14 +506,23 @@ class OrderParser:
         return self._parse_update_via_rules(text)
 
     def _parse_update_via_llm(self, text: str, order_ctx: dict[str, Any]) -> ParsedUpdate:
+        parsed, _usage = self._parse_update_via_llm_with_usage(text, order_ctx)
+        return parsed
+
+    def _parse_update_via_llm_with_usage(
+        self, text: str, order_ctx: dict[str, Any]
+    ) -> tuple[ParsedUpdate, dict]:
         today = self._now_fn().date()
-        data = self._llm.parse_json(_update_system_prompt(today, order_ctx), f"用户说：{text}")
+        data, usage = chat_json_with_usage(
+            self._llm, _update_system_prompt(today, order_ctx), f"用户说：{text}"
+        )
         raw_patch = data.get("patch") if isinstance(data.get("patch"), dict) else {}
-        return ParsedUpdate(
+        parsed = ParsedUpdate(
             patch=self._normalize_patch(raw_patch),
             reply=str(data.get("reply") or ""),
             parse_mode="llm",
         )
+        return parsed, usage
 
     @staticmethod
     def _normalize_patch(raw: dict[str, Any]) -> dict[str, Any]:

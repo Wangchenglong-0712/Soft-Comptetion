@@ -452,7 +452,7 @@ def build_runtime(
 
     # ---------- AI+ 能力装配（P1/P2）：云端不可用时自动降级本地模型/规则 ----------
     local_ai = LocalAIEngine(enabled=settings.local_ai_enabled)
-    ai_audit = AIAuditService(session_factory, enabled=settings.ai_audit_enabled)
+    ai_audit = AIAuditService(session_factory, enabled=settings.ai_audit_enabled, settings=settings)
     ai_quota = AIQuotaGuard(ai_audit, settings)
     ai_policy = AIPolicyService(session_factory)
     # AI 模拟下单核价智能体：只读打开官方下单页观察费用；登录/验证码不绕过，必要时 AI/规则估算

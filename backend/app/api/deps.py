@@ -130,20 +130,28 @@ def enforce_ai_quota(rt: Runtime, user_id: str | None, request: Request | None =
     携带 request 时把预留 token 记在 request.state，由响应中间件统一释放；
     仅本地 AI 策略下不占用云端配额。
     """
-    limit = int(getattr(rt.settings, "ai_daily_cloud_call_limit", 0) or 0)
-    if limit <= 0 or not user_id:
+    call_limit = int(getattr(rt.settings, "ai_daily_cloud_call_limit", 0) or 0)
+    token_limit = int(getattr(rt.settings, "ai_daily_cloud_token_limit", 0) or 0)
+    if (call_limit <= 0 and token_limit <= 0) or not user_id:
         return
     if not rt.ai_policy.cloud_allowed(user_id):
         return
     try:
         token = rt.ai_quota.reserve(user_id)
     except AIQuotaExceeded as exc:
+        if exc.kind == "tokens":
+            detail = (
+                f"今日云端 AI token 用量已达上限（{exc.limit} tokens/日）；"
+                "可开启「仅本地 AI」继续离线使用，或明日再试"
+            )
+        else:
+            detail = (
+                f"今日云端 AI 调用已达上限（{exc.limit} 次/日）；"
+                "可开启「仅本地 AI」继续离线使用，或明日再试"
+            )
         raise HTTPException(
             status_code=429,
-            detail=(
-                f"今日云端 AI 调用已达上限（{limit} 次/日）；"
-                "可开启「仅本地 AI」继续离线使用，或明日再试"
-            ),
+            detail=detail,
             headers={"Retry-After": "3600"},
         ) from exc
     if token and request is not None:

@@ -45,7 +45,7 @@ from app.services.flight_fees import (
     compute_flight_fees,
     passenger_fares_from_event,
 )
-from app.services.llm_client import LLMError
+from app.services.llm_client import LLMError, chat_json_with_usage
 from app.services.trip_legs import (
     all_trip_dates,
     passenger_counts_from_conditions,
@@ -692,6 +692,7 @@ class FareProbeAgent:
         evidence: list[str] = []
         checkout_observation: dict | None = None
         ai_model: str | None = None
+        ai_usage: dict | None = None
         fallback_reason: str | None = None
         ai_reason = ""
         full_page_observation: dict | None = None
@@ -843,6 +844,7 @@ class FareProbeAgent:
                     price_per_person = ticket_price + airport_fee + fuel_surcharge + tax
                     confidence = str(ai_result.get("confidence") or "low")
                     ai_model = getattr(self._llm, "model", None) or "deepseek"
+                    ai_usage = ai_result.get("usage")
                     ai_reason = str(ai_result.get("reason") or "")[:200]
                     for quote_text in ai_result.get("evidence_quotes") or []:
                         if quote_text not in evidence:
@@ -926,6 +928,7 @@ class FareProbeAgent:
             "evidence": evidence[:6],
             "steps": steps,
             "ai_model": ai_model,
+            "ai_usage": ai_usage,
             "fallback_reason": fallback_reason,
             "disclaimer": DISCLAIMER,
             "checked_at_local": self._now_fn().strftime("%Y-%m-%d %H:%M:%S"),
@@ -1000,7 +1003,8 @@ class FareProbeAgent:
                 "page_text_excerpt": excerpt,
             },
         }
-        data = self._llm.chat_json(
+        data, usage = chat_json_with_usage(
+            self._llm,
             system_prompt,
             json.dumps(user_payload, ensure_ascii=False, default=str),
             temperature=0.0,
@@ -1058,6 +1062,7 @@ class FareProbeAgent:
             "confidence": confidence,
             "reason": _collapse(str(data.get("reason") or ""))[:200],
             "evidence_quotes": quotes,
+            "usage": usage,
         }
 
     def _audit_record(self, result: dict, *, quote: dict) -> None:
@@ -1093,6 +1098,7 @@ class FareProbeAgent:
                 "tool_trace": [str(step.get("name") or "plan") for step in result.get("steps") or []],
                 "booking_url_host": urlparse(str(quote.get("booking_url") or "")).netloc[:80],
             },
+            usage=result.get("ai_usage"),
         )
 
     # ---------- 缓存 ----------

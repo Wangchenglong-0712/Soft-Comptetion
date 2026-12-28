@@ -20,6 +20,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app.models import AIInvocation
 from app.services.clock import local_to_utc, now_utc, shanghai_now, utc_to_local
+from app.services.llm_client import normalize_usage
 
 logger = logging.getLogger(__name__)
 
@@ -42,11 +43,42 @@ def _clip(value: Any, limit: int) -> str:
 class AIAuditService:
     STATS_CACHE_TTL_SECONDS = 5.0
 
-    def __init__(self, session_factory: sessionmaker, *, enabled: bool = True) -> None:
+    def __init__(
+        self, session_factory: sessionmaker, *, enabled: bool = True, settings=None
+    ) -> None:
         self._session_factory = session_factory
         self._enabled = enabled
+        self._settings = settings
         self._stats_cache: dict[str, tuple[float, dict]] = {}
         self._stats_lock = threading.Lock()
+
+    def _price_config(self) -> tuple[bool, float, float]:
+        prompt_price = float(getattr(self._settings, "ai_price_prompt_per_mtok", 0.0) or 0.0)
+        completion_price = float(
+            getattr(self._settings, "ai_price_completion_per_mtok", 0.0) or 0.0
+        )
+        return (prompt_price > 0 or completion_price > 0), prompt_price, completion_price
+
+    def _estimate_cost(self, prompt_tokens: int, completion_tokens: int) -> float | None:
+        configured, prompt_price, completion_price = self._price_config()
+        if not configured:
+            return None
+        return round(
+            (prompt_tokens * prompt_price + completion_tokens * completion_price) / 1_000_000, 6
+        )
+
+    @staticmethod
+    def _row_tokens(row: AIInvocation) -> dict:
+        prompt_tokens = max(0, int(getattr(row, "prompt_tokens", 0) or 0))
+        completion_tokens = max(0, int(getattr(row, "completion_tokens", 0) or 0))
+        total_tokens = max(
+            0, int(getattr(row, "total_tokens", 0) or 0)
+        ) or (prompt_tokens + completion_tokens)
+        return {
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "total_tokens": total_tokens,
+        }
 
     def _invalidate_stats_cache(self) -> None:
         with self._stats_lock:
@@ -72,10 +104,15 @@ class AIAuditService:
         checks_passed: bool | None = None,
         adopted: bool | None = None,
         detail: dict | None = None,
+        usage: dict | None = None,
     ) -> int | None:
-        """落一条 AI 调用记录；返回 id（失败/禁用返回 None，绝不抛出）。"""
+        """落一条 AI 调用记录；返回 id（失败/禁用返回 None，绝不抛出）。
+
+        ``usage`` 为云端模型返回的 token 用量（prompt/completion/total）；缺失时按 0 记录。
+        """
         if not self._enabled:
             return None
+        tokens = normalize_usage(usage)
         try:
             with self._session_factory.begin() as session:
                 row = AIInvocation(
@@ -87,6 +124,9 @@ class AIAuditService:
                     mode=str(mode)[:16],
                     status=str(status)[:16],
                     latency_ms=max(0, int(latency_ms)),
+                    prompt_tokens=tokens["prompt_tokens"],
+                    completion_tokens=tokens["completion_tokens"],
+                    total_tokens=tokens["total_tokens"],
                     input_summary=_clip(input_summary, 320),
                     output_summary=_clip(output_summary, 320),
                     checks_passed=checks_passed,
@@ -101,8 +141,9 @@ class AIAuditService:
             logger.exception("记录 AI 调用审计失败（忽略）")
             return None
 
-    @staticmethod
-    def _out(row: AIInvocation) -> dict:
+    @classmethod
+    def _out(cls, row: AIInvocation) -> dict:
+        tokens = cls._row_tokens(row)
         return {
             "id": row.id,
             "user_id": row.user_id,
@@ -113,6 +154,7 @@ class AIAuditService:
             "mode": row.mode,
             "status": row.status,
             "latency_ms": row.latency_ms,
+            "tokens": tokens,
             "input_summary": row.input_summary,
             "output_summary": row.output_summary,
             "checks_passed": row.checks_passed,
@@ -152,6 +194,24 @@ class AIAuditService:
             )
         return int(count or 0)
 
+    def count_cloud_tokens_today(self, user_id: str | None, *, now_fn=None) -> int:
+        """统计某用户今日（本地日界）云端 AI 已消耗 token 总数（用于 token 成本配额）。"""
+        if not user_id:
+            return 0
+        local_now = (now_fn or shanghai_now)()
+        day_start_local = local_now.replace(hour=0, minute=0, second=0, microsecond=0)
+        day_start_utc = local_to_utc(day_start_local)
+        with self._session_factory() as session:
+            total = session.scalar(
+                select(func.coalesce(func.sum(AIInvocation.total_tokens), 0)).where(
+                    AIInvocation.user_id == user_id,
+                    AIInvocation.created_at >= day_start_utc,
+                    AIInvocation.mode.in_(["cloud", "fallback"]),
+                    AIInvocation.provider.notin_(["local", "rules", "page_probe"]),
+                )
+            )
+        return int(total or 0)
+
     def stats(self, *, user_id: str | None = None) -> dict:
         cache_key = user_id or "*"
         now_mono = time.monotonic()
@@ -174,6 +234,9 @@ class AIAuditService:
         adopted = 0
         checks_failed = 0
         latencies: list[int] = []
+        total_prompt_tokens = 0
+        total_completion_tokens = 0
+        total_tokens_sum = 0
         for row in rows:
             by_mode[row.mode] = by_mode.get(row.mode, 0) + 1
             by_purpose[row.purpose] = by_purpose.get(row.purpose, 0) + 1
@@ -181,6 +244,10 @@ class AIAuditService:
             by_status[row.status] = by_status.get(row.status, 0) + 1
             latency = max(0, int(row.latency_ms or 0))
             latencies.append(latency)
+            tokens = self._row_tokens(row)
+            total_prompt_tokens += tokens["prompt_tokens"]
+            total_completion_tokens += tokens["completion_tokens"]
+            total_tokens_sum += tokens["total_tokens"]
             if row.mode == "fallback":
                 fallbacks[row.purpose] = fallbacks.get(row.purpose, 0) + 1
             if row.adopted is True:
@@ -198,6 +265,9 @@ class AIAuditService:
                     "adopted": 0,
                     "checks_failed": 0,
                     "latencies": [],
+                    "prompt_tokens": 0,
+                    "completion_tokens": 0,
+                    "total_tokens": 0,
                 },
             )
             detail["count"] += 1
@@ -207,23 +277,49 @@ class AIAuditService:
             if row.checks_passed is False:
                 detail["checks_failed"] += 1
             detail["latencies"].append(latency)
+            detail["prompt_tokens"] += tokens["prompt_tokens"]
+            detail["completion_tokens"] += tokens["completion_tokens"]
+            detail["total_tokens"] += tokens["total_tokens"]
             if row.created_at is not None:
                 day = utc_to_local(row.created_at).date().isoformat()
                 bucket = by_day.setdefault(
                     day,
-                    {"date": day, "total": 0, "cloud": 0, "local": 0, "fallback": 0, "checks_failed": 0},
+                    {
+                        "date": day,
+                        "total": 0,
+                        "cloud": 0,
+                        "local": 0,
+                        "fallback": 0,
+                        "checks_failed": 0,
+                        "prompt_tokens": 0,
+                        "completion_tokens": 0,
+                        "total_tokens": 0,
+                    },
                 )
                 bucket["total"] += 1
                 if row.mode in ("cloud", "local", "fallback"):
                     bucket[row.mode] += 1
                 if row.checks_passed is False:
                     bucket["checks_failed"] += 1
+                bucket["prompt_tokens"] += tokens["prompt_tokens"]
+                bucket["completion_tokens"] += tokens["completion_tokens"]
+                bucket["total_tokens"] += tokens["total_tokens"]
         for detail in purpose_detail.values():
             values = sorted(detail.pop("latencies"))
             detail["avg_latency_ms"] = round(sum(values) / len(values), 1) if values else 0.0
             detail["p95_latency_ms"] = _percentile(values, 95)
+            prompt_tokens = detail.pop("prompt_tokens")
+            completion_tokens = detail.pop("completion_tokens")
+            total_tokens = detail.pop("total_tokens")
+            detail["tokens"] = {
+                "prompt_tokens": prompt_tokens,
+                "completion_tokens": completion_tokens,
+                "total_tokens": total_tokens,
+            }
+            detail["estimated_cost_usd"] = self._estimate_cost(prompt_tokens, completion_tokens)
         sorted_latencies = sorted(latencies)
         total = len(rows)
+        price_configured, prompt_price, completion_price = self._price_config()
         result = {
             "total": total,
             "by_mode": by_mode,
@@ -242,6 +338,19 @@ class AIAuditService:
                 "p50": _percentile(sorted_latencies, 50),
                 "p95": _percentile(sorted_latencies, 95),
                 "max": max(latencies) if latencies else 0,
+            },
+            "tokens": {
+                "prompt_tokens": total_prompt_tokens,
+                "completion_tokens": total_completion_tokens,
+                "total_tokens": total_tokens_sum,
+            },
+            "cost": {
+                "configured": bool(price_configured),
+                "prompt_per_mtok": prompt_price,
+                "completion_per_mtok": completion_price,
+                "estimated_usd": self._estimate_cost(
+                    total_prompt_tokens, total_completion_tokens
+                ),
             },
             "purpose_detail": purpose_detail,
             "by_day": [by_day[day] for day in sorted(by_day)][-7:],
