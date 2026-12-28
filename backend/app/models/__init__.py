@@ -20,6 +20,7 @@ from .notification_delivery import NotificationDelivery
 from .notification_event import NotificationChannelEvent
 from .ops import RateLimitEvent, RuntimeLock
 from .order_diagnostic import OrderPollDiagnostic
+from .order_scheduler_state import OrderSchedulerState
 from .price_snapshot import FlightPriceSnapshot
 from .receipt import Receipt
 from .share import OrderMember, OrderMemberVote, OrderShare
@@ -55,6 +56,7 @@ __all__ = [
     "InsightReport",
     "FlightPollLog",
     "OrderPollDiagnostic",
+    "OrderSchedulerState",
     "User",
     "UserAISetting",
     "UserDeviceToken",

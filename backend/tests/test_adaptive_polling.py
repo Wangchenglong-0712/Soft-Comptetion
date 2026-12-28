@@ -156,6 +156,46 @@ def test_adaptive_schedule_skips_awaiting_payment_wait_and_cleans_state(session_
     assert order_id not in poller._last_polled
 
 
+def test_adaptive_schedule_persists_across_poller_restart(session_factory, bus):
+    """重启（新 poller 实例）后仍从数据库读取 last_polled_at，不因内存丢失立即重复巡检。"""
+    clock = {"now": datetime(2026, 12, 22, 10, 0)}
+    order_id = _make_order(session_factory, route="北京-上海", date="2027-02-14")
+    source = FakeFlyAISource({("北京", "上海", "2027-02-14"): [_flight("CA1001")]})
+    kwargs = dict(
+        adaptive_polling=True,
+        base_interval_seconds=1800,
+        now_fn=lambda: clock["now"],
+    )
+    first_poller = RealFlightPoller(session_factory, bus, source, **kwargs)
+    first = first_poller.poll_once()
+    assert first["queries"] == 1
+    with session_factory() as session:
+        from app.models import OrderSchedulerState
+
+        state = session.get(OrderSchedulerState, order_id)
+        assert state is not None and state.last_polled_at == clock["now"]
+
+    # 模拟进程重启：新实例内存为空，但数据库记录了上次巡检时间
+    clock["now"] += timedelta(seconds=10)
+    restarted = RealFlightPoller(session_factory, bus, source, **kwargs)
+    second = restarted.poll_once()
+    assert second["queries"] == 0
+    assert second["skipped_not_due"] == 1
+    assert len(source.calls) == 1
+
+    # 到期后恢复巡检；订单取消后全量巡检清理持久化状态
+    clock["now"] += timedelta(seconds=1800)
+    third = restarted.poll_once()
+    assert third["queries"] == 1
+    with session_factory.begin() as session:
+        session.get(DelegationOrder, order_id).status = OrderStatus.CANCELLED
+    restarted.poll_once()
+    with session_factory() as session:
+        from app.models import OrderSchedulerState
+
+        assert session.get(OrderSchedulerState, order_id) is None
+
+
 def test_api_validates_priority_condition(client):
     base = {
         "target": "福州-成都",

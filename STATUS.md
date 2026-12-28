@@ -8,7 +8,9 @@
 - **PWA 静态资源**：单端口模式挂载 `dist` 根目录全部静态文件（含 PNG 图标 / Apple touch icon / Service Worker），缺失静态资源返回 404 而不是 `index.html`。
 - **首次查价**：用户端/飞书确认激活机票委托后立即后台触发一次定向查价（结果经 WS `refresh_result` 推送）。
 - **改价回填**：待付款期间官方调价后允许按实际支付金额回填，回执记录 `price_changed` / `variance` / `amount_matches`，不再 409 拒绝；Web/Android 同步。
-- **AI 配额与仅本地 AI 全链路**：`/api/orders/parse`、文本改单、`/api/ai/draft`、飞书机器人、巡检自动 fare-probe 均纳入每日云端配额/用户 AI 策略；策略读取失败改为 fail-closed；匿名解析/草稿被拒绝。
+- **AI 配额与仅本地 AI 全链路**：`/api/orders/parse`、文本改单、`/api/ai/draft`、飞书机器人、巡检自动 fare-probe 均纳入每日云端配额/用户 AI 策略；策略读取失败改为 fail-closed；匿名解析/草稿被拒绝。新增 `AIQuotaGuard` 原子预留（并发请求也计入上限，响应中间件统一释放），飞书/巡检自动核价复用同一容量判断。
+- **真正 token 级流式**：DeepSeek 客户端支持 `stream=True` SSE 解析并逐 token 回调；AgentEngine/AgentService 透传增量，`/api/agent/run/stream` 在工具/生成期间实时推送 `delta`（工具中间文本用 `delta_reset` 清理）；本地规划器仍保持渐进分段展示。
+- **持久化调度**：新增 `order_scheduler_states`（迁移 `0022_order_scheduler_states`）持久化每单 `last_polled_at`，进程重启/多实例共享巡检节奏，取消/过期单自动清理。
 - **真实源就绪状态**：`/api/status` 新增 `real_flight_source_ready` / `real_flight_source_reason` / `real_flight_source_detail` / `real_flight_ready`；容器生产模板默认关闭真实源。
 - **付款截图核验语义**：仅“单号有效 + 金额一致 + 明确已支付 + 平台可识别”才 `verified=true`；否则为“字段一致，待人工确认”。
 - **预测口径**：样本充分性改为至少 3 个自然日；校准方法改名为 `score_sigmoid_backtest_shrink` 并注明非标准 Platt；回测增加 naive persistence 基线（`naive_mae` 等）；预测弹层显示冷启动积累进度。
@@ -22,7 +24,8 @@
 - **AI 审计统计缓存**：`AIAuditService.stats()` 增加短 TTL 缓存并在写入/采纳/删除时失效，降低 `/metrics` 重复抓取开销。
 - **LLM 客户端退避重试**：DeepSeek/Vision 客户端对网络抖动与 408/429/5xx 做有限次 jitter 退避重试（`DEEPSEEK_MAX_RETRIES` / `DEEPSEEK_BACKOFF_SECONDS`），4xx 鉴权/参数错误立即失败。
 - **SQLite 外键**：连接初始化启用 `PRAGMA foreign_keys=ON`。
-- **SSE 表述诚实化**：文档与界面说明改为“执行进度推送 + 完成后分段展示（非 token 级流式）”。
+- **SSE 表述诚实化**：云端 LLM 为真正 token 级流式；本地规划器/降级回复为“执行进度推送 + 完成后分段展示”，文档已区分。
+- **大文件拆分（第一阶段）**：`real_flight.py` 拆出 `flight_sources.py`（数据源适配/解析/故障切换），`audit_chain.py` 拆出 `audit_chain_core.py`（哈希/HMAC/追加/校验原语），`UserView.vue` 样式外置为 `user-view.css`；旧导入路径保持向后兼容。
 
 ## 2. 验证方式与证据
 
@@ -32,7 +35,7 @@
 powershell -ExecutionPolicy Bypass -File scripts\quality.ps1
 ```
 
-- 后端：`pytest` 全量（当前 648 项）+ 覆盖率门禁（≥80%）。
+- 后端：`pytest` 全量（当前 652 项）+ 覆盖率门禁（≥80%）。
 - 前端：lint、42 项 Node 单测、构建、E2E。
 - Android：在 ASCII 临时目录执行 Gradle `testDebugUnitTest`（4 项逻辑单测），CI 已加入对应 Job。
 - 安全/配置：密钥扫描、文档一致性（含版本一致性）、备份恢复演练、离线 AI 评测 61/61。

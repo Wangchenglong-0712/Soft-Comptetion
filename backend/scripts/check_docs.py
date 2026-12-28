@@ -250,6 +250,7 @@ def run_checks() -> list[str]:
         "0019_calendar_subscriptions",
         "0020_admin_action_logs",
         "0021_notification_channel_events",
+        "0022_order_scheduler_states",
     ):
         for name in ("README.md", "环境说明.txt", "工程化说明.md", "项目计划书.md"):
             if version not in texts.get(name, ""):

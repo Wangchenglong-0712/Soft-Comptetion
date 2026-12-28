@@ -41,7 +41,7 @@ Python   : 3.12.16
   - pydantic-settings 2.16.4 配置管理
   - sqlalchemy 2.1.10        ORM (SQLite 存储)
   - httpx 0.29.0             HTTP 客户端 (DeepSeek / 高德 / Webhook / 核价 / 压测脚本)
-  - pytest 9.2.0             单元测试 (当前 651 项后端 / 83 个测试文件 + 42 项前端 node:test（含组件 SSR 渲染）+ 浏览器 E2E，零网络)
+  - pytest 9.2.0             单元测试 (当前 652 项后端 / 83 个测试文件 + 42 项前端 node:test（含组件 SSR 渲染）+ 浏览器 E2E，零网络)
   - cryptography 51.0.1      飞书加密事件 AES-256-CBC 解密 + 本地 HTTPS 自签名证书生成 + Web Push VAPID/内容加密
   - python-dotenv 1.2.4       .env 密钥管理 (API Key 不入库)
   - nodejs 22.24.0 (conda-forge)  前端构建工具链
@@ -253,3 +253,6 @@ Python   : 3.12.16
   在 App「我的数据 → 服务器连接」或服务不可用页填写 https://<服务器域名> 并保存并连接（或构建时 -ServerUrl 注入）；
   本地演示时才先运行 .\启动服务.ps1 并自动发现/填写局域网地址（只填 IP:端口 私网会自动补 http://，公网域名默认 https://）。
   完整说明见 docs\APK打包说明.md，服务器部署见 docs\服务器部署.md。
+
+数据库迁移最新：0022_order_scheduler_states（order_scheduler_states 表持久化真实盯票 last_polled_at，重启/多实例共享调度节奏）。
+

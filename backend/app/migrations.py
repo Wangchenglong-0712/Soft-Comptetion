@@ -514,6 +514,23 @@ def _revert_notification_channel_events(conn: Connection) -> None:
     _drop_table_if_exists(conn, "notification_channel_events")
 
 
+def _migrate_order_scheduler_states(conn: Connection) -> None:
+    """0022：真实盯票调度状态持久化（重启/多实例共享 last_polled_at）。"""
+    conn.execute(
+        text(
+            "CREATE TABLE IF NOT EXISTS order_scheduler_states ("
+            "order_id INTEGER PRIMARY KEY, "
+            "last_polled_at DATETIME NOT NULL, "
+            "updated_at DATETIME NOT NULL, "
+            "FOREIGN KEY(order_id) REFERENCES delegation_orders(id) ON DELETE CASCADE)"
+        )
+    )
+
+
+def _revert_order_scheduler_states(conn: Connection) -> None:
+    _drop_table_if_exists(conn, "order_scheduler_states")
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(version=BASELINE_VERSION, name="baseline schema managed by SQLAlchemy models"),
     Migration(
@@ -635,6 +652,12 @@ MIGRATIONS: tuple[Migration, ...] = (
         name="per-channel notification delivery outcome events",
         apply=_migrate_notification_channel_events,
         revert=_revert_notification_channel_events,
+    ),
+    Migration(
+        version="0022_order_scheduler_states",
+        name="persisted per-order real-flight poll schedule state",
+        apply=_migrate_order_scheduler_states,
+        revert=_revert_order_scheduler_states,
     ),
 )
 
