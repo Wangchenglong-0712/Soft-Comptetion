@@ -25,7 +25,11 @@
 - **LLM 客户端退避重试**：DeepSeek/Vision 客户端对网络抖动与 408/429/5xx 做有限次 jitter 退避重试（`DEEPSEEK_MAX_RETRIES` / `DEEPSEEK_BACKOFF_SECONDS`），4xx 鉴权/参数错误立即失败。
 - **SQLite 外键**：连接初始化启用 `PRAGMA foreign_keys=ON`。
 - **SSE 表述诚实化**：云端 LLM 为真正 token 级流式；本地规划器/降级回复为“执行进度推送 + 完成后分段展示”，文档已区分。
-- **大文件拆分（第一阶段）**：`real_flight.py` 拆出 `flight_sources.py`（数据源适配/解析/故障切换），`audit_chain.py` 拆出 `audit_chain_core.py`（哈希/HMAC/追加/校验原语），`UserView.vue` 样式外置为 `user-view.css`；旧导入路径保持向后兼容。
+- **大文件拆分（两阶段）**：
+  - `real_flight.py` 拆出 `flight_sources.py`（数据源适配/解析/故障切换）与 `flight_payment_monitor.py`（待付款行情/链接变化监测），行数降至约 1476；
+  - `audit_chain.py` 拆出 `audit_chain_core.py`（哈希/HMAC/追加/校验原语）；
+  - `UserView.vue` 样式外置 `user-view.css`，付款闭环/查价逻辑拆到 `composables/useUserOrderActions.js`（截图核验、改价差异回填、付款确认/放弃、定向查价），行数降至约 3204；旧导入/行为保持兼容。
+- **Runtime 分组重构**：`Runtime` 不再平铺 58 个字段，拆为 `RuntimeCore / RuntimeMessaging / RuntimeOrders / RuntimeAI / RuntimePlatform`（`runtime_groups.py`），保留 `rt.xxx` 兼容访问与 `group_of()` 查询；服务装配整体移到 `runtime_factory.py`，`runtime.py` 仅保留 5 组容器与兼容入口（139 行）。
 - **端侧离线草稿**：新增 `frontend/src/utils/offlineDraft.js`，服务端/网络不可用时浏览器本地规则 + 端侧意图模型抽取航线/日期/预算/张数/偏好并回填表单（不自动提交），使 PWA 离线也能完成建单草稿。
 - **真实试点指标脚本**：新增只读 `backend/scripts/pilot_metrics.py`（用户数/委托/确认率/通知成功率/AI 模式/真实快照天数），带 `--min-users` 与确认率门禁，无真实数据时如实返回 0/null。
 
@@ -50,4 +54,4 @@ powershell -ExecutionPolicy Bypass -File scripts\quality.ps1
 - FlyAI / 第二真实源与容器生产环境真实票源连通性需要部署环境提供凭据/CLI；本仓库默认容器模板不包含 FlyAI CLI。
 - Android 真机完整点击回归与 FCM 后台推送需要真机/推送密钥；当前环境 `adb devices` 无设备、无 AVD，仓库也无 `google-services.json`/Firebase 凭据，属于外部阻塞项；已补 JVM 单测、CI 构建测试与通知深链代码，但未声称完成真机全流程回归。
 - 第二真实等待品类需要可稳定访问且合规的真实数据源/API 凭据（如演出/餐厅/酒店开放接口），当前仓库未提供此类凭据；为避免伪造“真实品类”，未用 Mock 冒充。真正端侧大模型（非现有轻量逻辑回归意图模型）需额外模型权重/运行时依赖，需先确认引入方式。
-- 多进程/多实例调度（PostgreSQL/Redis 等）与第二真实等待品类仍是后续架构演进项，不在本轮交付内。
+- 多进程/多实例调度：已完成持久化每单调度状态 + 既有数据库租约锁；真正多 worker 实时 WS/事件总线仍需 PostgreSQL LISTEN/NOTIFY 或 Redis 等外部依赖（需用户确认引入），完整方案对比见 `docs/多实例与事件总线评估.md`。第二真实等待品类仍是需真实数据源凭据的后续项。
