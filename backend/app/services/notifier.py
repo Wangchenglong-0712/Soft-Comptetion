@@ -43,6 +43,9 @@ class LoggingNotifier:
     def notify_daily_brief(self, user_id: str, brief: dict) -> None:
         logger.info("AI 守候日报待发送: user=%s %s", user_id, brief.get("headline"))
 
+    def notify_ai_watch(self, user_id: str, payload: dict) -> None:
+        logger.info("AI 值守提醒待发送: user=%s %s", user_id, payload.get("title"))
+
 
 class MultiNotifier:
     """按通道尝试广播通知；各通道独立隔离，任一异常不影响后续通道与主链路。"""
@@ -155,6 +158,16 @@ class MultiNotifier:
             kind="daily_brief",
             user_id=user_id,
             args=(user_id, brief),
+            order=None,
+        )
+
+    def notify_ai_watch(self, user_id: str, payload: dict) -> list[dict]:
+        """AI 值守回合主动提醒（软性价格变化等，不含硬性命中决策卡）。"""
+        return self._dispatch(
+            method="notify_ai_watch",
+            kind="ai_watch",
+            user_id=user_id,
+            args=(user_id, payload),
             order=None,
         )
 

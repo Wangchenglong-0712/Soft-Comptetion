@@ -216,7 +216,7 @@ class DecisionExplainService:
         }
 
     def _enhance_cloud(self, user_id: str, order_id: int, order: DelegationOrder, facts: dict,
-                       local: dict) -> dict:
+                       local: dict, purpose: str = "decision_explain") -> dict:
         started = time.monotonic()
         facts_text = json.dumps(facts, ensure_ascii=False)
         system_prompt = (
@@ -255,7 +255,7 @@ class DecisionExplainService:
         }
         latency_ms = int((time.monotonic() - started) * 1000)
         invocation_id = self._record(
-            purpose="decision_explain",
+            purpose=purpose,
             provider="deepseek",
             model=payload["model"],
             mode="cloud",
@@ -278,6 +278,7 @@ class DecisionExplainService:
         *,
         card_id: int | None = None,
         user_id: str | None = None,
+        purpose: str = "decision_explain",
     ) -> dict:
         started = time.monotonic()
         if not self.enabled:
@@ -356,7 +357,9 @@ class DecisionExplainService:
         fallback_reason = None
         if cloud_eligible:
             try:
-                payload = self._enhance_cloud(owner, order_id, order, facts, local)
+                payload = self._enhance_cloud(
+                    owner, order_id, order, facts, local, purpose=purpose
+                )
             except LLMError as exc:
                 fallback_reason = str(exc)[:200]
                 logger.warning("决策解释云端增强失败，使用本地模板: %s", exc)
@@ -369,7 +372,7 @@ class DecisionExplainService:
                     "fallback_reason": fallback_reason,
                 }
                 invocation_id = self._record(
-                    purpose="decision_explain",
+                    purpose=purpose,
                     provider="local",
                     model="local-explain-v1",
                     mode="fallback",
@@ -400,7 +403,7 @@ class DecisionExplainService:
                 "fallback_reason": fallback_reason,
             }
             invocation_id = self._record(
-                purpose="decision_explain",
+                purpose=purpose,
                 provider="local",
                 model="local-explain-v1",
                 mode="local",

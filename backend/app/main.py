@@ -46,6 +46,7 @@ from app.api import (
     status,
     users,
     voice,
+    watch,
     ws,
 )
 from app.api.deps import require_admin
@@ -186,6 +187,7 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
     app.include_router(receipts.router, prefix="/api")
     app.include_router(me.router, prefix="/api")
     app.include_router(ai.router, prefix="/api")
+    app.include_router(watch.router, prefix="/api")
     app.include_router(agent.router, prefix="/api")
     app.include_router(voice.router, prefix="/api")
     app.include_router(intel.router, prefix="/api")

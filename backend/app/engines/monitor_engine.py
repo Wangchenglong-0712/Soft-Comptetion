@@ -79,6 +79,7 @@ class MonitorEngine:
         self._event_revalidator = event_revalidator
         self._deferred: list[dict] = []  # 免打扰时段暂存的候选事件（待时段结束后补发）
         self._deferred_lock = threading.Lock()
+        self._card_listeners: list = []
         self._unsubscribe = bus.subscribe(self.handle_event)
 
     def close(self) -> None:
@@ -88,6 +89,11 @@ class MonitorEngine:
     def set_event_revalidator(self, revalidator) -> None:
         """运行时注入免打扰补发前的行情复核器（真实模式巡检提供实时查价）。"""
         self._event_revalidator = revalidator
+
+    def add_card_listener(self, callback) -> None:
+        """注册决策卡生成后的监听回调：callback(order, card)；异常隔离不影响主链路。"""
+        if callable(callback) and callback not in self._card_listeners:
+            self._card_listeners.append(callback)
 
     @property
     def deferred_count(self) -> int:
@@ -348,6 +354,11 @@ class MonitorEngine:
         # 提交成功后再通知（W4 时 Notifier 变成 WebSocket 推送）
         for order, card in to_notify:
             self._notifier.notify(order, card)
+            for listener in list(self._card_listeners):
+                try:
+                    listener(order, card)
+                except Exception:  # noqa: BLE001  # 监听失败不影响命中通知主链路
+                    logger.exception("决策卡生成后监听回调异常（忽略）: order=%s", order.id)
         if should_defer:
             self._defer_event(event)
         return cards

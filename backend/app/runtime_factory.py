@@ -32,6 +32,9 @@ from app.services.ai_assistant import AIAssistantService
 from app.services.ai_audit import AIAuditService
 from app.services.ai_quota import AIQuotaGuard
 from app.services.ai_policy import AIPolicyService
+from app.services.ai_watch import AIWatchService
+from app.services.purchase_advisor import PurchaseAdvisorService
+from app.services.watch_strategy import WatchStrategyService
 from app.services.admin_audit import AdminAuditService
 from app.services.admin_sessions import AdminSessionService
 from app.services.audit_chain import AuditChainService, configure_audit_hmac_key
@@ -351,6 +354,10 @@ def build_runtime(
         except Exception:  # noqa: BLE001  # 每日简报失败不影响清扫结果
             logger.exception("AI 守候日报自动触发异常（忽略）")
         try:
+            ai_watch.tick()
+        except Exception:  # noqa: BLE001  # AI 值守回合失败不影响清扫结果
+            logger.exception("AI 值守回合自动触发异常（忽略）")
+        try:
             outbox.retry_due(outbox_senders)
         except Exception:  # noqa: BLE001  # 通知重试失败不影响清扫结果
             logger.exception("通知 outbox 重试异常（忽略）")
@@ -548,6 +555,51 @@ def build_runtime(
         price_basis=price_basis,
         history_days=settings.ai_forecast_history_days,
     )
+    # AI 主理值守：策略师（目标→放宽阶梯/建议）+ 购买顾问（命中时刻建议）+ 事件驱动值守回合
+    watch_strategy = WatchStrategyService(
+        session_factory,
+        settings,
+        wait_insight=wait_insight,
+        alternatives=alternatives,
+        forecast=forecast,
+        llm=llm,
+        audit=ai_audit,
+        ai_policy=ai_policy,
+        order_service=order_service,
+        ws_notifier=ws_notifier,
+    )
+    purchase_advisor = PurchaseAdvisorService(
+        session_factory,
+        settings,
+        explain=explain,
+        alternatives=alternatives,
+        audit=ai_audit,
+        ai_policy=ai_policy,
+    )
+    ai_watch = AIWatchService(
+        session_factory,
+        settings,
+        notifier=notifier,
+        ws_notifier=ws_notifier,
+        forecast=forecast,
+        wait_insight=wait_insight,
+        strategy=watch_strategy,
+        advisor=purchase_advisor,
+        llm=llm,
+        audit=ai_audit,
+        ai_policy=ai_policy,
+    )
+    if real_flight_poller is not None:
+        try:
+            real_flight_poller.set_poll_listener(ai_watch.on_poll)
+        except Exception:  # noqa: BLE001
+            logger.exception("挂载巡检后的 AI 值守监听失败（忽略）")
+    try:
+        monitor_engine.add_card_listener(
+            lambda order, card: ai_watch.on_card_hit(order.id, card.id)
+        )
+    except Exception:  # noqa: BLE001
+        logger.exception("挂载决策卡命中后的 AI 值守监听失败（忽略）")
     agent_deps = AgentToolDeps(
         session_factory=session_factory,
         settings=settings,
@@ -657,6 +709,9 @@ def build_runtime(
             vision=vision,
             ai_policy=ai_policy,
             alternatives=alternatives,
+            watch_strategy=watch_strategy,
+            purchase_advisor=purchase_advisor,
+            ai_watch=ai_watch,
         ),
         platform=RuntimePlatform(
             audit_chain=audit_chain,

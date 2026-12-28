@@ -167,10 +167,15 @@ class RealFlightPoller:
         self._refresh_inflight: dict[int, Future] = {}
         self._refresh_cache: dict[int, tuple[float, dict]] = {}
         self._on_refresh_complete = on_refresh_complete
+        self._poll_listener = None
 
     def set_refresh_listener(self, callback) -> None:
         """定向刷新完成回调：callback(order_id, result)（用于 WS 推送结果）。"""
         self._on_refresh_complete = callback
+
+    def set_poll_listener(self, callback) -> None:
+        """巡检完成后的监听回调：callback(order_ids, trigger='poll')（用于 AI 值守回合）。"""
+        self._poll_listener = callback if callable(callback) else None
 
     @contextmanager
     def exclusive(self) -> Iterator[None]:
@@ -701,6 +706,11 @@ class RealFlightPoller:
         )
         if payment_notices:
             stats["payment_notices"] = payment_notices
+        if self._poll_listener is not None:
+            try:
+                self._poll_listener(sorted({int(leg["order_id"]) for leg in legs}))
+            except Exception:  # noqa: BLE001  # 值守回合失败不影响巡检结果
+                logger.exception("巡检完成后的 AI 值守监听异常（忽略）")
         return stats
 
     # ---- 委托单 → 蹲守“程”（单程 / 往返两程 / 日期窗口） ----

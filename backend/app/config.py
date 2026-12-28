@@ -127,6 +127,12 @@ class Settings(BaseSettings):
     # AI 主动守候日报（Ambient AI）：每日到点后为有活跃委托的用户生成一份有事实依据的简报
     ai_daily_brief_enabled: bool = True
     ai_daily_brief_hour: int = Field(default=8, ge=0, le=23)
+    # AI 主理值守回合（事件驱动）：巡检/命中/定时评估软性提醒、静默观察与策略建议
+    ai_watch_enabled: bool = True
+    ai_watch_min_interval_minutes: int = Field(default=360, ge=1, le=10080)
+    ai_watch_notify_cooldown_minutes: int = Field(default=360, ge=0, le=10080)
+    ai_watch_price_drop_notify_pct: float = Field(default=5.0, ge=0.1, le=100.0)
+    ai_watch_max_orders_per_tick: int = Field(default=50, ge=1, le=500)
 
     # 决策卡确认窗口（分钟）：超时自动释放回蹲守，不确认绝不乱买
     card_confirm_window_minutes: int = Field(default=15, ge=1, le=1440)

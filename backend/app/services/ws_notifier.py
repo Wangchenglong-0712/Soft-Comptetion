@@ -217,6 +217,40 @@ class WSNotifier:
         """AI 主动守候简报：只推送给该用户本人（管理员端不展示个人简报正文）。"""
         self._push({"type": "daily_brief", "brief": brief}, user_ids=[user_id])
 
+    def notify_ai_watch(self, user_id: str, payload: dict) -> None:
+        """AI 值守回合主动提醒（用户端展示 + 管理端值守室可见）。"""
+        self._push(
+            {"type": "ai_watch", "payload": payload},
+            user_ids=[user_id],
+        )
+
+    def push_watch_log(self, log: dict) -> None:
+        """AI 值守回合日志实时推送（用户端时间线 + 管理端值守室）。"""
+        user_id = log.get("user_id")
+        if user_id:
+            self._push({"type": "watch_log", "log": log}, user_ids=[str(user_id)])
+        else:
+            self._push({"type": "watch_log", "log": log}, admin_only=True)
+
+    def push_strategy_proposal(self, proposal: dict) -> None:
+        """AI 策略调整建议推送（待用户确认）。"""
+        user_id = proposal.get("user_id")
+        if user_id:
+            self._push(
+                {"type": "strategy_proposal", "proposal": proposal},
+                user_ids=[str(user_id)],
+            )
+        else:
+            self._push({"type": "strategy_proposal", "proposal": proposal}, admin_only=True)
+
+    def push_ai_action(self, action: dict) -> None:
+        """AI 可逆小代办推送（含撤销提示）。"""
+        user_id = action.get("user_id")
+        if user_id:
+            self._push({"type": "ai_action", "action": action}, user_ids=[str(user_id)])
+        else:
+            self._push({"type": "ai_action", "action": action}, admin_only=True)
+
     def push_refresh_result(self, order_id: int, user_id: str, stats: dict) -> None:
         """定向查价在后台完成后的结果推送（管理员 + 订单所属用户）。"""
         self._push(

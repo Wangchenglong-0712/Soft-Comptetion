@@ -1,0 +1,971 @@
+"""事件驱动的 AI 值守回合：把 AI 放进盯守主循环，而不是只在用户打开时回答。
+
+每个回合基于结构化事实（委托、最近巡检诊断、待确认卡、价格预测、等待体检 What-if、
+价格快照变化、策略建议）决定：
+- ``silent``：暂不打扰（继续观察），写日志说明理由；
+- ``card_advice``：已命中并生成决策卡，准备购买建议并记录；
+- ``strategy_proposal``：生成一条待用户确认的策略调整建议（绝不自动改单）；
+- ``notify``：有值得主动提醒的价格变化（受冷却时间/信号约束）；
+- ``clarify``：需要向用户澄清的问题。
+
+硬性命中通知仍由规则引擎即时触发（绝不因 AI 而延迟/漏报）；AI 只在允许的选项内决定
+「是否值得软性提醒、怎么解释、要不要给出策略建议」。云端不可用/仅本地 AI/超时自动
+回退本地确定性判断；所有回合写入 ``ai_watch_logs`` 与 AI 审计（purpose='watch_round'）。
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import time
+from datetime import timedelta
+from typing import Any
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import sessionmaker
+
+from app.config import Settings
+from app.enums import CardStatus, OrderCategory, OrderStatus
+from app.models import (
+    AIAutoAction,
+    AIStrategyProposal,
+    AIWatchLog,
+    DecisionCard,
+    DelegationOrder,
+    FlightPriceSnapshot,
+    OrderPollDiagnostic,
+)
+from app.services.ai_audit import AIAuditService
+from app.services.ai_policy import cloud_allowed_for
+from app.services.clock import now_utc, utc_to_local
+from app.services.fact_grounding import unexpected_numbers
+from app.services.llm_client import DeepSeekClient, LLMError, chat_json_with_usage
+
+logger = logging.getLogger(__name__)
+
+DISCLAIMER = (
+    "AI 值守回合只基于本委托的结构化事实做判断与建议；硬性命中提醒仍由规则即时触发，"
+    "所有改单/确认/付款必须由你本人确认，AI 不代付、不自动下单"
+)
+
+_HIT_OUTCOMES = {"candidate", "hit"}
+_ALLOWED_ACTIONS = ("silent", "card_advice", "strategy_proposal", "notify", "clarify")
+_ACTION_LABELS = {
+    "silent": "静默观察",
+    "card_advice": "已命中·购买建议",
+    "strategy_proposal": "策略建议",
+    "notify": "主动提醒",
+    "clarify": "需要澄清",
+}
+_ACTIVE_STATUSES = (
+    OrderStatus.WATCHING,
+    OrderStatus.TRIGGERED,
+    OrderStatus.AWAITING_PAYMENT,
+)
+
+
+class AIWatchError(ValueError):
+    """值守回合无法执行（已关闭/委托不适用等）。"""
+
+
+def watch_log_out(row: AIWatchLog) -> dict:
+    return {
+        "id": row.id,
+        "user_id": row.user_id,
+        "order_id": row.order_id,
+        "trigger": row.trigger,
+        "action": row.action,
+        "action_label": _ACTION_LABELS.get(row.action, row.action),
+        "summary": row.summary,
+        "reason": row.reason,
+        "detail": row.detail or {},
+        "invocation_id": row.invocation_id,
+        "created_at_local": utc_to_local(row.created_at).strftime("%m-%d %H:%M")
+        if row.created_at
+        else None,
+    }
+
+
+class AIWatchService:
+    def __init__(
+        self,
+        session_factory: sessionmaker,
+        settings: Settings,
+        *,
+        notifier=None,
+        ws_notifier=None,
+        forecast=None,
+        wait_insight=None,
+        strategy=None,
+        advisor=None,
+        auto_actions=None,
+        llm: DeepSeekClient | None = None,
+        audit: AIAuditService | None = None,
+        ai_policy=None,
+        now_fn=None,
+    ) -> None:
+        self._session_factory = session_factory
+        self._settings = settings
+        self._notifier = notifier
+        self._ws = ws_notifier
+        self._forecast = forecast
+        self._wait_insight = wait_insight
+        self._strategy = strategy
+        self._advisor = advisor
+        self._auto_actions = auto_actions
+        self._llm = llm
+        self._audit = audit
+        self._ai_policy = ai_policy
+        self._now_fn = now_fn or now_utc
+
+    def set_auto_actions(self, auto_actions) -> None:
+        self._auto_actions = auto_actions
+
+    def set_advisor(self, advisor) -> None:
+        self._advisor = advisor
+
+    @property
+    def enabled(self) -> bool:
+        return bool(getattr(self._settings, "ai_watch_enabled", True))
+
+    @property
+    def llm_available(self) -> bool:
+        return self._llm is not None
+
+    def _record(self, **kwargs) -> int | None:
+        if self._audit is None:
+            return None
+        return self._audit.record(**kwargs)
+
+    def _cloud_quota_left(self, user_id: str | None) -> bool:
+        if self._audit is None or not user_id:
+            return True
+        limit = int(getattr(self._settings, "ai_daily_cloud_call_limit", 0) or 0)
+        token_limit = int(getattr(self._settings, "ai_daily_cloud_token_limit", 0) or 0)
+        if limit <= 0 and token_limit <= 0:
+            return True
+        try:
+            if limit > 0 and self._audit.count_cloud_today(user_id) >= limit:
+                return False
+            if token_limit > 0 and self._audit.count_cloud_tokens_today(user_id) >= token_limit:
+                return False
+            return True
+        except Exception:  # noqa: BLE001
+            return True
+
+    def _recent_notify_exists(self, order_id: int, now) -> bool:
+        cooldown = int(getattr(self._settings, "ai_watch_notify_cooldown_minutes", 360) or 0)
+        if cooldown <= 0:
+            return False
+        cutoff = now - timedelta(minutes=cooldown)
+        with self._session_factory() as session:
+            row = session.scalars(
+                select(AIWatchLog.id)
+                .where(
+                    AIWatchLog.order_id == order_id,
+                    AIWatchLog.action == "notify",
+                    AIWatchLog.created_at >= cutoff,
+                )
+                .limit(1)
+            ).first()
+        return row is not None
+
+    # ---- 事实收集 ----
+
+    def _gather_facts(self, order_id: int, trigger: str) -> dict | None:
+        now = self._now_fn()
+        with self._session_factory() as session:
+            order = session.get(DelegationOrder, order_id)
+            if order is None:
+                return None
+            cond = dict(order.conditions or {})
+            facts: dict[str, Any] = {
+                "order_id": order.id,
+                "user_id": order.user_id,
+                "target": order.target,
+                "category": order.category.value,
+                "status": order.status.value,
+                "current_status": order.status.value,
+                "route": cond.get("route") or order.target,
+                "date": cond.get("date")
+                or (
+                    f"{cond.get('date_start')}~{cond.get('date_end')}"
+                    if cond.get("date_start") and cond.get("date_end")
+                    else None
+                ),
+                "budget_max": order.budget_max,
+                "quantity": order.quantity,
+                "direct_only": cond.get("direct_only"),
+                "time_pref": cond.get("time_pref"),
+                "ai_autonomy": str(getattr(order, "ai_autonomy", None) or "advise"),
+                "valid_until_local": utc_to_local(order.valid_until).strftime("%Y-%m-%d %H:%M")
+                if order.valid_until
+                else None,
+                "trigger": trigger,
+                "now_local": utc_to_local(now).strftime("%Y-%m-%d %H:%M"),
+            }
+            diagnostics = list(
+                session.scalars(
+                    select(OrderPollDiagnostic)
+                    .where(OrderPollDiagnostic.order_id == order_id)
+                    .order_by(OrderPollDiagnostic.id.desc())
+                    .limit(10)
+                ).all()
+            )
+            outcomes = [row.outcome for row in diagnostics]
+            consecutive_no_hit = 0
+            for outcome in outcomes:
+                if outcome in _HIT_OUTCOMES:
+                    break
+                consecutive_no_hit += 1
+            latest = diagnostics[0] if diagnostics else None
+            facts["diagnostics"] = {
+                "rounds": len(diagnostics),
+                "outcomes": outcomes,
+                "last_outcome": outcomes[0] if outcomes else None,
+                "last_total_quotes": getattr(latest, "total_quotes", None),
+                "last_eligible": getattr(latest, "eligible", None),
+                "last_in_budget": getattr(latest, "in_budget", None),
+                "consecutive_no_hit": consecutive_no_hit,
+            }
+            pending_cards = list(
+                session.scalars(
+                    select(DecisionCard)
+                    .where(
+                        DecisionCard.order_id == order_id,
+                        DecisionCard.status == CardStatus.PENDING,
+                    )
+                    .order_by(DecisionCard.id.desc())
+                ).all()
+            )
+            facts["pending_cards"] = len(pending_cards)
+            facts["latest_card"] = (
+                {
+                    "id": pending_cards[0].id,
+                    "title": pending_cards[0].title,
+                    "price": pending_cards[0].price,
+                    "quantity": pending_cards[0].quantity,
+                    "deadline_local": utc_to_local(pending_cards[0].deadline_at).strftime(
+                        "%m-%d %H:%M"
+                    ),
+                }
+                if pending_cards
+                else None
+            )
+            pending_proposals = int(
+                session.scalar(
+                    select(func.count())
+                    .select_from(AIStrategyProposal)
+                    .where(
+                        AIStrategyProposal.order_id == order_id,
+                        AIStrategyProposal.status == "pending",
+                    )
+                )
+                or 0
+            )
+            facts["pending_strategy_proposals"] = pending_proposals
+            route = str(cond.get("route") or "")
+            snapshots: list[FlightPriceSnapshot] = []
+            if route:
+                snapshots = list(
+                    session.scalars(
+                        select(FlightPriceSnapshot)
+                        .where(
+                            FlightPriceSnapshot.route == route,
+                            FlightPriceSnapshot.price_basis
+                            == (
+                                "final"
+                                if getattr(self._settings, "flight_fare_include_fees", True)
+                                else "ticket"
+                            ),
+                        )
+                        .order_by(
+                            FlightPriceSnapshot.checked_at.desc(),
+                            FlightPriceSnapshot.id.desc(),
+                        )
+                        .limit(2)
+                    ).all()
+                )
+            if snapshots:
+                latest_price = int(snapshots[0].min_price)
+                previous_price = int(snapshots[1].min_price) if len(snapshots) > 1 else None
+                change_pct = None
+                if previous_price is not None and previous_price > 0:
+                    change_pct = round(
+                        (latest_price - previous_price) / previous_price * 100.0, 2
+                    )
+                facts["price"] = {
+                    "latest_min_price": latest_price,
+                    "previous_min_price": previous_price,
+                    "change_pct": change_pct,
+                }
+            else:
+                facts["price"] = None
+            facts["forecast"] = None
+            facts["wait_insight"] = None
+            facts["recommendations"] = []
+            report = None
+            if self._wait_insight is not None and order.category is OrderCategory.FLIGHT:
+                try:
+                    report = self._wait_insight.build_report(
+                        order_id, trigger="watch_round", persist=False
+                    )
+                except Exception:  # noqa: BLE001
+                    report = None
+            if report:
+                current = report.get("current") or {}
+                history = report.get("history") or {}
+                attribution = report.get("attribution") or {}
+                recs = [
+                    item
+                    for item in (report.get("recommendations") or [])
+                    if isinstance(item, dict)
+                ]
+                facts["wait_insight"] = {
+                    "candidate_count": int(history.get("candidate_count") or 0),
+                    "current_hits": int(current.get("hits") or 0),
+                    "attribution_primary": (attribution.get("primary") or [])[:3],
+                    "top_recommendation": (
+                        {
+                            "id": recs[0].get("id"),
+                            "title": recs[0].get("title"),
+                            "description": recs[0].get("description"),
+                            "hits": recs[0].get("hits"),
+                            "delta_hits": recs[0].get("delta_hits"),
+                        }
+                        if recs
+                        else None
+                    ),
+                }
+                facts["recommendations"] = recs
+        if self._forecast is not None and facts["category"] == OrderCategory.FLIGHT.value:
+            try:
+                fc = self._forecast.build_forecast(order_id)
+                if fc.get("sufficient_data"):
+                    facts["forecast"] = {
+                        "current_price": fc.get("current_price"),
+                        "history_low": fc.get("history_low"),
+                        "history_high": fc.get("history_high"),
+                        "buy_score": fc.get("buy_score"),
+                        "recommendation": fc.get("recommendation"),
+                        "recommendation_label": fc.get("recommendation_label"),
+                        "confidence": fc.get("confidence"),
+                    }
+                else:
+                    facts["forecast"] = {
+                        "sufficient_data": False,
+                        "sample_count": fc.get("sample_count") or 0,
+                    }
+            except Exception:  # noqa: BLE001
+                facts["forecast"] = None
+        return facts
+
+    # ---- 本地确定性判断 ----
+
+    def _local_decision(self, facts: dict, trigger: str) -> dict:
+        if facts["status"] not in {s.value for s in _ACTIVE_STATUSES}:
+            return {
+                "action": "silent",
+                "summary": "委托已结束，无需继续值守",
+                "reason": f"当前状态：{facts['status']}",
+                "notify_title": None,
+                "notify_body": None,
+            }
+        if facts.get("pending_cards"):
+            card = facts.get("latest_card") or {}
+            return {
+                "action": "card_advice",
+                "summary": (
+                    f"已命中预算并生成决策卡（¥{card.get('price')} × {card.get('quantity')}），"
+                    "AI 购买建议已准备好，等待你本人确认或拒绝"
+                ),
+                "reason": "命中属于硬性事件，规则已即时推送决策卡；AI 补充购买建议与风险提示，不代替你确认或付款",
+                "notify_title": None,
+                "notify_body": None,
+            }
+        wi = facts.get("wait_insight") or {}
+        recs = facts.get("recommendations") or []
+        diag = facts.get("diagnostics") or {}
+        if (
+            recs
+            and int(wi.get("candidate_count") or 0) > 0
+            and not facts.get("pending_strategy_proposals")
+            and int(diag.get("consecutive_no_hit") or 0) >= 1
+            and int(diag.get("rounds") or 0) >= 1
+        ):
+            top = recs[0]
+            return {
+                "action": "strategy_proposal",
+                "summary": (
+                    f"连续 {diag.get('consecutive_no_hit')} 轮未命中，已生成策略调整建议："
+                    f"{top.get('title')}（历史预计可命中 {top.get('hits')} 次，+{top.get('delta_hits')}）"
+                ),
+                "reason": "基于等待体检的历史 What-if 估算，给出可选的放宽条件；需你确认后才会改单",
+                "notify_title": None,
+                "notify_body": None,
+            }
+        price = facts.get("price") or {}
+        change_pct = price.get("change_pct")
+        threshold = abs(float(getattr(self._settings, "ai_watch_price_drop_notify_pct", 5.0) or 5.0))
+        if change_pct is not None and float(change_pct) <= -threshold:
+            return {
+                "action": "notify",
+                "summary": (
+                    f"同航线最低价较上次下降 {abs(float(change_pct)):.1f}%"
+                    f"（¥{price.get('previous_min_price')} → ¥{price.get('latest_min_price')}）"
+                ),
+                "reason": "价格变化幅度达到 AI 主动提醒阈值，但尚未命中当前条件；由你决定是否调整预算或继续等",
+                "notify_title": f"价格变化：{facts['route']} 降至 ¥{price.get('latest_min_price')}",
+                "notify_body": (
+                    f"{facts['route']} 最低价从 ¥{price.get('previous_min_price')} 变为 "
+                    f"¥{price.get('latest_min_price')}（约 {change_pct}%），尚未命中你的当前条件；"
+                    "可打开望航查看走势或等待体检。"
+                ),
+            }
+        last_outcome = diag.get("last_outcome")
+        reason_map = {
+            "no_quotes": "本轮暂无报价，继续观察",
+            "source_failed": "数据源暂时不可用，继续等待下次巡检",
+            "filtered": "报价被偏好条件过滤，未达到提醒条件",
+            "over_budget": "有符合偏好的报价但超出预算，继续蹲守",
+            "same_as_last": "候选报价与上次相同，避免重复打扰",
+            "no_budget": "暂无预算内报价，继续蹲守",
+            None: "暂无新的价格变化或待确认事项",
+        }
+        outcome_reason = reason_map.get(last_outcome, "条件未变化，继续蹲守")
+        if wi.get("candidate_count", 0) > 0 and recs:
+            outcome_reason += "；如需调整可查看等待体检或策略建议"
+        return {
+            "action": "silent",
+            "summary": f"暂不打扰：{outcome_reason}",
+            "reason": outcome_reason,
+            "notify_title": None,
+            "notify_body": None,
+        }
+
+    # ---- 云端判断（严格事实数字护栏 + 硬策略约束） ----
+
+    def _cloud_decide(
+        self, user_id: str, facts: dict, local: dict, *, strategy_created: dict | None
+    ) -> tuple[dict, dict]:
+        started = time.monotonic()
+        facts_payload = {
+            "order": {
+                "order_id": facts["order_id"],
+                "target": facts["target"],
+                "route": facts["route"],
+                "date": facts["date"],
+                "budget_max": facts["budget_max"],
+                "quantity": facts["quantity"],
+                "status": facts["status"],
+                "valid_until_local": facts["valid_until_local"],
+            },
+            "diagnostics": facts.get("diagnostics"),
+            "pending_cards": facts.get("pending_cards"),
+            "pending_strategy_proposals": facts.get("pending_strategy_proposals"),
+            "price": facts.get("price"),
+            "wait_insight": facts.get("wait_insight"),
+            "forecast": facts.get("forecast"),
+            "strategy_proposal": (
+                {
+                    "id": strategy_created.get("id"),
+                    "title": strategy_created.get("title"),
+                    "summary": strategy_created.get("summary"),
+                }
+                if strategy_created
+                else None
+            ),
+            "local_decision": {
+                "action": local.get("action"),
+                "summary": local.get("summary"),
+                "reason": local.get("reason"),
+            },
+        }
+        facts_text = json.dumps(facts_payload, ensure_ascii=False)
+        system_prompt = (
+            "你是「望航 WingWatch」的 AI 值守回合规划器。你只基于给定事实 JSON 判断这一轮"
+            "是否需要打扰用户，或只是静默观察。不得编造价格、日期、航班号、余票或命中次数；"
+            "不得声称已改单/已下单/已付款/已确认决策卡。\n"
+            "只输出 JSON 对象：{\"action\": \"silent|notify|card_advice|strategy_proposal|clarify\", "
+            "\"summary\": \"一句给用户看的中文结论\", \"reason\": \"一句判断依据\", "
+            "\"notify_title\": \"仅 action=notify 时的标题，可为空\", "
+            "\"notify_body\": \"仅 action=notify 时的正文，可为空\"}。\n"
+            "硬性约束：若 pending_cards>0 必须选 card_advice；若 local_decision.action=strategy_proposal "
+            "必须选 strategy_proposal；否则只能在 silent/notify/clarify 中选择，且只有 price.change_pct "
+            "为负且幅度明显时才建议 notify；所有数字必须原样来自事实 JSON，否则不要写数字。"
+        )
+        data, usage = chat_json_with_usage(self._llm, system_prompt, facts_text)
+        if not isinstance(data, dict):
+            err = LLMError("LLM 输出格式错误（不是 JSON 对象），已拒绝")
+            err.usage = usage  # type: ignore[attr-defined]
+            raise err
+        unexpected = unexpected_numbers(data, facts_text)
+        if unexpected:
+            err = LLMError("LLM 输出包含事实之外的数字，已拒绝（防幻觉）")
+            err.unexpected_numbers = unexpected  # type: ignore[attr-defined]
+            err.usage = usage  # type: ignore[attr-defined]
+            raise err
+        action = str(data.get("action") or "").strip()
+        # 硬策略约束：云端不能越过本地事实允许的动作集合
+        local_action = local.get("action")
+        if local_action == "card_advice":
+            action = "card_advice"
+        elif local_action == "strategy_proposal":
+            action = "strategy_proposal"
+        elif action not in ("silent", "notify", "clarify"):
+            action = "silent"
+        price_change = (facts.get("price") or {}).get("change_pct")
+        if action == "notify" and (price_change is None or float(price_change) >= 0):
+            action = "silent"
+        summary = str(data.get("summary") or "").strip()[:360] or local.get("summary", "")
+        reason = str(data.get("reason") or "").strip()[:360] or local.get("reason", "")
+        if action == "notify":
+            notify_title = str(data.get("notify_title") or "").strip()[:120] or local.get(
+                "notify_title"
+            )
+            notify_body = str(data.get("notify_body") or "").strip()[:400] or local.get(
+                "notify_body"
+            )
+            if not notify_title:
+                notify_title = f"AI 值守提醒：{facts.get('route')}"
+            if not notify_body:
+                notify_body = summary
+        else:
+            notify_title = None
+            notify_body = None
+        decision = {
+            "action": action,
+            "summary": summary,
+            "reason": reason,
+            "notify_title": notify_title,
+            "notify_body": notify_body,
+            "source": "cloud_llm",
+            "provider": "deepseek",
+            "model": getattr(self._llm, "model", self._settings.deepseek_model),
+            "mode": "cloud",
+            "fallback_reason": None,
+            "latency_ms": int((time.monotonic() - started) * 1000),
+            "usage": usage,
+        }
+        return decision, {"usage": usage, "latency_ms": decision["latency_ms"]}
+
+    # ---- 单个委托的一轮值守 ----
+
+    def evaluate_order(
+        self,
+        order_id: int,
+        *,
+        trigger: str = "poll",
+        allow_cloud: bool = True,
+    ) -> dict | None:
+        if not self.enabled:
+            return None
+        facts = self._gather_facts(order_id, trigger)
+        if facts is None:
+            return None
+        now = self._now_fn()
+        user_id = str(facts["user_id"])
+        local = self._local_decision(facts, trigger)
+        strategy_created: dict | None = None
+        if local["action"] == "strategy_proposal" and self._strategy is not None:
+            try:
+                strategy_created = self._strategy.generate_adjustment(
+                    order_id, trigger=f"watch_round:{trigger}", user_id=user_id
+                )
+            except Exception:  # noqa: BLE001
+                logger.exception("值守回合生成策略建议失败（忽略）: order=%s", order_id)
+                strategy_created = None
+            if strategy_created is None:
+                local = {
+                    "action": "silent",
+                    "summary": "暂不打扰：等待体检暂未给出有历史证据的放宽建议",
+                    "reason": "历史证据不足，不编造策略调整建议",
+                    "notify_title": None,
+                    "notify_body": None,
+                }
+        # 通知冷却：本地 notify 若仍在冷却期则降为 silent
+        if local["action"] == "notify" and self._recent_notify_exists(order_id, now):
+            local = {
+                **local,
+                "action": "silent",
+                "summary": "暂不打扰：近期已提醒过价格变化，等待冷却结束",
+                "reason": "同一委托的主动提醒仍在冷却期内",
+            }
+        decision = {
+            **local,
+            "source": "local_model",
+            "provider": "local",
+            "model": "local-watch-v1",
+            "mode": "local",
+            "fallback_reason": None,
+            "latency_ms": 0,
+            "usage": None,
+        }
+        cloud_allowed = cloud_allowed_for(self._ai_policy, user_id) if self._ai_policy else True
+        cloud_eligible = (
+            bool(allow_cloud)
+            and self._llm is not None
+            and cloud_allowed
+            and self._cloud_quota_left(user_id)
+        )
+        started = time.monotonic()
+        if cloud_eligible:
+            try:
+                cloud_decision, meta = self._cloud_decide(
+                    user_id, facts, local, strategy_created=strategy_created
+                )
+                decision = cloud_decision
+                # 云端可在硬约束内把 notify 调成 silent（避免打扰），但需写审计
+                invocation_id = self._record(
+                    purpose="watch_round",
+                    provider="deepseek",
+                    model=decision["model"],
+                    mode="cloud",
+                    status="ok",
+                    latency_ms=decision["latency_ms"],
+                    user_id=user_id,
+                    order_id=order_id,
+                    input_summary=f"值守回合 #{order_id} {facts['route']} · {trigger}",
+                    output_summary=f"{_ACTION_LABELS.get(decision['action'], decision['action'])}：{decision['summary']}",
+                    checks_passed=True,
+                    detail={
+                        "trigger": trigger,
+                        "action": decision["action"],
+                        "last_outcome": facts["diagnostics"].get("last_outcome"),
+                        "consecutive_no_hit": facts["diagnostics"].get("consecutive_no_hit"),
+                        "strategy_proposal_id": (strategy_created or {}).get("id"),
+                        "candidate_count": (facts.get("wait_insight") or {}).get("candidate_count"),
+                        "price_change_pct": (facts.get("price") or {}).get("change_pct"),
+                    },
+                    usage=decision.get("usage"),
+                )
+            except LLMError as exc:
+                reason = str(exc)[:200]
+                logger.warning("值守回合云端判断失败，使用本地判断: %s", exc)
+                decision = {
+                    **decision,
+                    "mode": "fallback",
+                    "fallback_reason": reason,
+                    "latency_ms": int((time.monotonic() - started) * 1000),
+                }
+                detail = {
+                    "fallback_reason": reason,
+                    "trigger": trigger,
+                    "action": decision["action"],
+                    "strategy_proposal_id": (strategy_created or {}).get("id"),
+                }
+                unexpected = getattr(exc, "unexpected_numbers", None)
+                if unexpected:
+                    detail["unexpected_numbers"] = [str(item) for item in unexpected[:10]]
+                invocation_id = self._record(
+                    purpose="watch_round",
+                    provider="local",
+                    model="local-watch-v1",
+                    mode="fallback",
+                    status="fallback",
+                    latency_ms=decision["latency_ms"],
+                    user_id=user_id,
+                    order_id=order_id,
+                    input_summary=f"值守回合 #{order_id} {facts['route']} · {trigger}",
+                    output_summary=f"{_ACTION_LABELS.get(decision['action'], decision['action'])}：{decision['summary']}",
+                    checks_passed="事实之外的数字" not in reason,
+                    detail=detail,
+                    usage=getattr(exc, "usage", None),
+                )
+        else:
+            fallback_reason = None
+            if self._llm is None:
+                fallback_reason = "未配置云端模型，使用本地值守规则"
+            elif not cloud_allowed:
+                fallback_reason = "用户已开启仅本地 AI，跳过云端判断"
+            elif allow_cloud and not self._cloud_quota_left(user_id):
+                fallback_reason = "今日云端 AI 调用已达上限，使用本地值守规则"
+            decision["fallback_reason"] = fallback_reason
+            invocation_id = self._record(
+                purpose="watch_round",
+                provider="local",
+                model="local-watch-v1",
+                mode="local",
+                status="ok",
+                latency_ms=int((time.monotonic() - started) * 1000),
+                user_id=user_id,
+                order_id=order_id,
+                input_summary=f"值守回合 #{order_id} {facts['route']} · {trigger}",
+                output_summary=f"{_ACTION_LABELS.get(decision['action'], decision['action'])}：{decision['summary']}",
+                checks_passed=True,
+                detail={
+                    "fallback_reason": fallback_reason,
+                    "trigger": trigger,
+                    "action": decision["action"],
+                    "last_outcome": facts["diagnostics"].get("last_outcome"),
+                    "consecutive_no_hit": facts["diagnostics"].get("consecutive_no_hit"),
+                    "strategy_proposal_id": (strategy_created or {}).get("id"),
+                    "candidate_count": (facts.get("wait_insight") or {}).get("candidate_count"),
+                    "price_change_pct": (facts.get("price") or {}).get("change_pct"),
+                },
+            )
+        # 若云端把 notify 降级为 silent，而本地曾生成提醒文案：不推送即可
+        if decision["action"] == "notify" and self._recent_notify_exists(order_id, now):
+            decision["action"] = "silent"
+            decision["summary"] = "暂不打扰：近期已提醒过价格变化，等待冷却结束"
+            decision["notify_title"] = None
+            decision["notify_body"] = None
+        compact_detail = {
+            "trigger": trigger,
+            "action": decision["action"],
+            "last_outcome": facts["diagnostics"].get("last_outcome"),
+            "consecutive_no_hit": facts["diagnostics"].get("consecutive_no_hit"),
+            "rounds": facts["diagnostics"].get("rounds"),
+            "pending_cards": facts.get("pending_cards"),
+            "strategy_proposal_id": (strategy_created or {}).get("id"),
+            "strategy_title": (strategy_created or {}).get("title"),
+            "option_id": (strategy_created or {}).get("option_id"),
+            "candidate_count": (facts.get("wait_insight") or {}).get("candidate_count"),
+            "current_hits": (facts.get("wait_insight") or {}).get("current_hits"),
+            "price_change_pct": (facts.get("price") or {}).get("change_pct"),
+            "latest_min_price": (facts.get("price") or {}).get("latest_min_price"),
+            "forecast_recommendation": (facts.get("forecast") or {}).get("recommendation"),
+            "notify_title": decision.get("notify_title"),
+            "notify_body": decision.get("notify_body"),
+            "source": decision.get("source"),
+            "mode": decision.get("mode"),
+            "fallback_reason": decision.get("fallback_reason"),
+        }
+        with self._session_factory.begin() as session:
+            row = AIWatchLog(
+                user_id=user_id,
+                order_id=order_id,
+                trigger=trigger[:32],
+                action=decision["action"],
+                summary=str(decision.get("summary") or "")[:400],
+                reason=str(decision.get("reason") or "")[:400],
+                detail=compact_detail,
+                invocation_id=invocation_id,
+                created_at=now,
+            )
+            session.add(row)
+            session.flush()
+            log_out = watch_log_out(row)
+        # 实时推送到用户端/管理端界面（不额外制造系统通知）
+        if self._ws is not None:
+            try:
+                push_log = getattr(self._ws, "push_watch_log", None)
+                if callable(push_log):
+                    push_log(log_out)
+                if strategy_created and callable(getattr(self._ws, "push_strategy_proposal", None)):
+                    self._ws.push_strategy_proposal(strategy_created)
+            except Exception:  # noqa: BLE001
+                logger.exception("推送值守日志失败（忽略）: order=%s", order_id)
+        # 主动提醒：走通知扇出（WS/外通道按各自能力；无方法自动跳过）
+        if decision["action"] == "notify":
+            payload = {
+                "title": decision.get("notify_title") or f"AI 值守提醒：{facts['route']}",
+                "body": decision.get("notify_body") or decision.get("summary"),
+                "order_id": order_id,
+                "action": "notify",
+                "log_id": log_out["id"],
+            }
+            if self._notifier is not None:
+                try:
+                    fn = getattr(self._notifier, "notify_ai_watch", None)
+                    if callable(fn):
+                        fn(user_id, payload)
+                except Exception:  # noqa: BLE001
+                    logger.exception("推送 AI 值守提醒失败（忽略）: order=%s", order_id)
+        result = {
+            **log_out,
+            "strategy_proposal": strategy_created,
+            "mode": decision.get("mode"),
+            "source": decision.get("source"),
+            "fallback_reason": decision.get("fallback_reason"),
+        }
+        return result
+
+    # ---- 钩子：巡检后 / 命中决策卡 / 定时清扫 ----
+
+    def on_poll(self, order_ids: list[int] | None = None, *, trigger: str = "poll") -> dict:
+        stats = {"evaluated": 0, "silent": 0, "notify": 0, "strategy_proposal": 0, "card_advice": 0, "errors": 0}
+        if not self.enabled:
+            return stats
+        ids = list(order_ids or [])
+        max_orders = int(getattr(self._settings, "ai_watch_max_orders_per_tick", 50) or 50)
+        for order_id in ids[:max_orders]:
+            try:
+                log = self.evaluate_order(int(order_id), trigger=trigger)
+            except Exception:  # noqa: BLE001
+                logger.exception("AI 值守回合异常（忽略）: order=%s", order_id)
+                stats["errors"] += 1
+                continue
+            if log is None:
+                continue
+            stats["evaluated"] += 1
+            action = log.get("action")
+            if action in stats:
+                stats[action] += 1
+        return stats
+
+    def on_card_hit(self, order_id: int, card_id: int | None = None) -> dict | None:
+        """决策卡生成后的 AI 值守回合：生成购买建议/行动建议并可在授权档位触发可逆小代办。"""
+        if not self.enabled:
+            return None
+        with self._session_factory() as session:
+            order = session.get(DelegationOrder, order_id)
+            if order is None or order.category is not OrderCategory.FLIGHT:
+                return None
+        try:
+            log = self.evaluate_order(order_id, trigger="hit")
+        except Exception:  # noqa: BLE001
+            logger.exception("决策卡命中后的 AI 值守回合失败（忽略）: order=%s", order_id)
+            log = None
+        if self._auto_actions is not None:
+            try:
+                self._auto_actions.on_card_hit(order_id, card_id)
+            except Exception:  # noqa: BLE001
+                logger.exception("决策卡命中后的 AI 可逆小代办失败（忽略）: order=%s", order_id)
+        return log
+
+    def on_payment_confirmed(self, order_id: int) -> None:
+        if self._auto_actions is not None:
+            try:
+                self._auto_actions.on_payment_confirmed(order_id)
+            except Exception:  # noqa: BLE001
+                logger.exception("付款确认后的 AI 可逆小代办失败（忽略）: order=%s", order_id)
+
+    def tick(self) -> dict:
+        """定期清扫时评估到期值守的蹲守委托（按冷却间隔限频，避免刷屏与成本失控）。"""
+        stats = {"evaluated": 0, "silent": 0, "notify": 0, "strategy_proposal": 0, "card_advice": 0, "errors": 0}
+        if not self.enabled:
+            return stats
+        interval_minutes = int(
+            getattr(self._settings, "ai_watch_min_interval_minutes", 360) or 360
+        )
+        now = self._now_fn()
+        cutoff = now - timedelta(minutes=max(1, interval_minutes))
+        max_orders = int(getattr(self._settings, "ai_watch_max_orders_per_tick", 50) or 50)
+        with self._session_factory() as session:
+            orders = list(
+                session.scalars(
+                    select(DelegationOrder)
+                    .where(
+                        DelegationOrder.status.in_(
+                            [OrderStatus.WATCHING, OrderStatus.TRIGGERED]
+                        )
+                    )
+                    .order_by(DelegationOrder.id.desc())
+                    .limit(max_orders)
+                ).all()
+            )
+            last_by_order: dict[int, Any] = {}
+            order_ids = [order.id for order in orders]
+            if order_ids:
+                rows = session.execute(
+                    select(AIWatchLog.order_id, func.max(AIWatchLog.created_at))
+                    .where(AIWatchLog.order_id.in_(order_ids))
+                    .group_by(AIWatchLog.order_id)
+                ).all()
+                last_by_order = {int(oid): ts for oid, ts in rows if oid is not None}
+            due_ids = [
+                order.id
+                for order in orders
+                if last_by_order.get(order.id) is None or last_by_order[order.id] <= cutoff
+            ]
+        for order_id in due_ids[:max_orders]:
+            try:
+                log = self.evaluate_order(order_id, trigger="sweep")
+            except Exception:  # noqa: BLE001
+                logger.exception("定时 AI 值守回合异常（忽略）: order=%s", order_id)
+                stats["errors"] += 1
+                continue
+            if log is None:
+                continue
+            stats["evaluated"] += 1
+            action = log.get("action")
+            if action in stats:
+                stats[action] += 1
+        return stats
+
+    # ---- 查询/管理端指标 ----
+
+    def list_logs(
+        self,
+        user_id: str | None = None,
+        *,
+        order_id: int | None = None,
+        action: str | None = None,
+        limit: int = 30,
+    ) -> dict:
+        limit = max(1, min(int(limit), 200))
+        with self._session_factory() as session:
+            stmt = select(AIWatchLog).order_by(AIWatchLog.id.desc()).limit(limit)
+            if user_id:
+                stmt = stmt.where(AIWatchLog.user_id == user_id)
+            if order_id is not None:
+                stmt = stmt.where(AIWatchLog.order_id == order_id)
+            if action:
+                stmt = stmt.where(AIWatchLog.action == action)
+            rows = list(session.scalars(stmt).all())
+        return {"logs": [watch_log_out(row) for row in rows]}
+
+    def ops_stats(self) -> dict:
+        with self._session_factory() as session:
+            logs = list(session.scalars(select(AIWatchLog)).all())
+            proposals = list(session.scalars(select(AIStrategyProposal)).all())
+            actions = list(session.scalars(select(AIAutoAction)).all())
+        by_action: dict[str, int] = {}
+        by_trigger: dict[str, int] = {}
+        by_mode: dict[str, int] = {}
+        for row in logs:
+            by_action[row.action] = by_action.get(row.action, 0) + 1
+            by_trigger[row.trigger] = by_trigger.get(row.trigger, 0) + 1
+            detail = row.detail or {}
+            mode = str(detail.get("mode") or "local")
+            by_mode[mode] = by_mode.get(mode, 0) + 1
+        proposal_by_status: dict[str, int] = {}
+        for row in proposals:
+            proposal_by_status[row.status] = proposal_by_status.get(row.status, 0) + 1
+        accepted = proposal_by_status.get("accepted", 0)
+        resolved = accepted + proposal_by_status.get("rejected", 0)
+        action_by_type: dict[str, int] = {}
+        for row in actions:
+            action_by_type[row.action_type] = action_by_type.get(row.action_type, 0) + 1
+        return {
+            "total_rounds": len(logs),
+            "silent_rounds": by_action.get("silent", 0),
+            "notify_rounds": by_action.get("notify", 0),
+            "card_advice_rounds": by_action.get("card_advice", 0),
+            "strategy_rounds": by_action.get("strategy_proposal", 0),
+            "by_action": by_action,
+            "by_trigger": by_trigger,
+            "by_mode": by_mode,
+            "strategy_proposals": {
+                "total": len(proposals),
+                "pending": proposal_by_status.get("pending", 0),
+                "accepted": accepted,
+                "rejected": proposal_by_status.get("rejected", 0),
+                "superseded": proposal_by_status.get("superseded", 0),
+                "acceptance_rate": round(accepted / resolved, 4) if resolved > 0 else 0.0,
+            },
+            "auto_actions": {
+                "total": len(actions),
+                "done": sum(1 for row in actions if row.status == "done"),
+                "undone": sum(1 for row in actions if row.status == "undone"),
+                "by_type": action_by_type,
+            },
+        }
+
+    def status(self) -> dict:
+        return {
+            "enabled": self.enabled,
+            "cloud_llm_available": self._llm is not None,
+            "min_interval_minutes": int(
+                getattr(self._settings, "ai_watch_min_interval_minutes", 360) or 360
+            ),
+            "notify_cooldown_minutes": int(
+                getattr(self._settings, "ai_watch_notify_cooldown_minutes", 360) or 360
+            ),
+            "note": "事件驱动的 AI 值守回合：硬性命中由规则即时通知，AI 在允许选项内决定软性提醒/策略建议/静默观察",
+            "disclaimer": DISCLAIMER,
+        }
+
+
+__all__ = ["AIWatchService", "AIWatchError", "watch_log_out", "DISCLAIMER"]

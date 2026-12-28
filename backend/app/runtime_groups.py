@@ -75,6 +75,11 @@ class RuntimeAI:
     vision: Any
     ai_policy: Any
     alternatives: Any
+    watch_strategy: Any = None
+    purchase_advisor: Any = None
+    ai_watch: Any = None
+    auto_actions: Any = None
+    standup: Any = None
 
 
 @dataclass
