@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 from app.api.deps import AuthContext, enforce_rate_limit, get_auth, get_runtime
 from app.runtime import Runtime
 from app.services.preference_memory import PreferenceError
+from app.services.wait_recap import build_wait_recap
 
 router = APIRouter(prefix="/me", tags=["me"])
 
@@ -44,6 +45,19 @@ def export_my_data(
         return rt.audit_chain.export_user(target)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.get("/wait-recap")
+def wait_recap(
+    user_id: str | None = None,
+    limit: int = 50,
+    auth: AuthContext = Depends(get_auth),
+    rt: Runtime = Depends(get_runtime),
+) -> dict:
+    """等待成绩单：累计守候时长、巡检轮次、决策卡确认率与估算节省金额（只读，本地数据汇总）。"""
+    target = _resolve_target_user(auth, user_id)
+    basis = "final" if rt.settings.flight_fare_include_fees else "ticket"
+    return build_wait_recap(rt.session_factory, target, price_basis=basis, limit=limit)
 
 
 # ---------- Web Push 系统通知（VAPID）----------

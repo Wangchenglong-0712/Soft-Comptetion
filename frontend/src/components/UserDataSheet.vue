@@ -1,5 +1,12 @@
 <script setup>
 import { computed } from 'vue'
+import {
+  formatRecapItem,
+  formatRecapPercent,
+  formatSavedAmount,
+  formatWaitHours,
+  waitRecapStatusLabel,
+} from '../utils/waitRecap.js'
 const deleteArmed = defineModel('deleteArmed', { type: Boolean, default: false })
 const recoveryCodeInput = defineModel('recoveryCodeInput', { type: String, default: '' })
 const transferClaimInput = defineModel('transferClaimInput', { type: String, default: '' })
@@ -34,6 +41,8 @@ defineProps({
   calendarStatus: { type: Object, default: null },
   calendarUrl: { type: String, default: '' },
   calendarBusy: { type: Boolean, default: false },
+  waitRecap: { type: Object, default: null },
+  waitRecapBusy: { type: Boolean, default: false },
 })
 const emit = defineEmits([
   'close',
@@ -51,6 +60,7 @@ const emit = defineEmits([
   'create-calendar',
   'copy-calendar',
   'revoke-calendar',
+  'refresh-wait-recap',
   'delete',
 ])
 </script>
@@ -63,6 +73,48 @@ const emit = defineEmits([
         <button class="x" aria-label="关闭" @click="emit('close')">✕</button>
       </div>
       <p class="data-tip">你的委托、回执、决策卡与提醒只属于这个匿名身份。你可以随时带走，也可以彻底删除。</p>
+      <div class="data-block" data-testid="wait-recap-block">
+        <b>等待成绩单</b>
+        <p>
+          汇总你已发生的等待：守候时长、真实巡检轮次、决策卡确认率与估算节省金额（本地数据汇总，
+          无历史快照或未付款的委托不参与节省统计）。
+        </p>
+        <button
+          class="btn ghost block"
+          data-testid="wait-recap-refresh-btn"
+          :disabled="waitRecapBusy"
+          @click="emit('refresh-wait-recap')"
+        >{{ waitRecapBusy ? '汇总中…' : '刷新等待成绩单' }}</button>
+        <template v-if="waitRecap && waitRecap.summary">
+          <div class="recap-grid" data-testid="wait-recap-summary">
+            <div><span>委托总数</span><b>{{ waitRecap.summary.orders_total }}</b></div>
+            <div><span>累计守候</span><b>{{ formatWaitHours(waitRecap.summary.wait_hours_total) }}</b></div>
+            <div><span>巡检轮次</span><b>{{ waitRecap.summary.polls_total }}</b></div>
+            <div><span>已付款</span><b>{{ waitRecap.summary.paid_orders }}</b></div>
+            <div><span>决策卡确认率</span><b>{{ formatRecapPercent(waitRecap.summary.confirm_rate) }}</b></div>
+            <div><span>估算已省</span><b>{{ formatSavedAmount(waitRecap.summary.saved_total || 0) }}</b></div>
+          </div>
+          <p v-if="waitRecap.summary.overpaid_total > 0" class="push-tip">
+            另有多付 ¥{{ waitRecap.summary.overpaid_total }}（相对首次观察价），净节省 ¥{{ waitRecap.summary.net_saved_total }}。
+          </p>
+          <div v-if="!waitRecap.orders || !waitRecap.orders.length" class="push-tip">
+            还没有委托记录，创建并开始一次盯守后这里会出现你的等待成绩单。
+          </div>
+          <div
+            v-for="item in (waitRecap.orders || []).slice(0, 10)"
+            :key="item.order_id"
+            class="recap-row"
+            data-testid="wait-recap-row"
+          >
+            <div class="recap-top">
+              <b>#{{ item.order_id }} {{ item.target }}</b>
+              <span class="recap-status">{{ waitRecapStatusLabel(item.status) }}</span>
+            </div>
+            <div class="push-tip">{{ formatRecapItem(item) }}</div>
+          </div>
+          <p class="push-tip">{{ waitRecap.disclaimer }}</p>
+        </template>
+      </div>
       <div class="data-block">
         <b>导出 JSON 审计包</b>
         <p>含全部委托、回执、决策卡、提醒与回执审计链，并附 sha256 摘要，可离线校验完整性。</p>
@@ -391,6 +443,26 @@ const emit = defineEmits([
 .ai-ledger-top b { color: var(--text-2); }
 .ai-ledger-mode { background: var(--primary-soft); color: var(--primary-dark); border-radius: 999px; padding: 0 6px; }
 .push-tip { color: var(--text-2); font-size: 12px; line-height: 1.5; }
+.recap-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 10px;
+}
+.recap-grid > div {
+  background: var(--card);
+  border-radius: 9px;
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.recap-grid span { color: var(--text-3); font-size: 11px; }
+.recap-grid b { color: var(--text); font-size: 13px; }
+.recap-row { border-top: 1px solid var(--line); padding: 7px 0; }
+.recap-top { display: flex; gap: 6px; align-items: center; justify-content: space-between; font-size: 12px; }
+.recap-top b { color: var(--text-2); font-weight: 600; overflow-wrap: anywhere; }
+.recap-status { background: var(--primary-soft); color: var(--primary-dark); border-radius: 999px; padding: 1px 7px; font-size: 11px; white-space: nowrap; }
 .channel-chip {
   display: inline-block;
   margin: 2px 4px 2px 0;

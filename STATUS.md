@@ -2,12 +2,13 @@
 
 > 最近更新：2026-12-28。`VERSION` 为单一版本来源（当前 `4.9.0`）。
 
-## 0. v4.10 AI token 用量与成本可观测（2026-12-28）
+## 0. v4.10 AI token 成本可观测 + 等待成绩单（2026-12-28）
 
 - **Token 用量回填**：DeepSeek JSON 调用（`chat_json_with_usage`）、SSE 流式 function calling（请求带 `stream_options.include_usage`，解析末尾 usage 块）与视觉模型（`extract_json_with_usage`）返回的 usage 归一为 `prompt_tokens`/`completion_tokens`/`total_tokens`（缺失/非法按 0，不编造）；智能体多步工具循环累计到 `AgentRunState.usage` 并写入 `agent_run` 审计；AI 帮填、守候日报、决策解释、搭子协调、行程规划、付款截图核验、模拟下单核价等云端调用均透传 usage。
 - **迁移 `0024_ai_token_usage`**：`ai_invocations` 增加 `prompt_tokens`/`completion_tokens`/`total_tokens`（旧行默认 0），支持回滚（回滚删列）。
 - **成本与配额**：`AIAuditService.stats()` 新增 `tokens`、`cost`（按 `AI_PRICE_PROMPT_PER_MTOK` / `AI_PRICE_COMPLETION_PER_MTOK` 估算，未配置单价时 `configured=false` 且不估算金额）及按用途/按日 token 聚合；`AIQuotaGuard` 支持 `AI_DAILY_CLOUD_TOKEN_LIMIT` 每日 token 上限（与调用次数并行，超限 429 并提示「仅本地 AI」），`GET /api/ai/ops` 返回 token 配额与单价；管理端 AI 审计面板展示总 Token、估算成本、每日 Token 上限与逐条 token（入/出）明细。
-- **验证证据**：新增 `backend/tests/test_ai_token_usage.py`（6 项：审计 token/成本估算、token 配额原子校验、API 429、智能体多步 usage 累计、引擎多步累计与中途失败保留）；`test_llm_client.py` 新增 4 项（usage 归一/别名、JSON 与视觉 usage、SSE usage 块与 `stream_options`、旧测试桩兼容）；迁移回滚用例覆盖 0024。后端 **667 passed / 85 测试文件**，前端 **45 passed**。
+- **等待成绩单**：新增只读服务 `backend/app/services/wait_recap.py` 与 `GET /api/me/wait-recap`（用户仅本人；管理员需显式 `user_id`），汇总守候时长、巡检轮次、决策卡确认/拒绝/过期/待确认与确认率、实付金额（未回填实付按锁价），对机票委托按“激活后同航线同日期最早真实快照 × 已付款张数 − 实付金额”估算节省金额（无快照/未付款/非机票返回 `null`，不编造；负值计入多付）；不写库、零云端调用、不新增表。用户端「我的数据」新增「等待成绩单」区块（`frontend/src/utils/waitRecap.js` 纯函数 + `UserDataSheet` 展示 + `useDataCenter.loadWaitRecap` 接入打开/刷新）。
+- **验证证据**：新增 `backend/tests/test_ai_token_usage.py`（6 项）、`backend/tests/test_wait_recap.py`（2 项：汇总口径/权限隔离）、`frontend/tests/wait-recap.test.mjs`（4 项）与 `components.test.mjs` 等待成绩单 SSR 用例（1 项）；`test_llm_client.py` 新增 4 项（usage 归一/别名、JSON 与视觉 usage、SSE usage 块与 `stream_options`、旧测试桩兼容）；迁移回滚用例覆盖 0024。后端 **669 passed / 86 测试文件**，前端 **50 passed**。
 
 ## 0. v4.9 最终加固（2026-12-28）
 
@@ -16,7 +17,7 @@
 - **PWA 离线应用壳 + 离线只读快照**：`frontend/public/sw.js` 使用版本化缓存 `ww-shell-4.9`（导航网络优先回退缓存、`/assets/*` 缓存优先、`/api`/`/ws`/`/metrics`/`sw.js` 永不缓存；保留分享目标与 Web Push）；新增 `frontend/src/utils/offlineSnapshot.js`（按身份绑定、14 天过期、80 条/350KB 上限、损坏/异常降级）并在 `UserView` 接入断网离线条与恢复网络自动刷新；切换身份/删除时清除旧快照；E2E 覆盖断网重载与在线恢复。
 - **保留期补齐**：`prune_old_data` 新增清理 `rate_limit_events`（数据库限流旧桶）与过期 `admin_sessions`，更新保留期断言与结果计数。
 - **文档/版本统一**：`VERSION`/Android/包版本升级至 `4.9.0`（Android `versionCode=3`）；清理 README/环境说明/计划书/一页纸/工程化说明中的旧测试计数与“当前最新 0021”陈旧表述，`check_docs.py` 增加 `0023` 与新能力词校验并拒绝陈旧迁移最新表述。
-- **验证证据**：新增 `backend/tests/test_admin_sessions.py`（5 项）、`frontend/tests/offline-snapshot.test.mjs`（3 项）；后端 **667 passed / 85 测试文件**，前端 **45 passed**，覆盖率门禁 ≥80%，浏览器 E2E 覆盖管理端退出吊销与 PWA 离线/在线恢复（详见下方验证记录）。
+- **验证证据**：新增 `backend/tests/test_admin_sessions.py`（5 项）、`frontend/tests/offline-snapshot.test.mjs`（3 项）；后端 **669 passed / 86 测试文件**，前端 **50 passed**，覆盖率门禁 ≥80%，浏览器 E2E 覆盖管理端退出吊销与 PWA 离线/在线恢复（详见下方验证记录）。
 
 ## 1. 本轮已落实的审阅改进（v4.8 及之前）
 
@@ -57,8 +58,8 @@
 powershell -ExecutionPolicy Bypass -File scripts\quality.ps1
 ```
 
-- 后端：`pytest` 全量（当前 667 项 / 85 个测试文件，含新增 `test_admin_sessions.py`）+ 覆盖率门禁（≥80%）；文档一致性、密钥扫描、备份恢复演练、离线 AI 评测 61/61。
-- 前端：lint（含 `public/sw.js` 语法检查）、45 项 Node 单测（含 `offline-snapshot.test.mjs`）、构建、E2E（新增管理端退出后旧会话令牌 401、PWA 断网重载离线壳/快照、恢复网络自动刷新）。
+- 后端：`pytest` 全量（当前 669 项 / 86 个测试文件，含新增 `test_admin_sessions.py`）+ 覆盖率门禁（≥80%）；文档一致性、密钥扫描、备份恢复演练、离线 AI 评测 61/61。
+- 前端：lint（含 `public/sw.js` 语法检查）、50 项 Node 单测（含 `offline-snapshot.test.mjs`）、构建、E2E（新增管理端退出后旧会话令牌 401、PWA 断网重载离线壳/快照、恢复网络自动刷新）。
 - Android：在 ASCII 临时目录执行 Gradle `testDebugUnitTest`（4 项逻辑单测），CI 已加入对应 Job。
 - 安全/配置：密钥扫描、文档一致性（含版本一致性）、备份恢复演练、离线 AI 评测 61/61。
 - 回测脚本：`python -X utf8 scripts/forecast_backtest_report.py --history-days 30`；仓库自带演示库无真实用户历史样本时返回 0 条，不应据此宣称预测准确率。

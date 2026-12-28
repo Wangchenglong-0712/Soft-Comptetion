@@ -352,6 +352,9 @@ const {
   calendarStatus,
   calendarUrl,
   calendarBusy,
+  waitRecap,
+  waitRecapBusy,
+  loadWaitRecap,
   dataBusy,
   deleteArmed,
   recoveryCodeInput,
@@ -3255,6 +3258,8 @@ onUnmounted(() => {
         :calendar-status="calendarStatus"
         :calendar-url="calendarUrl"
         :calendar-busy="calendarBusy"
+        :wait-recap="waitRecap"
+        :wait-recap-busy="waitRecapBusy"
         @close="closeDataSheet"
         @export="exportMyData"
         @copy-recovery="copyRecoveryCode"
@@ -3270,6 +3275,7 @@ onUnmounted(() => {
         @create-calendar="createCalendarSubscription"
         @copy-calendar="copyCalendarLink"
         @revoke-calendar="revokeCalendarSubscription"
+        @refresh-wait-recap="loadWaitRecap"
         @delete="deleteMyData"
       />
     </Transition>

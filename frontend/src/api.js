@@ -488,6 +488,7 @@ export const api = {
   dailyBrief: () => request('/ai/daily-brief', userOpt()),
   generateDailyBrief: () => request('/ai/daily-brief/generate', userOpt({ method: 'POST' })),
   myAiInvocations: (limit = 30) => request(`/ai/me/invocations?limit=${limit}`, userOpt()),
+  waitRecap: () => request('/me/wait-recap', userOpt()),
   aiInvocations: (limit = 50) => request(`/ai/invocations?limit=${limit}`),
   aiStats: () => request('/ai/stats'),
   aiOps: () => request('/ai/ops'),

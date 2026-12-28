@@ -49,7 +49,7 @@ Python   : 3.12.16
   - pydantic-settings 2.16.4 配置管理
   - sqlalchemy 2.1.10        ORM (SQLite 存储)
   - httpx 0.29.0             HTTP 客户端 (DeepSeek / 高德 / Webhook / 核价 / 压测脚本)
-  - pytest 9.2.0             单元测试 (当前 667 项后端 / 85 个测试文件 + 45 项前端 node:test（含组件 SSR 渲染）+ 浏览器 E2E，零网络)
+  - pytest 9.2.0             单元测试 (当前 669 项后端 / 86 个测试文件 + 50 项前端 node:test（含组件 SSR 渲染）+ 浏览器 E2E，零网络)
   - cryptography 51.0.1      飞书加密事件 AES-256-CBC 解密 + 本地 HTTPS 自签名证书生成 + Web Push VAPID/内容加密
   - python-dotenv 1.2.4       .env 密钥管理 (API Key 不入库)
   - nodejs 22.24.0 (conda-forge)  前端构建工具链
@@ -166,6 +166,7 @@ Python   : 3.12.16
 - AI_DAILY_CLOUD_CALL_LIMIT : 单用户每日云端 AI 调用上限（成本护栏，默认 100；0 不限制）
   - AI_DAILY_CLOUD_TOKEN_LIMIT : 单用户每日云端 AI token 上限（默认 0 不限制；与调用次数配额并行，超限 429）
   - AI_PRICE_PROMPT_PER_MTOK / AI_PRICE_COMPLETION_PER_MTOK : 可选云端模型每百万 token 单价（美元），用于管理端估算成本；留空只统计 token
+  - 等待成绩单：GET /api/me/wait-recap（只读汇总守候时长/巡检轮次/决策卡确认率/估算节省金额；无快照或未付款不参与节省统计；用户仅本人、管理员需显式 user_id）
 - WEB_PUSH_ENABLED / WEB_PUSH_VAPID_SUBJECT / WEB_PUSH_VAPID_PUBLIC_KEY / WEB_PUSH_VAPID_PRIVATE_KEY / WEB_PUSH_TTL_SECONDS :
   Web Push 系统通知（VAPID；未配置密钥时首次启动自动生成并存入 web_push_keys 表，生产建议环境变量）
 - FLIGHT_SECONDARY_SOURCE_* : 可选第二真实数据源（HTTP JSON 适配器 + 自动 failover）

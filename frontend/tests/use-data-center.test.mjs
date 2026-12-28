@@ -40,6 +40,12 @@ test('useDataCenter loads sheet status, tests channels, toggles AI policy and cr
       if (path.endsWith('/me/push/status')) {
         return jsonResponse({ enabled: true, public_key: 'pub', subscriptions: [] })
       }
+      if (path.endsWith('/me/wait-recap')) {
+        return jsonResponse({
+          summary: { orders_total: 2, saved_total: 120, wait_hours_total: 5 },
+          orders: [{ order_id: 1, target: '福州-成都', status: 'executed' }],
+        })
+      }
       if (path.endsWith('/me/notifications/status')) {
         return jsonResponse({
           channels: [{ channel: 'web_push', label: 'Web Push 系统通知', testable: true }],
@@ -81,6 +87,8 @@ test('useDataCenter loads sheet status, tests channels, toggles AI policy and cr
     assert.equal(dc.pushStatus.value.enabled, true)
     assert.equal(dc.notifyStatus.value.external_count, 1)
     assert.equal(dc.calendarStatus.value.active, false)
+    assert.equal(dc.waitRecap.value.summary.orders_total, 2)
+    assert.equal(dc.waitRecap.value.orders[0].target, '福州-成都')
 
     await dc.testNotifications()
     assert.equal(dc.notifyTestResults.value.any_ok, true)

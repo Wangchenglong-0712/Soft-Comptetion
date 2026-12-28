@@ -345,6 +345,49 @@ test('UserDataSheet renders read-only webcal subscription controls and link', as
   assert.match(html, /复制链接/)
 })
 
+test('UserDataSheet renders wait recap summary and per-order rows', async () => {
+  const html = await renderComponent('UserDataSheet.vue', {
+    waitRecap: {
+      summary: {
+        orders_total: 2,
+        wait_hours_total: 17,
+        polls_total: 4,
+        paid_orders: 1,
+        confirm_rate: 0.5,
+        saved_total: 440,
+        overpaid_total: 50,
+        net_saved_total: 390,
+      },
+      orders: [
+        {
+          order_id: 7,
+          target: '福州-成都机票',
+          status: 'executed',
+          wait_hours: 10,
+          polls: 2,
+          cards: { total: 3, confirmed: 1, rejected: 1, expired: 1 },
+          paid_total: 1560,
+          paid_quantity: 2,
+          reference_price: 1000,
+          saved_amount: 440,
+          activated_at_local: '2026-12-20 10:00',
+        },
+      ],
+      disclaimer: '节省金额为估算，以飞猪官方订单页为准',
+    },
+  })
+  assert.match(html, /等待成绩单/)
+  assert.match(html, /wait-recap-block/)
+  assert.match(html, /wait-recap-summary/)
+  assert.match(html, /17 小时/)
+  assert.match(html, /50%/)
+  assert.match(html, /福州-成都机票/)
+  assert.match(html, /省 ¥440/)
+  assert.match(html, /已订好/)
+  assert.match(html, /净节省 ¥390/)
+  assert.match(html, /节省金额为估算/)
+})
+
 test('DiagnosticsSheet renders funnel summary, rejected reasons and poll timeline', async () => {
   const html = await renderComponent('DiagnosticsSheet.vue', {
     order: { id: 1, target: '福州-成都' },

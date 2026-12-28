@@ -38,6 +38,8 @@ export function useDataCenter({ showToast, refresh, onIdentityChanged }) {
   const calendarStatus = ref(null)
   const calendarUrl = ref('')
   const calendarBusy = ref(false)
+  const waitRecap = ref(null)
+  const waitRecapBusy = ref(false)
   const dataBusy = ref('')
   const deleteArmed = ref(false)
   const recoveryCodeInput = ref('')
@@ -94,6 +96,18 @@ export function useDataCenter({ showToast, refresh, onIdentityChanged }) {
       calendarStatus.value = res.subscription || null
     } catch {
       calendarStatus.value = null
+    }
+  }
+
+  async function loadWaitRecap() {
+    if (waitRecapBusy.value) return
+    waitRecapBusy.value = true
+    try {
+      waitRecap.value = await api.waitRecap()
+    } catch {
+      waitRecap.value = null
+    } finally {
+      waitRecapBusy.value = false
     }
   }
 
@@ -276,6 +290,7 @@ export function useDataCenter({ showToast, refresh, onIdentityChanged }) {
     loadPushStatus()
     loadNotifyStatus()
     loadCalendarStatus()
+    loadWaitRecap()
   }
 
   function closeDataSheet() {
@@ -411,6 +426,9 @@ export function useDataCenter({ showToast, refresh, onIdentityChanged }) {
     calendarStatus,
     calendarUrl,
     calendarBusy,
+    waitRecap,
+    waitRecapBusy,
+    loadWaitRecap,
     dataBusy,
     deleteArmed,
     recoveryCodeInput,
