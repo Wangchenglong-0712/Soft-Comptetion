@@ -4,9 +4,9 @@
 
 ## 一、产物
 
-- 路径：`dist/wingwatch-v4.9.0.apk`（`dist/` 已加入 `.gitignore`，不提交二进制）
+- 路径：`dist/wingwatch-v4.10.0.apk`（`dist/` 已加入 `.gitignore`，不提交二进制）
 - 包名：`com.wingwatch.app`；应用名：`望航`
-- 版本：`versionName=4.9.0`，`versionCode=3`
+- 版本：`versionName=4.10.0`，`versionCode=4`
 - 最低系统：Android 7.0（API 24）；目标：Android 14+（compileSdk 36 / targetSdk 36）
 - 签名：本地演示用自签名密钥 `tools/apk-signing/wingwatch.jks`（首次构建自动生成，`tools/` 已忽略；v2 签名）。正式分发请使用自己的密钥并通过 `WINGWATCH_KEYSTORE_PASS` 保护口令；更换密钥会生成新签名，无法覆盖安装旧包。
 
@@ -20,9 +20,9 @@ powershell -ExecutionPolicy Bypass -File .\构建APK.ps1
 powershell -ExecutionPolicy Bypass -File .\构建APK.ps1 `
   -SdkRoot D:\软件大赛\tools\android-sdk `
   -JdkHome C:\Developer\jdk-25.0.5.0.3 `
-  -VersionName 4.9.0 -VersionCode 3 `
+  -VersionName 4.10.0 -VersionCode 4 `
   -ServerUrl https://wingwatch.example.com `
-  -OutputPath dist\wingwatch-v4.9.0.apk
+  -OutputPath dist\wingwatch-v4.10.0.apk
 ```
 
 构建链：`Gradle 9.9.4` + `Android Gradle Plugin 9.5.3` + `Kotlin Compose Compiler Plugin 2.2.10` → `assembleRelease`（Kotlin 编译 / Compose 编译 / AAPT2 资源 / R8 DEX / 签名）→ `apksigner verify` → `aapt2 dump badging`。
@@ -44,7 +44,7 @@ powershell -ExecutionPolicy Bypass -File .\构建APK.ps1 `
 ## 四、安装与使用
 
 1. 在服务器上部署望航后端（按 [`docs/服务器部署.md`](服务器部署.md) 配置 HTTPS 域名，例如 `https://wingwatch.example.com`）；仅本地演示时可运行 `.\启动服务.ps1`（或 `-Https`，模拟服务器运行；模拟器可访问 `10.0.2.2:8000` 或 `adb reverse tcp:8000 tcp:8000` 使用 `127.0.0.1:8000`）。
-2. 安装 APK：`adb install -r dist\wingwatch-v4.9.0.apk`，或把文件拷到手机点击安装（允许「未知来源应用」安装）。
+2. 安装 APK：`adb install -r dist\wingwatch-v4.10.0.apk`，或把文件拷到手机点击安装（允许「未知来源应用」安装）。
 3. **服务器优先连接，支持构建注入默认地址与手动修改**：
    - 优先复用已保存的服务器地址（用户填写或上次连接成功）；
    - 其次使用构建时注入的默认服务器地址（`构建APK.ps1 -ServerUrl https://wingwatch.example.com` → `BuildConfig.DEFAULT_SERVER_URL`）；

@@ -1,6 +1,6 @@
 # 望航 WingWatch — 当前状态与验收记录
 
-> 最近更新：2026-12-28。`VERSION` 为单一版本来源（当前 `4.9.0`）。
+> 最近更新：2026-12-28。`VERSION` 为单一版本来源（当前 `4.10.0`）。
 
 ## 0. v4.10 AI token 成本可观测 + 等待成绩单（2026-12-28）
 
@@ -8,7 +8,7 @@
 - **迁移 `0024_ai_token_usage`**：`ai_invocations` 增加 `prompt_tokens`/`completion_tokens`/`total_tokens`（旧行默认 0），支持回滚（回滚删列）。
 - **成本与配额**：`AIAuditService.stats()` 新增 `tokens`、`cost`（按 `AI_PRICE_PROMPT_PER_MTOK` / `AI_PRICE_COMPLETION_PER_MTOK` 估算，未配置单价时 `configured=false` 且不估算金额）及按用途/按日 token 聚合；`AIQuotaGuard` 支持 `AI_DAILY_CLOUD_TOKEN_LIMIT` 每日 token 上限（与调用次数并行，超限 429 并提示「仅本地 AI」），`GET /api/ai/ops` 返回 token 配额与单价；管理端 AI 审计面板展示总 Token、估算成本、每日 Token 上限与逐条 token（入/出）明细。
 - **等待成绩单**：新增只读服务 `backend/app/services/wait_recap.py` 与 `GET /api/me/wait-recap`（用户仅本人；管理员需显式 `user_id`），汇总守候时长、巡检轮次、决策卡确认/拒绝/过期/待确认与确认率、实付金额（未回填实付按锁价），对机票委托按“激活后同航线同日期最早真实快照 × 已付款张数 − 实付金额”估算节省金额（无快照/未付款/非机票返回 `null`，不编造；负值计入多付）；不写库、零云端调用、不新增表。用户端「我的数据」新增「等待成绩单」区块（`frontend/src/utils/waitRecap.js` 纯函数 + `UserDataSheet` 展示 + `useDataCenter.loadWaitRecap` 接入打开/刷新）。
-- **Android 后台触达与通知快捷操作（零新增依赖）**：新增 `BackgroundSync.kt`（`BackgroundSyncLogic.plan` 纯逻辑 + `LocalNotifier` 统一通知/深链/操作按钮 + `BackgroundSync` AlarmManager 非精确重复约 15 分钟一次 + `SyncReceiver`/`BootReceiver`/`NotificationActionReceiver`）；前台与后台共用按用户隔离的本机已见集合（首次基线不补发旧通知）避免重复提醒；决策卡通知添加「同意购买 / 暂不」按钮，后台线程调用既有确认/拒绝接口且显式禁止 401 自动重新注册身份；开机/应用更新后恢复定时；受系统 Doze 影响可能延后、App 被强制停止后需重新打开（无 FCM 凭据，未接入 FCM）；已重新构建签名 APK（`dist\wingwatch-v4.9.0.apk`，7.62 MB）并校验权限/包信息。
+- **Android 后台触达与通知快捷操作（零新增依赖）**：新增 `BackgroundSync.kt`（`BackgroundSyncLogic.plan` 纯逻辑 + `LocalNotifier` 统一通知/深链/操作按钮 + `BackgroundSync` AlarmManager 非精确重复约 15 分钟一次 + `SyncReceiver`/`BootReceiver`/`NotificationActionReceiver`）；前台与后台共用按用户隔离的本机已见集合（首次基线不补发旧通知）避免重复提醒；决策卡通知添加「同意购买 / 暂不」按钮，后台线程调用既有确认/拒绝接口且显式禁止 401 自动重新注册身份；开机/应用更新后恢复定时；受系统 Doze 影响可能延后、App 被强制停止后需重新打开（无 FCM 凭据，未接入 FCM）；已重新构建签名 APK（`dist\wingwatch-v4.10.0.apk`，7.62 MB）并校验权限/包信息。
 - **真实试点准备**：`scripts/pilot_metrics.py` 新增 AI token 汇总与可选单价估算成本（`ai.tokens` / `ai.estimated_cost_usd`）、实付总额与张数（`real_price_history.paid_total/paid_quantity`），仍只读 SQLite、无数据如实返回 0/null；新增证据目录 `docs/evidence/README.md` 与 `pilot_sessions_template.csv`（仅模板/说明，不含伪造真实数据）及评审一页入口 `docs/评审速览.md`。
 - **验证证据**：新增 `backend/tests/test_ai_token_usage.py`（7 项，含 pilot_metrics token/实付汇总）、`backend/tests/test_wait_recap.py`（2 项：汇总口径/权限隔离）、`frontend/tests/wait-recap.test.mjs`（4 项）与 `components.test.mjs` 等待成绩单 SSR 用例（1 项）；`test_llm_client.py` 新增 4 项；Android `LogicTest.kt` 新增 2 项后台同步基线/去重逻辑单测（共 6 项，离线 `testDebugUnitTest` 通过）；迁移回滚用例覆盖 0024。后端 **670 passed / 86 测试文件**，前端 **50 passed**。
 
@@ -16,7 +16,7 @@
 
 - **可吊销管理员会话（迁移 `0023_admin_sessions`）**：`admin_sessions` 表持久化会话 jti/actor/过期/吊销时间；`POST /api/admin/session` 登录落库，`POST /api/admin/logout` 立即吊销（旧令牌访问 HTTP/WS 均 401）；合法 HMAC 签名但未落库/已吊销的令牌不可用；管理端退出调用 `adminLogout()`；`token_is_admin`/`require_admin`/`get_auth` 统一走 `resolve_admin_actor`。
 - **TOTP 防重放**：`admin_totp_counters` 记录每密钥指纹已消费最大时间步；新增 `match_totp_counter`/`totp_secret_fingerprint`/`AdminSessionService.consume_totp`；登录与 `X-Admin-Token`+`X-Admin-TOTP` 直连均拒绝重放/旧时间步，错误口令不消费动态码。
-- **PWA 离线应用壳 + 离线只读快照**：`frontend/public/sw.js` 使用版本化缓存 `ww-shell-4.9`（导航网络优先回退缓存、`/assets/*` 缓存优先、`/api`/`/ws`/`/metrics`/`sw.js` 永不缓存；保留分享目标与 Web Push）；新增 `frontend/src/utils/offlineSnapshot.js`（按身份绑定、14 天过期、80 条/350KB 上限、损坏/异常降级）并在 `UserView` 接入断网离线条与恢复网络自动刷新；切换身份/删除时清除旧快照；E2E 覆盖断网重载与在线恢复。
+- **PWA 离线应用壳 + 离线只读快照**：`frontend/public/sw.js` 使用版本化缓存 `ww-shell-4.10`（导航网络优先回退缓存、`/assets/*` 缓存优先、`/api`/`/ws`/`/metrics`/`sw.js` 永不缓存；保留分享目标与 Web Push）；新增 `frontend/src/utils/offlineSnapshot.js`（按身份绑定、14 天过期、80 条/350KB 上限、损坏/异常降级）并在 `UserView` 接入断网离线条与恢复网络自动刷新；切换身份/删除时清除旧快照；E2E 覆盖断网重载与在线恢复。
 - **保留期补齐**：`prune_old_data` 新增清理 `rate_limit_events`（数据库限流旧桶）与过期 `admin_sessions`，更新保留期断言与结果计数。
 - **文档/版本统一**：`VERSION`/Android/包版本升级至 `4.9.0`（Android `versionCode=3`）；清理 README/环境说明/计划书/一页纸/工程化说明中的旧测试计数与“当前最新 0021”陈旧表述，`check_docs.py` 增加 `0023` 与新能力词校验并拒绝陈旧迁移最新表述。
 - **验证证据**：新增 `backend/tests/test_admin_sessions.py`（5 项）、`frontend/tests/offline-snapshot.test.mjs`（3 项）；后端 **670 passed / 86 测试文件**，前端 **50 passed**，覆盖率门禁 ≥80%，浏览器 E2E 覆盖管理端退出吊销与 PWA 离线/在线恢复（详见下方验证记录）。

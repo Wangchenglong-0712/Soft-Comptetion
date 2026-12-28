@@ -45,7 +45,7 @@ REQUIRED_TERMS: dict[str, list[str]] = {
         "AI_DAILY_CLOUD_CALL_LIMIT", "支付回执", "未命中诊断", "通知通道自检",
         "webcal", "ADMIN_OPERATOR_TOKENS", "Docker", "notification_channel_events",
         "export_ai_feedback", "audit_python_deps", "useDataCenter",
-        "admin_sessions", "ww-shell-4.9", "rate_limit_events", "0023_admin_sessions",
+        "admin_sessions", "ww-shell-4.10", "rate_limit_events", "0023_admin_sessions",
         "0024_ai_token_usage", "AI_DAILY_CLOUD_TOKEN_LIMIT", "AI_PRICE_PROMPT_PER_MTOK",
         "等待成绩单", "wait-recap", "AlarmManager", "后台周期同步",
     ],
@@ -55,14 +55,14 @@ REQUIRED_TERMS: dict[str, list[str]] = {
         "NOTIFY_WECOM_WEBHOOK_URL", "ADMIN_OPERATOR_TOKENS", "webcal",
         "0021_notification_channel_events", "0023_admin_sessions", "0024_ai_token_usage",
         "AI_DAILY_CLOUD_TOKEN_LIMIT", "AI_PRICE_PROMPT_PER_MTOK", "export_ai_feedback",
-        "audit_python_deps", "admin_sessions", "ww-shell-4.9", "rate_limit_events",
+        "audit_python_deps", "admin_sessions", "ww-shell-4.10", "rate_limit_events",
         "等待成绩单", "wait-recap",
     ],
     "项目计划书.md": [
         "第二十一章", "第二十二章", "第二十四章", "Web Push", "TOTP", "锚点", "回滚", "多品类",
         "AI 离线评测", "未命中诊断", "webcal", "ADMIN_OPERATOR_TOKENS", "ww-ai-eval-v3",
         "last_event", "export_ai_feedback", "audit_python_deps", "useDataCenter",
-        "admin_sessions", "ww-shell-4.9", "rate_limit_events", "0023_admin_sessions",
+        "admin_sessions", "ww-shell-4.10", "rate_limit_events", "0023_admin_sessions",
         "0024_ai_token_usage", "AI_DAILY_CLOUD_TOKEN_LIMIT", "等待成绩单", "wait-recap",
         "BackgroundSync", "AlarmManager",
     ],
@@ -77,7 +77,7 @@ REQUIRED_TERMS: dict[str, list[str]] = {
     "演示与验收.md": [
         "Web Push", "多品类", "恢复码", "支付回执", "eval_ai", "backup_drill",
         "未命中诊断", "通知通道自检", "系统日历订阅", "export_ai_feedback",
-        "audit_python_deps", "离线条", "admin/logout", "ww-shell-4.9",
+        "audit_python_deps", "离线条", "admin/logout", "ww-shell-4.10",
         "等待成绩单", "wait-recap",
     ],
     "隐私说明.md": [
@@ -92,7 +92,7 @@ REQUIRED_TERMS: dict[str, list[str]] = {
         "v4.6", "v4.7", "v4.9", "未命中诊断", "webcal", "0021_notification_channel_events",
         "0023_admin_sessions", "0024_ai_token_usage", "AI_DAILY_CLOUD_TOKEN_LIMIT",
         "等待成绩单", "wait-recap", "AlarmManager", "后台周期同步",
-        "admin_sessions", "ww-shell-4.9",
+        "admin_sessions", "ww-shell-4.10",
     ],
     "智能体架构.md": [
         "AI_DAILY_CLOUD_CALL_LIMIT", "eval_ai", "离线评测", "护栏",
