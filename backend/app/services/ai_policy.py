@@ -55,8 +55,8 @@ def cloud_allowed_for(policy, user_id: str | None) -> bool:
         return True
     try:
         return bool(policy.cloud_allowed(user_id))
-    except Exception:  # noqa: BLE001  # 策略读取失败不阻塞主链路，保持默认允许
-        return True
+    except Exception:  # noqa: BLE001  # 策略读取失败时 fail-closed，避免绕过用户“仅本地 AI”设置
+        return False
 
 
 __all__ = ["AIPolicyService", "cloud_allowed_for"]

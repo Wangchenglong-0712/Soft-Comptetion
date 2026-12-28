@@ -70,7 +70,7 @@ def test_forecast_exposes_calibrated_probability_and_backtest_diagnostics(user_c
     assert report["probability_percent"] == int(round(report["probability_buy"] * 100))
     assert report["probability_label"] in ("偏高", "中等", "偏低")
     calibration = report["calibration"]
-    assert calibration["method"] == "logistic_platt_shrink"
+    assert calibration["method"] == "score_sigmoid_backtest_shrink"
     assert calibration["brier_score"] is not None and calibration["brier_score"] >= 0
     assert isinstance(calibration["bins"], list)
     assert calibration["note"]

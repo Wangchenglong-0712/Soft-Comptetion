@@ -1,6 +1,6 @@
 <script setup>
-import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
-import { api, ensureUser, getUserCreds, transcribeVoice } from '../api'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { api, ensureUser, getUserCreds, onUserIdentityChange, transcribeVoice } from '../api'
 import { connectWS, onWSMessage, onWSStatus } from '../ws'
 import StatusBadge from '../components/StatusBadge.vue'
 import DecisionCardItem from '../components/DecisionCardItem.vue'
@@ -54,6 +54,8 @@ const toast = ref('')
 const notifyPerm = ref('default') // default | granted | denied | unsupported
 let offMsg = null
 let offStatus = null
+let offIdentity = null
+let identitySocketKey = ''
 let pollTimer = null
 let offVisibility = null
 
@@ -253,12 +255,12 @@ async function loadServiceStatus() {
   }
 }
 
-const liveReady = computed(
-  () =>
-    Boolean(serviceStatus.value) &&
-    serviceStatus.value.real_flight_enabled &&
-    serviceStatus.value.real_flight_poller_ready
-)
+const liveReady = computed(() => {
+  const s = serviceStatus.value
+  if (!s) return false
+  if (typeof s.real_flight_ready === 'boolean') return s.real_flight_ready
+  return Boolean(s.real_flight_enabled && s.real_flight_poller_ready)
+})
 
 // 结构化改委托弹层
 const editOrder = ref(null)
@@ -308,6 +310,10 @@ const {
   dataSheetOpen,
   aiPolicy,
   aiPolicyBusy,
+  aiInvocations,
+  aiStats,
+  aiLedgerBusy,
+  loadAiInvocations,
   pushStatus,
   pushBusy,
   notifyStatus,
@@ -356,6 +362,11 @@ try {
   /* localStorage 不可用时按未看过处理 */
 }
 const agentEntrySeen = ref(agentEntrySeenInit)
+const moreMenuOpen = ref(false)
+function openMoreAction(fn) {
+  moreMenuOpen.value = false
+  fn()
+}
 
 // 未命中诊断（真实巡检每轮筛选漏斗：报价数 / 偏好过滤原因 / 预算）
 const diagOrder = ref(null)
@@ -1305,9 +1316,9 @@ async function submitOrder() {
   submitting.value = true
   try {
     const { order } = await api.createOrder({ ...spec, user_id: userId.value })
-    await api.activateOrder(order.id)
+    const activated = await api.activateOrder(order.id)
     sheetOpen.value = false
-    showToast('好，开始帮你盯了')
+    showToast(activated && activated.refresh ? '好，开始帮你盯了，首次查价进行中…' : '好，开始帮你盯了')
     await refresh()
   } catch (e) {
     createError.value = e.message
@@ -1479,6 +1490,10 @@ async function confirmPay(order) {
     if (!proof.ok) {
       showToast(proof.message)
       return
+    }
+    if (proof.priceChanged) {
+      // 明确告知用户会按实际支付金额记录差额，不阻断待付款确认
+      showToast(proof.message)
     }
     const proofId = proofAnalysis[order.id] ? proofAnalysis[order.id].invocation_id : null
     const { order: updated, done, payment_receipt: paymentReceipt } = await api.confirmPayment(
@@ -2429,20 +2444,72 @@ async function handleSharedPayload() {
   }
 }
 
+function applyIdentity(creds, { announce = false } = {}) {
+  if (!creds || !creds.userId) return
+  const changed = Boolean(userId.value && userId.value !== creds.userId)
+  userId.value = creds.userId
+  if (changed) resetIdentityViewState(creds.userId)
+  const socketKey = `${creds.userId}:${creds.userSecret || ''}`
+  if (identitySocketKey !== socketKey) {
+    identitySocketKey = socketKey
+    connectWS({ userId: creds.userId, userSecret: creds.userSecret })
+  }
+  if (announce && changed) {
+    showToast('会话已更新，已为你同步最新身份与数据')
+    refresh()
+  }
+}
+
+async function focusDeepLink(params) {
+  const cardId = Number(params.get('card') || 0)
+  const orderId = Number(params.get('order') || 0)
+  if (!cardId && !orderId) return
+  const findTarget = () => {
+    if (cardId) {
+      const el = document.querySelector(`[data-card-id="${cardId}"]`)
+      if (el) return el
+    }
+    if (orderId) return document.querySelector(`[data-order-id="${orderId}"]`)
+    return null
+  }
+  let target = findTarget()
+  // 历史卡片可能默认折叠：展开历史列表后再找一次
+  if (!target && cardId) {
+    showAllHistory.value = true
+    await nextTick()
+    target = findTarget()
+  }
+  // 订单卡片可展开回执定位
+  if (!target && orderId) {
+    if (orders.value.some((o) => o.id === orderId)) {
+      expandedOrder.value = orderId
+      loadReceipts(orderId)
+      await nextTick()
+      target = findTarget()
+    }
+  }
+  if (target) {
+    target.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    target.classList.add('deep-link-focus')
+    setTimeout(() => target.classList.remove('deep-link-focus'), 2600)
+  } else {
+    showToast('通知对应的委托或决策卡已处理或不存在')
+  }
+}
+
 onMounted(async () => {
   document.addEventListener('keydown', onManualKeydown)
   refreshVoiceSupport()
   loadServiceStatus()
   notifyPerm.value = detectNotifyPerm()
+  offIdentity = onUserIdentityChange((creds) => applyIdentity(creds, { announce: true }))
   try {
     const creds = await ensureUser()
-    userId.value = creds.userId
+    applyIdentity(creds)
   } catch (e) {
     showToast(e.message || '初始化身份失败，请刷新重试')
     return
   }
-  const creds = getUserCreds()
-  connectWS({ userId: creds.userId, userSecret: creds.userSecret })
   offMsg = onWSMessage(async (msg) => {
     if (msg.type === 'card') {
       const mine = orders.value.some((o) => o.id === msg.card.order_id)
@@ -2545,10 +2612,13 @@ onMounted(async () => {
 
   await refresh()
 
-  // P1-7：PWA 分享目标 / 搭子邀请码链接（处理完清理 query，避免刷新重复触发）
+  // P1-7：PWA 分享目标 / 搭子邀请码 / 系统通知深链（处理完清理 query，避免刷新重复触发）
   const params = new URLSearchParams(window.location.search)
   if (params.get('share') === '1') {
     await handleSharedPayload()
+    window.history.replaceState({}, '', window.location.pathname)
+  } else if (params.get('order') || params.get('card')) {
+    await focusDeepLink(params)
     window.history.replaceState({}, '', window.location.pathname)
   } else if (params.get('join')) {
     shareJoinCode.value = params.get('join').toUpperCase()
@@ -2571,6 +2641,7 @@ onUnmounted(() => {
   voiceRecognizer = null
   offMsg?.()
   offStatus?.()
+  offIdentity?.()
   if (pollTimer) clearInterval(pollTimer)
   if (offVisibility) document.removeEventListener('visibilitychange', offVisibility)
 })
@@ -2587,17 +2658,27 @@ onUnmounted(() => {
         </div>
       </div>
       <div class="m-head-right">
-        <button class="data-link" @click="openManual">使用手册</button>
         <button
           class="data-link ai-entry"
           :class="{ 'has-hint': !agentEntrySeen }"
           data-testid="open-agent-sheet"
           @click="openAgent"
-        ><span class="ai-spark" aria-hidden="true">✨</span> AI 智能体<span class="entry-dot" aria-hidden="true"></span></button>
-        <button class="data-link" @click="openPrefs">AI 记忆</button>
-        <button class="data-link" @click="openBindings">跨端</button>
-        <button class="data-link" @click="openShareHub">搭子</button>
-        <button class="data-link" data-testid="open-data-sheet" @click="openDataSheet">我的数据</button>
+        ><span class="ai-spark" aria-hidden="true">✨</span> AI 助手<span class="entry-dot" aria-hidden="true"></span></button>
+        <button class="data-link" data-testid="open-data-sheet" @click="openDataSheet">我的</button>
+        <div class="more-menu-wrap">
+          <button
+            class="data-link"
+            data-testid="open-more-menu"
+            :aria-expanded="moreMenuOpen"
+            @click="moreMenuOpen = !moreMenuOpen"
+          >更多</button>
+          <div v-if="moreMenuOpen" class="more-menu" role="menu">
+            <button role="menuitem" @click="openMoreAction(openManual)">使用手册</button>
+            <button role="menuitem" @click="openMoreAction(openPrefs)">AI 记忆</button>
+            <button role="menuitem" @click="openMoreAction(openBindings)">跨端</button>
+            <button role="menuitem" @click="openMoreAction(openShareHub)">搭子</button>
+          </div>
+        </div>
         <span class="conn"><i class="dot" :class="{ on: wsOk }" />{{ wsOk ? '在线' : '连接中' }}</span>
       </div>
     </header>
@@ -2635,7 +2716,7 @@ onUnmounted(() => {
     </section>
 
     <section v-if="payOrders.length" class="m-section">
-      <div v-for="po in payOrders" :key="po.id" class="pay-card">
+      <div v-for="po in payOrders" :key="po.id" class="pay-card" :data-order-id="po.id">
         <div class="pay-top">
           <span class="pay-pill">已帮你锁价</span>
           <span class="pay-amt">¥{{ po.payment.total }}<span class="pay-unit">（{{ po.payment.quantity }} 张）</span></span>
@@ -2668,8 +2749,7 @@ onUnmounted(() => {
           type="number"
           inputmode="numeric"
           min="1"
-          :max="po.payment.total"
-          :placeholder="`回填实付金额（可选，应与锁定金额 ¥${po.payment.total} 一致，用于一致性核对）`"
+          :placeholder="`回填实付金额（可选；与锁定价 ¥${po.payment.total} 不同时会记录差额）`"
         />
         <div class="pay-actions">
           <button class="btn ghost small" @click="abandonPay(po)">没付，继续盯</button>
@@ -3136,6 +3216,9 @@ onUnmounted(() => {
         :transfer-claim-busy="transferClaimBusy"
         :ai-policy="aiPolicy"
         :ai-policy-busy="aiPolicyBusy"
+        :ai-invocations="aiInvocations"
+        :ai-stats="aiStats"
+        :ai-ledger-busy="aiLedgerBusy"
         :push-status="pushStatus"
         :push-busy="pushBusy"
         :notify-status="notifyStatus"
@@ -3152,6 +3235,7 @@ onUnmounted(() => {
         @generate-transfer="generateTransferCode"
         @claim-transfer="claimTransferIdentity"
         @toggle-ai-policy="toggleAiPolicy"
+        @refresh-ai-ledger="loadAiInvocations"
         @enable-push="enablePushNotify"
         @disable-push="disablePushNotify"
         @test-notifications="testNotifications"
@@ -3696,19 +3780,47 @@ textarea:focus { border-color: var(--primary); background: #fff; }
 }
 .followups li { margin-bottom: 2px; }
 
+.advanced-toggle { margin: 2px 0 10px; }
 .sheet-actions { display: flex; gap: 10px; margin-top: 12px; }
 .sheet-actions .btn { padding: 12px 16px; }
 .grow { flex: 1; }
 
 .m-head-right { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px; }
+.more-menu-wrap { position: relative; }
+.more-menu {
+  position: absolute;
+  right: 0;
+  top: 48px;
+  z-index: 30;
+  min-width: 130px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: 0 8px 24px rgba(16, 24, 40, 0.16);
+  padding: 4px;
+}
+.more-menu button {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 10px 12px;
+  min-height: 44px;
+  font-size: 13px;
+  color: var(--text-2);
+  border-radius: 8px;
+}
+.more-menu button:hover { background: var(--primary-soft); color: var(--primary); }
 .data-link {
   position: relative;
+  min-height: 40px;
+  display: inline-flex;
+  align-items: center;
   font-size: 12px;
   color: var(--text-2);
   background: var(--card);
   border: 1px solid var(--line);
   border-radius: 999px;
-  padding: 4px 8px;
+  padding: 6px 10px;
   white-space: nowrap;
   -webkit-tap-highlight-color: transparent;
   transition: color 0.18s ease, border-color 0.18s ease, background-color 0.18s ease,
@@ -3718,9 +3830,6 @@ textarea:focus { border-color: var(--primary); background: #fff; }
 .m-head-right .data-link:nth-of-type(1) { animation-delay: 0.02s; }
 .m-head-right .data-link:nth-of-type(2) { animation-delay: 0.055s; }
 .m-head-right .data-link:nth-of-type(3) { animation-delay: 0.09s; }
-.m-head-right .data-link:nth-of-type(4) { animation-delay: 0.125s; }
-.m-head-right .data-link:nth-of-type(5) { animation-delay: 0.16s; }
-.m-head-right .data-link:nth-of-type(6) { animation-delay: 0.195s; }
 @media (hover: hover) and (pointer: fine) {
   .data-link:hover {
     color: var(--primary);
@@ -4172,5 +4281,15 @@ textarea:focus { border-color: var(--primary); background: #fff; }
 }
 @media (prefers-reduced-motion: reduce) {
   .fp-spinner { animation: none; }
+}
+.deep-link-focus {
+  outline: 3px solid rgba(47, 109, 246, 0.55);
+  outline-offset: 3px;
+  border-radius: 16px;
+  animation: deep-link-pulse 0.9s ease-in-out 2;
+}
+@keyframes deep-link-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(47, 109, 246, 0.28); }
+  50% { box-shadow: 0 0 0 8px rgba(47, 109, 246, 0.12); }
 }
 </style>

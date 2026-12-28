@@ -238,6 +238,7 @@ class AgentService:
         session_id: str | None = None,
         workflow: str | None = None,
         channel: str = "api",
+        allow_cloud: bool = True,
     ) -> dict:
         if not self._enabled:
             raise AgentError("AI 智能体未启用")
@@ -315,10 +316,14 @@ class AgentService:
         provider = "local"
         model = LOCAL_PLANNER_VERSION
         result: dict
-        cloud_allowed = self._cloud_allowed(user_id)
+        cloud_allowed = bool(allow_cloud) and self._cloud_allowed(user_id)
         cloud_attempted = self._llm is not None and cloud_allowed
         if self._llm is not None and not cloud_allowed:
-            fallback_reason = "用户已开启仅本地 AI，跳过云端调用"
+            fallback_reason = (
+                "用户已开启仅本地 AI，跳过云端调用"
+                if not allow_cloud
+                else "云端配额受限，跳过云端调用"
+            )
         if cloud_attempted:
             try:
                 result = self._engine.run_cloud(

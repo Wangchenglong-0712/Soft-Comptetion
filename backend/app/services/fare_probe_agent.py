@@ -22,13 +22,14 @@ from __future__ import annotations
 
 import copy
 import html
+import ipaddress
 import json
 import logging
 import re
 import threading
 import time
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import httpx
 from sqlalchemy import select
@@ -78,6 +79,35 @@ _MOBILE_UA = (
     "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
 )
+
+# 只允许打开官方/官方跳转链路域名，避免真实源或第二源被污染后造成 SSRF
+_ALLOWED_BOOKING_DOMAINS = (
+    "feizhu.com",
+    "fliggy.com",
+    "taobao.com",
+    "tmall.com",
+    "alipay.com",
+)
+
+def booking_url_block_reason(url: str) -> str | None:
+    """校验核价目标 URL：仅 http(s) 官方域名，拒绝私有/内网/带凭据地址。"""
+    parsed = urlparse(str(url or "").strip())
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return "invalid_url"
+    if parsed.username or parsed.password:
+        return "credentials_in_url"
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not host or host in ("localhost",) or host.endswith(".local") or host.endswith(".internal"):
+        return "private_or_local_host"
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        ip = None
+    if ip is not None and (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast or ip.is_unspecified):
+        return "private_or_local_host"
+    if not any(host == domain or host.endswith("." + domain) for domain in _ALLOWED_BOOKING_DOMAINS):
+        return "host_not_allowed"
+    return None
 _AMOUNT_RE = r"([0-9][0-9,]*(?:\.[0-9]{1,2})?)"
 _LOGIN_MARKERS = ("登录飞猪", "立即登录", "请登录", "登录后查看", "解锁精准报价", "login.taobao.com")
 _CAPTCHA_MARKERS = ("验证码", "安全验证", "拖动滑块", "滑块验证", "验证后继续")
@@ -261,29 +291,52 @@ class CheckoutPageProbe:
             },
         )
 
+    @staticmethod
+    def _blocked_result(url: str, reason: str) -> dict:
+        note = {
+            "invalid_url": "缺少可用的官方下单链接，跳过页面核价",
+            "host_not_allowed": "官方下单链接域名不在允许的飞猪/淘宝/支付宝官方域名内，已拒绝打开",
+            "private_or_local_host": "官方下单链接指向内网/本机地址，已拒绝打开",
+            "credentials_in_url": "官方下单链接包含凭据信息，已拒绝打开",
+        }.get(reason, "官方下单链接校验未通过，已拒绝打开")
+        return {
+            "url": str(url or "")[:200],
+            "status": 0,
+            "title": "",
+            "login_required": False,
+            "captcha_required": False,
+            "ticket_price": None,
+            "airport_fee": None,
+            "fuel_surcharge": None,
+            "tax": None,
+            "total": None,
+            "verified": False,
+            "evidence": [],
+            "text_excerpt": "",
+            "note": note,
+            "error": reason,
+        }
+
     def probe(self, url: str, *, quoted_ticket_price: int | None = None) -> dict:
         clean_url = str(url or "").strip()
-        parsed = urlparse(clean_url)
-        if parsed.scheme not in ("http", "https") or not parsed.netloc:
-            return {
-                "url": clean_url[:200],
-                "status": 0,
-                "title": "",
-                "login_required": False,
-                "captcha_required": False,
-                "ticket_price": None,
-                "airport_fee": None,
-                "fuel_surcharge": None,
-                "tax": None,
-                "total": None,
-                "verified": False,
-                "evidence": [],
-                "text_excerpt": "",
-                "note": "缺少可用的官方下单链接，跳过页面核价",
-                "error": "invalid_url",
-            }
+        block_reason = booking_url_block_reason(clean_url)
+        if block_reason:
+            return self._blocked_result(clean_url, block_reason)
+        response: httpx.Response | None = None
+        current_url = clean_url
         try:
-            response = self._http.get(clean_url)
+            # 逐跳校验重定向目标，避免官方链接 302 到内网地址
+            for _ in range(4):
+                block_reason = booking_url_block_reason(current_url)
+                if block_reason:
+                    return self._blocked_result(current_url, block_reason)
+                response = self._http.get(current_url, follow_redirects=False)
+                status = int(response.status_code or 0)
+                location = response.headers.get("location") if hasattr(response, "headers") else None
+                if status in (301, 302, 303, 307, 308) and location:
+                    current_url = urljoin(current_url, location)
+                    continue
+                break
         except httpx.HTTPError as exc:
             return {
                 "url": clean_url[:200],
@@ -302,7 +355,9 @@ class CheckoutPageProbe:
                 "note": f"打开官方页面失败：{exc.__class__.__name__}",
                 "error": exc.__class__.__name__,
             }
-        final_url = str(getattr(response, "url", "") or clean_url)
+        if response is None:
+            return self._blocked_result(clean_url, "invalid_url")
+        final_url = str(getattr(response, "url", "") or current_url)
         observation = extract_checkout_observation(
             response.text,
             url=final_url,
@@ -393,6 +448,18 @@ class FareProbeAgent:
 
     def _cloud_allowed(self, user_id: str | None) -> bool:
         return cloud_allowed_for(self._ai_policy, user_id)
+
+    def _cloud_quota_available(self, user_id: str | None) -> bool:
+        """巡检自动核价也要遵守每日云端 AI 配额；超限时仅走本地规则。"""
+        if not user_id or self._audit is None:
+            return True
+        limit = int(getattr(self._settings, "ai_daily_cloud_call_limit", 0) or 0)
+        if limit <= 0:
+            return True
+        try:
+            return self._audit.count_cloud_today(user_id) < limit
+        except Exception:  # noqa: BLE001  # 计数失败时保守关闭云端调用
+            return False
 
     # ---------- 对外入口 ----------
 
@@ -726,11 +793,20 @@ class FareProbeAgent:
 
             if not verified:
                 ai_result: dict | None = None
-                cloud_allowed = self._cloud_allowed(user_id)
-                if self._llm is not None and not cloud_allowed:
+                policy_allowed = self._cloud_allowed(user_id)
+                quota_available = self._cloud_quota_available(user_id)
+                cloud_allowed = policy_allowed and quota_available
+                if self._llm is not None and not policy_allowed:
                     add_step(
                         "estimate_fees",
                         "用户已开启仅本地 AI：跳过云端估算，采用本地公开规则",
+                        status="skipped",
+                    )
+                elif self._llm is not None and not quota_available:
+                    fallback_reason = "cloud_quota_exceeded"
+                    add_step(
+                        "estimate_fees",
+                        "今日云端 AI 调用已达上限：跳过云端估算，采用本地公开规则",
                         status="skipped",
                     )
                 if self._llm is not None and cloud_allowed:

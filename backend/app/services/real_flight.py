@@ -17,6 +17,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
+import shutil
 import subprocess
 import threading
 import time
@@ -146,6 +148,21 @@ class FlyAISource:
         self.consecutive_parse_failures = 0
         self.last_parse_failure_reason: str | None = None
         self.last_cli_failure_reason: str | None = None
+
+    def availability(self) -> dict:
+        """返回主数据源是否真实可用；不能只看 poller 对象是否创建。"""
+        cli = str(self._cli or "").strip()
+        exists = bool(cli) and (
+            os.path.isfile(cli)
+            or (shutil.which(cli) is not None)
+            or shutil.which(os.path.basename(cli)) is not None
+        )
+        return {
+            "name": self.name,
+            "ready": exists,
+            "reason": None if exists else "flyai_cli_missing",
+            "detail": None if exists else f"未找到 FlyAI CLI 可执行文件：{cli or '(未配置)'}",
+        }
 
     def _record_parse_failure(self, reason: str) -> None:
         self.parse_failures += 1
@@ -412,6 +429,15 @@ class HttpFlightSource:
         self._http = http or httpx.Client(timeout=timeout_seconds)
         self.parse_failures = 0
 
+    def availability(self) -> dict:
+        ready = bool(str(self._url or "").strip())
+        return {
+            "name": self.name,
+            "ready": ready,
+            "reason": None if ready else "secondary_url_missing",
+            "detail": None if ready else "未配置第二真实源 URL",
+        }
+
     @staticmethod
     def _first(data: dict, *keys: str):
         for key in keys:
@@ -606,6 +632,28 @@ class FailoverFlightSource:
                 "fallback_count": self.fallback_count,
                 "last_source": self.last_source,
             }
+
+    def availability(self) -> dict:
+        details = []
+        for source in self._sources:
+            fn = getattr(source, "availability", None)
+            if callable(fn):
+                details.append(fn())
+            else:
+                details.append(
+                    {"name": getattr(source, "name", "source"), "ready": True, "reason": None, "detail": None}
+                )
+        ready = any(item.get("ready") for item in details)
+        reasons = [str(item.get("reason")) for item in details if not item.get("ready") and item.get("reason")]
+        return {
+            "name": self.name,
+            "ready": ready,
+            "reason": None if ready else (reasons[0] if reasons else "flight_source_unavailable"),
+            "detail": None if ready else "；".join(
+                str(item.get("detail") or item.get("name") or "") for item in details if not item.get("ready")
+            ),
+            "sources": details,
+        }
 
     def search_flights(self, origin: str, dest: str, date: str) -> list[dict] | None:
         for index, source in enumerate(self._sources):

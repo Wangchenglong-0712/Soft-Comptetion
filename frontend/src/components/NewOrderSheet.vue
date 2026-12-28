@@ -1,5 +1,5 @@
 <script setup>
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import {
   AIRLINE_OPTIONS,
   CABIN_OPTIONS,
@@ -47,6 +47,7 @@ const voiceButtonTitle = computed(() => {
   if (props.voiceSupported) return '语音输入：识别后仅回填草稿，请核对确认'
   return props.voiceHint || '当前浏览器不支持语音识别，请使用文字或截图'
 })
+const showAdvanced = ref(false)
 const localIntentPreview = computed(() => {
   const text = String(aiDraftText.value || '').trim()
   if (!text) return null
@@ -77,7 +78,7 @@ const localIntentPreview = computed(() => {
         <template v-else-if="serviceStatus.source_state === 'half_open'">（数据源试探恢复中）</template>
       </template>
       <template v-else>
-        ⚠ 真实价格源未启用：请联系管理员确认已开通真实机票数据源并重启服务；未启用时不会产生真实提醒，也不会生成模拟委托。
+        ⚠ 真实价格源未就绪<template v-if="serviceStatus.real_flight_source_detail">（{{ serviceStatus.real_flight_source_detail }}）</template>：请联系管理员确认已配置 FlyAI CLI 或第二真实源并重启服务；未就绪时不会产生真实提醒，也不会生成模拟委托。
       </template>
     </div>
 
@@ -281,7 +282,15 @@ const localIntentPreview = computed(() => {
         </div>
       </div>
 
-      <div class="form-block">
+      <button
+        type="button"
+        class="btn ghost block advanced-toggle"
+        data-testid="toggle-advanced-filters"
+        :aria-expanded="showAdvanced"
+        @click="showAdvanced = !showAdvanced"
+      >{{ showAdvanced ? '收起高级筛选' : '更多筛选（偏好 / 有效期 / 通知，可选）' }}</button>
+
+      <div v-if="showAdvanced" class="form-block">
         <div class="form-block-title">偏好（可选，不选 = 不限）</div>
         <div class="form-grid two">
           <div class="field">
@@ -337,7 +346,7 @@ const localIntentPreview = computed(() => {
         </label>
       </div>
 
-    <div class="form-block compact">
+    <div v-if="showAdvanced" class="form-block compact">
       <div class="form-block-title">有效至</div>
       <div class="field">
         <label for="f-valid">有效至（到期自动结束）</label>
@@ -345,7 +354,7 @@ const localIntentPreview = computed(() => {
       </div>
     </div>
 
-    <div class="form-block compact">
+    <div v-if="showAdvanced" class="form-block compact">
       <div class="form-block-title">通知设置（可选，留空沿用全局）</div>
       <div class="form-grid two">
         <div class="field">

@@ -23,6 +23,9 @@ defineProps({
   transferClaimBusy: { type: Boolean, default: false },
   aiPolicy: { type: Object, default: null },
   aiPolicyBusy: { type: Boolean, default: false },
+  aiInvocations: { type: Array, default: () => [] },
+  aiStats: { type: Object, default: null },
+  aiLedgerBusy: { type: Boolean, default: false },
   pushStatus: { type: Object, default: null },
   pushBusy: { type: Boolean, default: false },
   notifyStatus: { type: Object, default: null },
@@ -41,6 +44,7 @@ const emit = defineEmits([
   'generate-transfer',
   'claim-transfer',
   'toggle-ai-policy',
+  'refresh-ai-ledger',
   'enable-push',
   'disable-push',
   'test-notifications',
@@ -143,6 +147,27 @@ const emit = defineEmits([
                 : '当前：仅本地 AI（不上传云端模型）'
           }}</span>
         </label>
+        <details class="ai-ledger" data-testid="ai-ledger">
+          <summary>
+            AI 行为账本（{{ aiStats ? aiStats.total : aiInvocations.length }} 次调用：云端 {{ (aiStats && aiStats.by_mode && aiStats.by_mode.cloud) || 0 }} / 本地 {{ (aiStats && aiStats.by_mode && aiStats.by_mode.local) || 0 }}）
+          </summary>
+          <p class="push-tip">每次 AI 参与都会记录用途、模式（云端/本地/降级）与是否采纳；不保存完整原始输入或密钥。</p>
+          <button
+            class="btn ghost small"
+            data-testid="ai-ledger-refresh"
+            :disabled="aiLedgerBusy"
+            @click="emit('refresh-ai-ledger')"
+          >{{ aiLedgerBusy ? '刷新中…' : '刷新账本' }}</button>
+          <div v-if="!aiInvocations.length" class="push-tip">暂无 AI 调用记录</div>
+          <div v-for="item in aiInvocations.slice(0, 20)" :key="item.id" class="ai-ledger-row">
+            <div class="ai-ledger-top">
+              <b>{{ item.purpose }}</b>
+              <span class="ai-ledger-mode">{{ item.mode === 'cloud' ? '云端' : item.mode === 'local' ? '本地' : item.mode }}</span>
+              <span>{{ item.created_at_local }}</span>
+            </div>
+            <div class="push-tip">{{ item.output_summary || item.input_summary || '—' }}</div>
+          </div>
+        </details>
       </div>
       <div class="data-block" data-testid="push-notify-block">
         <b>系统通知（Web Push，手机页面关闭也能收提醒）</b>
@@ -359,6 +384,12 @@ const emit = defineEmits([
   cursor: pointer;
 }
 .ai-policy-toggle input { width: 16px; height: 16px; accent-color: var(--primary); }
+.ai-ledger { margin-top: 10px; }
+.ai-ledger summary { cursor: pointer; font-size: 12.5px; color: var(--text-2); padding: 4px 0; }
+.ai-ledger-row { border-top: 1px solid var(--line); padding: 6px 0; }
+.ai-ledger-top { display: flex; gap: 6px; align-items: center; font-size: 11.5px; color: var(--text-3); flex-wrap: wrap; }
+.ai-ledger-top b { color: var(--text-2); }
+.ai-ledger-mode { background: var(--primary-soft); color: var(--primary-dark); border-radius: 999px; padding: 0 6px; }
 .push-tip { color: var(--text-2); font-size: 12px; line-height: 1.5; }
 .channel-chip {
   display: inline-block;

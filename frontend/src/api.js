@@ -10,6 +10,24 @@ let adminToken = ''
 let adminTotp = ''
 let userCreds = null
 let userPromise = null
+const identityListeners = new Set()
+
+/** 订阅匿名身份变化（首次注册 / 401 自动重注册 / 恢复码 / 迁移码 / 删除重建）。 */
+export function onUserIdentityChange(listener) {
+  if (typeof listener !== 'function') return () => {}
+  identityListeners.add(listener)
+  return () => identityListeners.delete(listener)
+}
+
+function notifyIdentityChange(creds) {
+  identityListeners.forEach((fn) => {
+    try {
+      fn(creds)
+    } catch {
+      /* 监听方异常不影响请求 */
+    }
+  })
+}
 
 function readStoredCreds() {
   try {
@@ -33,6 +51,7 @@ function storeCreds(creds) {
   } catch {
     /* ignore */
   }
+  notifyIdentityChange(creds)
 }
 
 function clearUserCreds() {

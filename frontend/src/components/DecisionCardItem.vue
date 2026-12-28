@@ -73,7 +73,7 @@ function diffText(c) {
 </script>
 
 <template>
-  <div class="d-card">
+  <div class="d-card" :data-card-id="card.id">
     <div class="d-top">
       <span class="d-pill">蹲到了</span>
       <span v-if="actionable" class="d-count">还剩 {{ countdown }}</span>

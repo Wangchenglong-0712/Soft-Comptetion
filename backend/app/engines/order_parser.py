@@ -267,14 +267,14 @@ class OrderParser:
         self._llm = llm
         self._now_fn = now_fn or shanghai_now
 
-    def parse(self, text: str) -> ParsedOrderSpec:
+    def parse(self, text: str, *, allow_cloud: bool = True) -> ParsedOrderSpec:
         text = (text or "").strip()
         if not text:
             return ParsedOrderSpec(
                 target="",
                 follow_up_questions=["想蹲点什么？告诉我目标、数量和预算～"],
             )
-        if self._llm is not None:
+        if self._llm is not None and allow_cloud:
             try:
                 return self._parse_via_llm(text)
             except LLMError:
@@ -483,12 +483,14 @@ class OrderParser:
 
     # ---------- 一句话改委托（在已有委托单上做修改，不取消重建） ----------
 
-    def parse_update(self, text: str, order_ctx: dict[str, Any]) -> ParsedUpdate:
+    def parse_update(
+        self, text: str, order_ctx: dict[str, Any], *, allow_cloud: bool = True
+    ) -> ParsedUpdate:
         """把“预算改成700 / 改到后天出发 / 只要直飞”解析成 patch。"""
         text = (text or "").strip()
         if not text:
             return ParsedUpdate(reply="想怎么改？比如：预算改成 700、改到后天出发")
-        if self._llm is not None:
+        if self._llm is not None and allow_cloud:
             try:
                 return self._parse_update_via_llm(text, order_ctx)
             except LLMError:

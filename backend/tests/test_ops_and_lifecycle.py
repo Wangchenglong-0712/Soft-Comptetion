@@ -86,7 +86,9 @@ def test_multi_device_transfer_code_claims_new_token_and_keeps_old_device(user_c
     reg_a = user_client.post("/api/users/register").json()
     headers_a = {"X-User-Id": reg_a["user_id"], "X-User-Secret": reg_a["user_secret"]}
     spec = user_client.post(
-        "/api/orders/parse", json={"text": "帮我蹲明天福州到成都的机票，预算800"}
+        "/api/orders/parse",
+        json={"text": "帮我蹲明天福州到成都的机票，预算800"},
+        headers=headers_a,
     ).json()["spec"]
     spec["user_id"] = reg_a["user_id"]
     order = user_client.post("/api/orders", json=spec, headers=headers_a).json()["order"]

@@ -91,19 +91,21 @@ test('pushSupportReason reports secure-context and capability gaps', () => {
   )
 })
 
-test('validatePaymentProof validates order number and amount consistency', () => {
-  assert.deepEqual(validatePaymentProof('FLIGGY20261222', '960', 960), {
-    ok: true,
-    message: '',
-    body: { order_no: 'FLIGGY20261222', paid_amount: 960 },
-  })
+test('validatePaymentProof validates order number and records amount difference', () => {
+  const ok = validatePaymentProof('FLIGGY20261222', '960', 960)
+  assert.deepEqual(ok.body, { order_no: 'FLIGGY20261222', paid_amount: 960 })
+  assert.equal(ok.ok, true)
+  assert.equal(ok.priceChanged, false)
   assert.deepEqual(validatePaymentProof('', '', 960).body, {})
   const badNo = validatePaymentProof('bad no!', '', 960)
   assert.equal(badNo.ok, false)
   assert.match(badNo.message, /订单号/)
+  // 待付款期间官方调价：允许按实际金额回填，并标记差额供前端提示/回执记录
   const mismatch = validatePaymentProof('FLIGGY20261222', '900', 960)
-  assert.equal(mismatch.ok, false)
-  assert.match(mismatch.message, /不一致/)
+  assert.equal(mismatch.ok, true)
+  assert.equal(mismatch.priceChanged, true)
+  assert.match(mismatch.message, /不同/)
+  assert.deepEqual(mismatch.body, { order_no: 'FLIGGY20261222', paid_amount: 900 })
   const badAmount = validatePaymentProof('', '1.5', 960)
   assert.equal(badAmount.ok, false)
   assert.match(badAmount.message, /正整数/)
@@ -118,6 +120,15 @@ test('formatPaymentProof and receiptSummary expose verification label', () => {
   )
   assert.equal(formatPaymentProof({ verification: 'unverified' }), '仅确认已付款（未回填凭证）')
   assert.equal(formatPaymentProof({ verification: 'unknown' }), '')
+  const changed = formatPaymentProof({
+    verification: 'order_no_amount_mismatch',
+    price_changed: true,
+    variance: -60,
+    locked_total: 960,
+    paid_amount: 900,
+  })
+  assert.match(changed, /实付金额与锁定价不同/)
+  assert.match(changed, /差额 -60/)
   const text = receiptSummary(
     {
       action: 'payment_confirmed',

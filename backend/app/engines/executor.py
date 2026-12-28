@@ -260,7 +260,8 @@ class Executor:
         """用户点“我已付款”：待付款 → 已订好（或部分锁价 → 继续蹲剩余）。
 
         external_order_no：用户在飞猪官方页面完成付款后回填的真实订单号（可选）；
-        paid_amount：用户实际支付金额（可选，回填时必须与锁定金额一致）；
+        paid_amount：用户实际支付金额（可选；允许与锁定价不同，回执会记录差异；
+        行情变化时以官方页面实付为准，不能因锁价过期拒绝用户回填）；
         回执写入结构化 payment_proof（单号格式校验 / 金额一致性 / 验证等级）形成可核验支付回执。
         """
         with self._session_factory.begin() as session:
@@ -281,28 +282,37 @@ class Executor:
                 raise ExecutionError(
                     "回填订单号格式不正确：需为 6–32 位字母/数字/短横线（以飞猪官方页面展示为准）"
                 )
-            if paid_amount is not None and int(paid_amount) != int(total):
-                raise ExecutionError(
-                    f"回填实付金额 ¥{int(paid_amount)} 与锁定金额 ¥{int(total)} 不一致，"
-                    "请核对官方页面后重试（避免误确认）"
-                )
-            amount_matches = None if paid_amount is None else True
+            paid_int = int(paid_amount) if paid_amount is not None else None
+            amount_matches = None if paid_int is None else (paid_int == int(total))
+            price_changed = amount_matches is False
+            variance = (paid_int - int(total)) if paid_int is not None else None
             if carrier_order_no and amount_matches:
                 verification = "order_no_and_amount"
+            elif carrier_order_no and price_changed:
+                verification = "order_no_amount_mismatch"
             elif carrier_order_no:
                 verification = "order_no_format"
             elif amount_matches:
                 verification = "amount_only"
+            elif price_changed:
+                verification = "amount_mismatch"
             else:
                 verification = "unverified"
             payment_proof = {
                 "order_no": carrier_order_no,
                 "order_no_format_valid": bool(carrier_order_no),
-                "paid_amount": int(paid_amount) if paid_amount is not None else None,
+                "paid_amount": paid_int,
                 "locked_total": int(total),
                 "amount_matches": amount_matches,
+                "price_changed": price_changed,
+                "variance": variance,
                 "verification": verification,
-                "note": "单号仅做格式与金额一致性校验，最终以飞猪官方订单页为准；AI 不代付",
+                "note": (
+                    "实付金额与锁定价不同，已按实际支付金额记录差异（以飞猪官方订单页为准；"
+                    "AI 不代付）"
+                    if price_changed
+                    else "单号仅做格式与金额一致性校验，最终以飞猪官方订单页为准；AI 不代付"
+                ),
             }
             if ai_verification is not None:
                 payment_proof["ai_verification"] = ai_verification
@@ -325,7 +335,9 @@ class Executor:
                     "quantity": locked_qty,
                     "total_price": total,
                     "order_no": carrier_order_no,
-                    "paid_amount": int(paid_amount) if paid_amount is not None else None,
+                    "paid_amount": paid_int,
+                    "price_changed": price_changed,
+                    "variance": variance,
                     "verification": verification,
                     "payment_proof": payment_proof,
                     "channel": "fliggy_official",

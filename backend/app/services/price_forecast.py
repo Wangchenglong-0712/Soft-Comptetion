@@ -180,7 +180,7 @@ class PriceForecastService:
             "probability_percent": None,
             "probability_label": "样本不足",
             "calibration": {
-                "method": "logistic_platt_shrink",
+                "method": "score_sigmoid_backtest_shrink",
                 "direction_accuracy": None,
                 "brier_score": None,
                 "bins": [],
@@ -347,11 +347,12 @@ class PriceForecastService:
         span_days = len(days_sorted)
         if sample_count >= 10 and span_days >= 3:
             confidence = "high"
-        elif sample_count >= 4:
+        elif sample_count >= 4 and span_days >= 2:
             confidence = "medium"
         else:
             confidence = "low"
-        sufficient = sample_count >= 3
+        # 样本充分性按自然日跨度判定（至少 3 个不同自然日），避免同一天多条报价被当成趋势样本
+        sufficient = span_days >= 3
 
         # 未来 5 天线性外推（封顶在历史区间合理范围内，仅作趋势参考）
         forecast_days: list[dict] = []
@@ -383,14 +384,14 @@ class PriceForecastService:
         else:
             probability_label = "偏低"
         calibration = {
-            "method": "logistic_platt_shrink",
+            "method": "score_sigmoid_backtest_shrink",
             "probability_buy": probability_buy,
             "probability_percent": int(round(probability_buy * 100)),
             "probability_label": probability_label,
             "direction_accuracy": accuracy,
             "brier_score": backtest.get("brier_score"),
             "bins": backtest.get("calibration_bins") or [],
-            "note": "概率为基于历史回测校准的参考值，不是价格保证；样本越少越向中性收缩",
+            "note": "概率为基于买入评分 sigmoid 映射并按历史回测方向准确率收缩的启发式参考值，不是标准 Platt 校准或价格保证；样本越少越向中性收缩",
         }
 
         vs_low = current - history_low

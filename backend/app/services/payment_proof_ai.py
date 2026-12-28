@@ -333,7 +333,14 @@ class PaymentProofService:
             "platform_recognized": platform_recognized,
             "prompt_injection_detected": False,
         }
-        verified = bool(order_no_valid and amount_matches is True and status_paid is not False)
+        # 只有“字段一致 + 明确识别为已支付 + 平台可识别”才算核验通过；
+        # 状态未知/平台未识别仅算“字段一致，待人工确认”，避免把未知当通过。
+        verified = bool(
+            order_no_valid
+            and amount_matches is True
+            and status_paid is True
+            and platform_recognized is True
+        )
         notes: list[str] = []
         if not order_no_present:
             notes.append("未识别到订单号，请核对官方页面后手动填写")
@@ -347,12 +354,14 @@ class PaymentProofService:
             notes.append("截图显示尚未支付成功，请确认是否已完成付款")
         if platform_recognized is False:
             notes.append("未在截图中识别到飞猪/支付宝等平台标识，请确认截图为本次订单付款页")
-        if verified and status_paid is None:
+        elif platform_recognized is None:
+            notes.append("未能确认付款平台标识，请核对截图为本次订单付款页")
+        if status_paid is None:
             notes.append("未明确识别到支付状态，请确认官方页面显示已付款")
         if verified:
-            confidence, confidence_label = "high", "截图字段与锁价一致"
-            if status_paid is None or platform_recognized is not True:
-                confidence, confidence_label = "medium", "关键字段一致，请再核对支付状态/平台"
+            confidence, confidence_label = "high", "截图字段、支付状态与平台均核对通过"
+        elif order_no_valid and amount_matches is True:
+            confidence, confidence_label = "medium", "关键字段一致，待人工确认支付状态/平台"
         elif order_no_valid or amount_matches is True:
             confidence, confidence_label = "medium", "部分字段核对通过，请人工确认"
         else:
@@ -384,7 +393,11 @@ class PaymentProofService:
         summary = (
             f"核验通过：订单 {order_no} / ¥{paid_amount}"
             if verified
-            else "核验未通过：" + ("；".join(notes)[:160] or "请手动核对")
+            else (
+                f"字段一致待人工确认：订单 {order_no} / ¥{paid_amount}"
+                if order_no_valid and amount_matches is True
+                else "核验未通过：" + ("；".join(notes)[:160] or "请手动核对")
+            )
         )
         invocation_id = self._record(
             purpose="payment_proof_verify",

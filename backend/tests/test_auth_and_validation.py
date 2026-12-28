@@ -4,11 +4,13 @@ from fastapi.testclient import TestClient
 
 from app.main import create_app
 from app.models import User
+from app.services.clock import next_weekday
 
 TICKET_SPEC = {
     "target": "梵高光影艺术展",
     "category": "ticket",
-    "conditions": {"date": "2026-12-26"},
+    # 与演示注入器的“下一个周六”动态日期保持一致，避免固定日期过期
+    "conditions": {"date": next_weekday(5).isoformat()},
     "quantity": 2,
     "budget_max": 200,
 }
@@ -174,9 +176,17 @@ def test_register_rate_limited(runtime):
 
 def test_parse_rate_limited(runtime):
     with TestClient(create_app(runtime=runtime)) as anon:
+        reg = anon.post("/api/users/register").json()
+        headers = {
+            "X-User-Id": reg["user_id"],
+            "X-User-Secret": reg["user_secret"],
+        }
         text = "帮我蹲周六的梵高光影艺术展退票，预算200，两张"
+        # 匿名解析已被禁止，必须携带用户凭证（防止绕过配额消耗云端额度）
+        assert anon.post("/api/orders/parse", json={"text": text}).status_code == 401
         codes = [
-            anon.post("/api/orders/parse", json={"text": text}).status_code for _ in range(31)
+            anon.post("/api/orders/parse", json={"text": text}, headers=headers).status_code
+            for _ in range(31)
         ]
         assert codes[:30] == [200] * 30
         assert codes[30] == 429

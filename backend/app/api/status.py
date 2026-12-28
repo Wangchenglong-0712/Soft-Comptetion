@@ -14,10 +14,39 @@ router = APIRouter(tags=["status"])
 def service_status(rt: Runtime = Depends(get_runtime)) -> dict:
     health = rt.source_health.status()
     poller_ready = rt.real_flight_poller is not None
+    source_ready = False
+    source_reason: str | None = "real_flight_poller_missing"
+    source_detail: str | None = None
+    source_details: list = []
+    if poller_ready:
+        source = getattr(rt.real_flight_poller, "_source", None)
+        availability_fn = getattr(source, "availability", None)
+        if callable(availability_fn):
+            try:
+                availability = availability_fn() or {}
+            except Exception:  # noqa: BLE001  # 状态检查失败按不可用处理
+                availability = {"ready": False, "reason": "availability_check_failed", "detail": None}
+            source_ready = bool(availability.get("ready"))
+            source_reason = None if source_ready else str(availability.get("reason") or "flight_source_unavailable")
+            source_detail = availability.get("detail")
+            source_details = availability.get("sources") or []
+        else:
+            # 测试桩/自定义 poller 未暴露 availability 时保持兼容，视为已就绪
+            source_ready = True
+            source_reason = None
+    if not rt.settings.real_flight_enabled:
+        source_ready = False
+        source_reason = "real_flight_disabled"
+        source_detail = "REAL_FLIGHT_ENABLED=false"
     return {
         "live_only": True,
         "real_flight_enabled": bool(rt.settings.real_flight_enabled),
         "real_flight_poller_ready": poller_ready,
+        "real_flight_source_ready": source_ready,
+        "real_flight_source_reason": source_reason,
+        "real_flight_source_detail": source_detail,
+        "real_flight_source_details": source_details,
+        "real_flight_ready": bool(rt.settings.real_flight_enabled and poller_ready and source_ready),
         "flight_secondary_source_enabled": bool(
             rt.settings.flight_secondary_source_enabled and rt.settings.flight_secondary_source_url
         ),

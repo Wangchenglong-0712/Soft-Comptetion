@@ -30,8 +30,9 @@ from app.engines.order_parser import ParsedOrderSpec
 from app.models import ChannelBindCode, ChannelBinding, DecisionCard, DelegationOrder
 from app.services.ai_audit import AIAuditService
 from app.services.ai_assistant import AIAssistantService
-from app.services.clock import now_utc
+from app.services.clock import now_utc, shanghai_now
 from app.services.order_service import DuplicateActiveOrderError, OrderService
+from app.services.order_validation import validate_flight_conditions
 
 logger = logging.getLogger(__name__)
 
@@ -203,6 +204,7 @@ class ChannelBotService:
         agent=None,
         executor=None,
         ws_notifier=None,
+        flight_poller=None,
         now_fn=None,
     ) -> None:
         self._session_factory = session_factory
@@ -214,6 +216,7 @@ class ChannelBotService:
         self._feishu = feishu or FeishuClient(settings)
         self._executor = executor
         self._ws_notifier = ws_notifier
+        self._flight_poller = flight_poller
         self._now_fn = now_fn or now_utc
         # 飞书事件重试去重：同一 event_id 只处理一次（内存有界，重启后由飞书重试兜底）
         self._seen_events: OrderedDict[str, float] = OrderedDict()
@@ -511,10 +514,35 @@ class ChannelBotService:
             lines.append(f"#{order.id} [{order.status.value}] {order.target} · {date} · {order.quantity}张 · {budget}")
         return "\n".join(lines)
 
+    def _cloud_quota_available(self, user_id: str) -> bool:
+        """飞书通道同样遵守每用户每日云端 AI 配额；超限时禁用云端、走本地降级。"""
+        limit = int(getattr(self._settings, "ai_daily_cloud_call_limit", 0) or 0)
+        if limit <= 0 or self._audit is None:
+            return True
+        try:
+            return self._audit.count_cloud_today(user_id) < limit
+        except Exception:  # noqa: BLE001  # 计数失败保守关闭云端
+            return False
+
+    def _trigger_first_refresh(self, order) -> None:
+        if order.category.value != "flight" or self._flight_poller is None:
+            return
+        refresh_fn = getattr(self._flight_poller, "refresh_order", None)
+        if callable(refresh_fn):
+            try:
+                refresh_fn(order.id, wait_timeout=0.0)
+            except Exception:  # noqa: BLE001  # 首次查价失败不影响委托激活
+                logger.warning("飞书确认后触发首次查价失败: order=%s", order.id, exc_info=True)
+
     def _handle_create(self, user_id: str, text: str) -> str:
         if self._assistant is None:
             return "AI 助手暂不可用，请到望航用户端创建委托。"
-        result = self._assistant.draft(text=text, user_id=user_id, use_preferences=True)
+        result = self._assistant.draft(
+            text=text,
+            user_id=user_id,
+            use_preferences=True,
+            allow_cloud=self._cloud_quota_available(user_id),
+        )
         draft = result["draft"]
         spec_data = draft.get("spec") or {}
         missing = draft.get("missing_fields") or []
@@ -525,6 +553,10 @@ class ChannelBotService:
         spec_data = dict(spec_data)
         cond = dict(spec_data.get("conditions") or {})
         cond["live_only"] = "true"  # 用户端真实模式隔离：只接受真实飞猪事件
+        try:
+            cond = validate_flight_conditions(cond, today=shanghai_now().date())
+        except Exception as exc:  # noqa: BLE001  # 机器人入口同样做服务端条件校验
+            return f"条件不合法：{str(exc)[:120]}"
         spec_data["conditions"] = cond
         spec_data["raw_text"] = text
         if spec_data.get("quantity") is None:
@@ -566,6 +598,7 @@ class ChannelBotService:
             order = self._order_service.activate(order_id)
         except Exception as exc:  # noqa: BLE001
             return f"确认失败：{str(exc)[:120]}"
+        self._trigger_first_refresh(order)
         return f"已开始盯守 #{order.id}：{order.target}。蹲到符合条件会推送到这里与用户端。"
 
     def _handle_cancel(self, user_id: str, order_id: int) -> str:
@@ -607,6 +640,7 @@ class ChannelBotService:
                     session_id=session_id,
                     workflow="bot",
                     channel="feishu",
+                    allow_cloud=self._cloud_quota_available(user_id),
                 )
                 reply = str(result.get("reply") or "").strip()
                 if reply:

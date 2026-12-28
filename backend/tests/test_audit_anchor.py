@@ -5,10 +5,12 @@ from __future__ import annotations
 import json
 from datetime import datetime
 
+from sqlalchemy import select
+
 from app.config import Settings
 from app.db import build_engine, init_db, make_session_factory
 from app.enums import OrderCategory, ReceiptAction
-from app.models import DelegationOrder, ReceiptAuditChain
+from app.models import DelegationOrder, Receipt, ReceiptAuditChain, ReceiptAuditState
 from app.services.audit_chain import AuditChainService, configure_audit_hmac_key
 from app.services.receipt_service import record_receipt
 from scripts import anchor_audit_chain
@@ -50,10 +52,40 @@ def test_anchor_export_verify_detects_rollback_and_tamper(session_factory):
     assert bad_digest["valid"] is False
     assert bad_digest["digest_valid"] is False
 
-    # 模拟整库回滚：新增回执后，旧锚点比对发现链头不一致
+    # 锚点之后合法追加回执：旧锚点仍应通过，并标出追加数量
     with session_factory.begin() as session:
         record_receipt(session, order_id, ReceiptAction.CANCELLED, {"reason": "test"})
-    rolled = service.verify_anchor(anchor)
+    appended = service.verify_anchor(anchor)
+    assert appended["valid"] is True
+    assert appended["reason"] is None
+    assert appended["head_matches"] is True
+    assert appended["appended_chains"] == 1
+    assert appended["appended_receipts"] == 1
+
+    # 以追加后的最新锚点为基准，模拟整库回滚到最后一条回执之前：链计数减少必须拒绝
+    latest_anchor = service.export_anchor()
+    with session_factory.begin() as session:
+        last_receipt = session.scalars(
+            select(Receipt).where(Receipt.order_id == order_id).order_by(Receipt.id.desc()).limit(1)
+        ).first()
+        last_chain = session.scalars(
+            select(ReceiptAuditChain)
+            .where(ReceiptAuditChain.receipt_id == last_receipt.id)
+            .limit(1)
+        ).first()
+        state = session.get(ReceiptAuditState, f"order:{order_id}")
+        prev_chain = session.scalars(
+            select(ReceiptAuditChain)
+            .where(ReceiptAuditChain.order_id == order_id)
+            .order_by(ReceiptAuditChain.id.desc())
+            .offset(1)
+            .limit(1)
+        ).first()
+        state.receipt_count = 2
+        state.head_hash = prev_chain.hash
+        session.delete(last_chain)
+        session.delete(last_receipt)
+    rolled = service.verify_anchor(latest_anchor)
     assert rolled["valid"] is False
     assert rolled["reason"] == "head_mismatch"
     assert rolled["mismatches"]

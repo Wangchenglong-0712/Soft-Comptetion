@@ -215,7 +215,12 @@ def test_checkout_page_probe_invalid_url_and_http_error():
     probe = CheckoutPageProbe(settings, http=_http(LOGIN_WALL_HTML, status=503))
     invalid = probe.probe("javascript:alert(1)", quoted_ticket_price=800)
     assert invalid["verified"] is False and invalid["error"] == "invalid_url"
-    broken = probe.probe("https://example.test/confirm", quoted_ticket_price=800)
+    # 非官方域名与内网地址一律拒绝（SSRF 防护）
+    blocked = probe.probe("https://example.test/confirm", quoted_ticket_price=800)
+    assert blocked["verified"] is False and blocked["error"] == "host_not_allowed"
+    assert probe.probe("http://127.0.0.1:8000/internal")["error"] == "private_or_local_host"
+    assert probe.probe("http://169.254.169.254/latest/meta-data")["error"] == "private_or_local_host"
+    broken = probe.probe("https://router.feizhu.com/confirm", quoted_ticket_price=800)
     assert broken["verified"] is False and "503" in broken["note"]
 
 

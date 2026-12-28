@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import base64 as _b64
 import binascii as _binascii
+import logging
 import re
 from datetime import datetime, timezone
 from typing import Any
@@ -48,6 +49,7 @@ from app.services.price_trend import build_price_trend
 from app.services.trip_planning import TripPlanningError
 from app.services.wait_insight import WaitInsightError
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/orders", tags=["orders"])
 
 _MAX_TEXT_LENGTH = 500
@@ -159,11 +161,30 @@ class CreateOrderRequest(ParsedOrderSpec):
 
 @router.post("/parse")
 def parse_order(
-    body: ParseRequest, request: Request, rt: Runtime = Depends(get_runtime)
+    body: ParseRequest,
+    request: Request,
+    auth: AuthContext = Depends(get_auth),
+    rt: Runtime = Depends(get_runtime),
 ) -> dict:
-    """一句话 → 结构化委托单（含缺信息追问），预览用，不落库。"""
+    """一句话 → 结构化委托单（含缺信息追问），预览用，不落库。
+
+    普通用户必须携带用户凭证并遵守每日云端 AI 配额与“仅本地 AI”策略；
+    管理员口令视为受信调试入口（不占用某个用户配额）。
+    """
+    if auth.is_admin:
+        user_id: str | None = None
+        allow_cloud = True
+    else:
+        if not auth.authenticated or not auth.user_id:
+            raise HTTPException(
+                status_code=401,
+                detail="需要用户凭证（X-User-Id / X-User-Secret）或管理员口令",
+            )
+        user_id = auth.user_id
+        enforce_ai_quota(rt, user_id)
+        allow_cloud = rt.ai_policy.cloud_allowed(user_id)
     enforce_rate_limit(request, rt, "llm", limit=rt.settings.llm_rate_limit_per_minute)
-    spec = rt.parser.parse(body.text)
+    spec = rt.parser.parse(body.text, allow_cloud=allow_cloud)
     return {"spec": spec.model_dump(mode="json")}
 
 
@@ -266,7 +287,16 @@ def activate_order(
         order = rt.order_service.activate(order_id)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    return {"order": order_out(order)}
+    # 新激活的真实机票委托立即触发一次定向查价（后台执行，结果通过 WS refresh_result 推送）
+    refresh_info = None
+    if order.category is OrderCategory.FLIGHT and rt.real_flight_poller is not None:
+        refresh_fn = getattr(rt.real_flight_poller, "refresh_order", None)
+        if callable(refresh_fn):
+            try:
+                refresh_info = refresh_fn(order.id, wait_timeout=0.0)
+            except Exception:  # noqa: BLE001  # 首次查价触发失败不影响激活本身
+                logger.warning("激活后触发首次查价失败: order=%s", order.id, exc_info=True)
+    return {"order": order_out(order), "refresh": refresh_info}
 
 
 @router.post("/{order_id}/cancel")
@@ -312,6 +342,7 @@ def update_order(
             reply = "已按所选条件更新委托"
             parse_mode = "structured"
     else:
+        enforce_ai_quota(rt, order.user_id)
         ctx = {
             "target": order.target,
             "category": order.category.value,
@@ -319,7 +350,11 @@ def update_order(
             "quantity": order.quantity,
             "budget_max": order.budget_max,
         }
-        parsed = rt.parser.parse_update(body.text or "", ctx)
+        parsed = rt.parser.parse_update(
+            body.text or "",
+            ctx,
+            allow_cloud=rt.ai_policy.cloud_allowed(order.user_id),
+        )
         if not parsed.patch:
             raise HTTPException(status_code=422, detail=parsed.reply or "没听出要改什么，换个说法试试")
         patch = parsed.patch

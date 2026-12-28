@@ -481,7 +481,8 @@ async function main() {
     )
     log('mobile real-only user page + legacy /demo redirect OK')
 
-    await cdp.clickText('Pareto 备选', '.o-foot button')
+    await cdp.evaluate(`(() => { const d = document.querySelector('[data-testid="order-more-tools"]'); if (d) d.open = true; return true })()`)
+    await cdp.clickText('Pareto 备选', '.o-more button')
     await cdp.waitFor(
       `document.body.innerText.includes('Pareto 前沿') && document.body.innerText.includes('邻近日期价差')`,
       { timeout: 8000, label: 'Pareto alternatives sheet' }

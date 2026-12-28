@@ -279,30 +279,42 @@ export function validatePaymentProof(orderNo, paidAmountInput, lockedTotal) {
     if (!Number.isInteger(value) || value <= 0) {
       return { ok: false, message: '实付金额需为正整数（元）', body: {} }
     }
-    if (lockedTotal !== null && lockedTotal !== undefined && value !== Number(lockedTotal)) {
-      return {
-        ok: false,
-        message: `实付金额 ¥${value} 与锁定金额 ¥${lockedTotal} 不一致，请核对官方页面`,
-        body: {},
-      }
-    }
+    // 待付款期间官方调价时允许按实际金额回填；差异会记录进回执，不再拒绝用户提交
     paid_amount = value
   }
   const body = {}
   if (order_no) body.order_no = order_no
   if (paid_amount !== null) body.paid_amount = paid_amount
-  return { ok: true, message: '', body }
+  const changed =
+    paid_amount !== null &&
+    lockedTotal !== null &&
+    lockedTotal !== undefined &&
+    paid_amount !== Number(lockedTotal)
+  return {
+    ok: true,
+    message: changed
+      ? `实付金额与锁定价不同（¥${paid_amount} vs ¥${lockedTotal}），将按实际金额记录差异`
+      : '',
+    priceChanged: changed,
+    body,
+  }
 }
 
 export function formatPaymentProof(proof) {
   if (!proof || typeof proof !== 'object') return ''
   const labels = {
     order_no_and_amount: '订单号与金额已核对',
+    order_no_amount_mismatch: '订单号已核对，实付金额与锁定价不同（已记录差额）',
     order_no_format: '订单号格式已核对',
     amount_only: '金额一致性已核对',
+    amount_mismatch: '实付金额与锁定价不同（已记录差额）',
     unverified: '仅确认已付款（未回填凭证）',
   }
+  if (proof.price_changed && proof.variance) {
+    labels.__variance = `锁价 ¥${proof.locked_total} → 实付 ¥${proof.paid_amount}（差额 ${proof.variance > 0 ? '+' : ''}${proof.variance}）`
+  }
   let text = labels[proof.verification] || ''
+  if (labels.__variance) text = text ? `${text}（${labels.__variance}）` : labels.__variance
   const ai = proof.ai_verification
   if (ai && typeof ai === 'object') {
     const aiLabel = ai.verified ? 'AI 截图核验通过' : '已附 AI 截图核验记录'

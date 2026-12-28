@@ -112,6 +112,7 @@ class AIAssistantService:
         image_media_type: str = "image/png",
         user_id: str | None = None,
         use_preferences: bool = True,
+        allow_cloud: bool = True,
     ) -> dict:
         started = time.monotonic()
         raw_text = (text or "").strip()
@@ -120,7 +121,7 @@ class AIAssistantService:
         vision_facts: dict = {}
         vision_meta: dict = {}
         today = self._now_fn().date()
-        cloud_allowed = self._cloud_allowed(user_id)
+        cloud_allowed = bool(allow_cloud) and self._cloud_allowed(user_id)
 
         # 1) 可选多模态识别（配置了视觉模型且用户未关闭云端 AI 才调用；失败优雅降级）
         if image_b64:

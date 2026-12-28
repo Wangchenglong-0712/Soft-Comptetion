@@ -23,7 +23,9 @@ FLIGHT_TEXT = "帮我蹲2月14日MU5108福州到成都的晚班机票，预算80
 
 
 def _create_flight_order(client, *, user_id: str = "u_demo", headers: dict | None = None) -> int:
-    spec = client.post("/api/orders/parse", json={"text": FLIGHT_TEXT}).json()["spec"]
+    spec = client.post(
+        "/api/orders/parse", json={"text": FLIGHT_TEXT}, headers=headers or {}
+    ).json()["spec"]
     spec["user_id"] = user_id
     created = client.post("/api/orders", json=spec, headers=headers or {})
     assert created.status_code == 200, created.text

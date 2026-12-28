@@ -27,6 +27,9 @@ export function useDataCenter({ showToast, refresh, onIdentityChanged }) {
   const dataSheetOpen = ref(false)
   const aiPolicy = ref(null)
   const aiPolicyBusy = ref(false)
+  const aiInvocations = ref([])
+  const aiStats = ref(null)
+  const aiLedgerBusy = ref(false)
   const pushStatus = ref(null)
   const pushBusy = ref(false)
   const notifyStatus = ref(null)
@@ -51,6 +54,21 @@ export function useDataCenter({ showToast, refresh, onIdentityChanged }) {
       aiPolicy.value = res.ai_policy || null
     } catch {
       aiPolicy.value = null
+    }
+  }
+
+  async function loadAiInvocations() {
+    if (aiLedgerBusy.value) return
+    aiLedgerBusy.value = true
+    try {
+      const res = await api.myAiInvocations(30)
+      aiInvocations.value = (res && res.invocations) || []
+      aiStats.value = (res && res.stats) || null
+    } catch {
+      aiInvocations.value = []
+      aiStats.value = null
+    } finally {
+      aiLedgerBusy.value = false
     }
   }
 
@@ -254,6 +272,7 @@ export function useDataCenter({ showToast, refresh, onIdentityChanged }) {
     notifyTestResults.value = null
     calendarUrl.value = ''
     loadAiPolicy()
+    loadAiInvocations()
     loadPushStatus()
     loadNotifyStatus()
     loadCalendarStatus()
@@ -380,6 +399,10 @@ export function useDataCenter({ showToast, refresh, onIdentityChanged }) {
     dataSheetOpen,
     aiPolicy,
     aiPolicyBusy,
+    aiInvocations,
+    aiStats,
+    aiLedgerBusy,
+    loadAiInvocations,
     pushStatus,
     pushBusy,
     notifyStatus,

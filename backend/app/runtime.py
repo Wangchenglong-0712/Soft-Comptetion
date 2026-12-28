@@ -623,6 +623,7 @@ def build_runtime(
         agent=agent_service,
         executor=executor,
         ws_notifier=ws_notifier,
+        flight_poller=real_flight_poller,
     )
 
     interaction_adapters = AdapterRegistry(

@@ -24,32 +24,30 @@ def test_confirm_payment_validates_order_no_and_amount(runtime, client):
     )
     assert bad_no.status_code == 422
 
+    # 失败请求（非法单号）不应改变待付款状态
+    order = client.get(f"/api/orders/{order_id}").json()["order"]
+    assert order["status"] == "awaiting_payment"
+
+    # 待付款期间官方调价：允许按实际支付金额回填，并在回执记录锁价与差额
     mismatch = client.post(
         f"/api/orders/{order_id}/payment/confirm",
         json={"order_no": "FLIGGY20261222", "paid_amount": 900},
     )
-    assert mismatch.status_code == 409
-    assert "不一致" in mismatch.json()["detail"]
-
-    # 失败请求不应改变待付款状态
-    order = client.get(f"/api/orders/{order_id}").json()["order"]
-    assert order["status"] == "awaiting_payment"
-
-    ok = client.post(
-        f"/api/orders/{order_id}/payment/confirm",
-        json={"order_no": "FLIGGY20261222", "paid_amount": LOCKED_TOTAL},
-    )
-    assert ok.status_code == 200, ok.text
-    body = ok.json()
+    assert mismatch.status_code == 200, mismatch.text
+    body = mismatch.json()
     assert body["done"] is True
     receipt = body["payment_receipt"]
     assert receipt["action"] == "payment_confirmed"
     proof = receipt["proof"]
     assert proof["order_no"] == "FLIGGY20261222"
     assert proof["order_no_format_valid"] is True
-    assert proof["amount_matches"] is True
-    assert proof["verification"] == "order_no_and_amount"
+    assert proof["paid_amount"] == 900
     assert proof["locked_total"] == LOCKED_TOTAL
+    assert proof["amount_matches"] is False
+    assert proof["price_changed"] is True
+    assert proof["variance"] == 900 - LOCKED_TOTAL
+    assert proof["verification"] == "order_no_amount_mismatch"
+    assert "不同" in proof["note"]
     assert receipt["receipt_id"] and receipt["chain_hash"]
     # 回执已写入链并通过校验
     verified = client.get(f"/api/orders/{order_id}/receipts/verify").json()

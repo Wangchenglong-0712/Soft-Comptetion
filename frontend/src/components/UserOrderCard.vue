@@ -77,7 +77,7 @@ const hasBookedLegs = computed(() => {
 </script>
 
 <template>
-  <div class="o-item">
+  <div class="o-item" :data-order-id="order.id">
     <div class="o-card" :class="{ done: finished }">
       <div class="o-main">
         <div class="o-title">{{ order.target }}</div>
@@ -87,27 +87,10 @@ const hasBookedLegs = computed(() => {
       <StatusBadge :status="order.status" />
     </div>
     <div class="o-foot">
-      <button class="link-btn" @click="emit('toggle-receipts', order)">
+      <button class="link-btn primary-link" @click="emit('toggle-receipts', order)">
         {{ expandedReceipts ? '收起记录' : `看记录${receipts.length ? `（${receipts.length}）` : ''}` }}
       </button>
       <template v-if="!finished">
-        <button
-          v-if="canRefresh"
-          class="link-btn"
-          :disabled="refreshing"
-          @click="emit('refresh-price', order)"
-        >{{ refreshing ? '真实查价中…' : '立即查真实价' }}</button>
-        <button v-if="canFareProbe" class="link-btn" @click="emit('fare-probe', order)">AI 模拟下单核价</button>
-        <button v-if="isFlight" class="link-btn" @click="emit('alternatives', order)">Pareto 备选</button>
-        <button v-if="isFlight" class="link-btn" @click="emit('insight', order)">等待体检</button>
-        <button v-if="isFlight" class="link-btn" @click="emit('diagnostics', order)">未命中诊断</button>
-        <button v-if="isFlight" class="link-btn" @click="emit('forecast', order)">AI 时机预测</button>
-        <button v-if="isFlight" class="link-btn" @click="emit('trip-plan', order)">AI 行程规划</button>
-        <button v-if="isFlight" class="link-btn" @click="emit('intel', order)">实时情报</button>
-        <button v-if="canShare" class="link-btn" @click="emit('share', order)">搭子共享</button>
-        <button v-if="isFlight" class="link-btn" @click="emit('toggle-trend', order)">
-          {{ expandedTrend ? '收起走势' : '看价格走势' }}
-        </button>
         <button v-if="canEdit" class="link-btn" @click="emit('edit', order)">改一下</button>
         <button v-if="canCancel" class="link-btn danger" @click="emit('cancel', order.id)">取消</button>
       </template>
@@ -117,16 +100,42 @@ const hasBookedLegs = computed(() => {
           class="link-btn"
           @click="emit('reminders', order)"
         >提醒助手{{ reminderSummary ? ` ${reminderSummary}` : '' }}</button>
-        <button v-if="canFareProbe" class="link-btn" @click="emit('fare-probe', order)">AI 模拟下单核价</button>
-        <button v-if="isFlight" class="link-btn" @click="emit('forecast', order)">AI 时机预测</button>
-        <button v-if="isFlight" class="link-btn" @click="emit('alternatives', order)">Pareto 备选</button>
-        <button v-if="isFlight" class="link-btn" @click="emit('trip-plan', order)">AI 行程规划</button>
-        <button v-if="isFlight" class="link-btn" @click="emit('intel', order)">实时情报</button>
         <button v-if="hasBookedLegs" class="link-btn" @click="emit('calendar', order)">加日历</button>
-        <button v-if="isFlight" class="link-btn" @click="emit('toggle-trend', order)">
-          {{ expandedTrend ? '收起走势' : '看价格走势' }}
-        </button>
       </template>
+      <details class="o-more" data-testid="order-more-tools">
+        <summary class="link-btn">更多工具</summary>
+        <div class="o-more-grid">
+          <template v-if="!finished">
+            <button
+              v-if="canRefresh"
+              class="link-btn"
+              :disabled="refreshing"
+              @click="emit('refresh-price', order)"
+            >{{ refreshing ? '真实查价中…' : '立即查真实价' }}</button>
+            <button v-if="canFareProbe" class="link-btn" @click="emit('fare-probe', order)">AI 模拟下单核价</button>
+            <button v-if="isFlight" class="link-btn" @click="emit('alternatives', order)">Pareto 备选</button>
+            <button v-if="isFlight" class="link-btn" @click="emit('insight', order)">等待体检</button>
+            <button v-if="isFlight" class="link-btn" @click="emit('diagnostics', order)">未命中诊断</button>
+            <button v-if="isFlight" class="link-btn" @click="emit('forecast', order)">AI 时机预测</button>
+            <button v-if="isFlight" class="link-btn" @click="emit('trip-plan', order)">AI 行程规划</button>
+            <button v-if="isFlight" class="link-btn" @click="emit('intel', order)">实时情报</button>
+            <button v-if="canShare" class="link-btn" @click="emit('share', order)">搭子共享</button>
+            <button v-if="isFlight" class="link-btn" @click="emit('toggle-trend', order)">
+              {{ expandedTrend ? '收起走势' : '看价格走势' }}
+            </button>
+          </template>
+          <template v-else>
+            <button v-if="canFareProbe" class="link-btn" @click="emit('fare-probe', order)">AI 模拟下单核价</button>
+            <button v-if="isFlight" class="link-btn" @click="emit('forecast', order)">AI 时机预测</button>
+            <button v-if="isFlight" class="link-btn" @click="emit('alternatives', order)">Pareto 备选</button>
+            <button v-if="isFlight" class="link-btn" @click="emit('trip-plan', order)">AI 行程规划</button>
+            <button v-if="isFlight" class="link-btn" @click="emit('intel', order)">实时情报</button>
+            <button v-if="isFlight" class="link-btn" @click="emit('toggle-trend', order)">
+              {{ expandedTrend ? '收起走势' : '看价格走势' }}
+            </button>
+          </template>
+        </div>
+      </details>
     </div>
     <div v-if="expandedTrend" class="trend-box">
       <div v-if="loadingTrend && !trend" class="r-empty">正在加载走势…</div>
@@ -168,12 +177,42 @@ const hasBookedLegs = computed(() => {
 .o-foot {
   display: flex;
   flex-wrap: wrap;
-  gap: 16px;
-  padding: 7px 14px 0;
+  align-items: center;
+  gap: 4px 14px;
+  padding: 4px 10px 0;
 }
-.link-btn { font-size: 13px; color: var(--text-3); padding: 2px 0; }
+.link-btn {
+  font-size: 13px;
+  color: var(--text-3);
+  min-height: 40px;
+  padding: 6px 4px;
+  display: inline-flex;
+  align-items: center;
+}
+.link-btn.primary-link { color: var(--primary); font-weight: 600; }
 .link-btn:hover { color: var(--primary); }
 .link-btn.danger:hover { color: var(--red); }
+.o-more { position: relative; }
+.o-more summary { list-style: none; cursor: pointer; }
+.o-more summary::-webkit-details-marker { display: none; }
+.o-more summary::after { content: ' ▾'; font-size: 10px; }
+.o-more[open] summary::after { content: ' ▴'; }
+.o-more-grid {
+  position: absolute;
+  left: 0;
+  top: 42px;
+  z-index: 15;
+  width: min(280px, 78vw);
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 2px 8px;
+  padding: 8px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: 0 10px 24px rgba(16, 24, 40, 0.16);
+}
+.o-more-grid .link-btn { justify-content: flex-start; min-height: 44px; }
 .receipts,
 .trend-box {
   margin: 6px 4px 0;

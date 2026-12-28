@@ -106,7 +106,15 @@ def ai_draft(
             raise HTTPException(status_code=422, detail="图片 base64 格式不正确") from exc
         if len(decoded) > rt.settings.ai_max_image_bytes:
             raise HTTPException(status_code=413, detail="图片过大，请压缩后再试")
-    user_id = auth.user_id if (auth.authenticated and not auth.is_admin) else None
+    if auth.is_admin:
+        user_id = None
+    else:
+        if not auth.authenticated or not auth.user_id:
+            raise HTTPException(
+                status_code=401,
+                detail="需要用户凭证（X-User-Id / X-User-Secret）或管理员口令",
+            )
+        user_id = auth.user_id
     enforce_ai_quota(rt, user_id)
     result = rt.assistant.draft(
         text=text,

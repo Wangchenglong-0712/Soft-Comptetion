@@ -130,6 +130,24 @@ def test_payment_proof_mismatch_and_prompt_injection_are_rejected(runtime, clien
     assert body["checks"]["amount_matches"] is False
     assert any("不一致" in note for note in body["notes"])
 
+    # 金额一致但支付状态/平台未知：不得标记“核验通过”，只能提示人工确认
+    runtime.payment_proof._vision = FakeVision(
+        {
+            "order_no": "FLIGGY20261222",
+            "paid_amount": LOCKED_TOTAL,
+            "payment_status": "unknown",
+            "platform": None,
+            "recognized_text": "订单 FLIGGY20261222 金额 1920",
+        }
+    )
+    uncertain_res = _analyze(client, order_id)
+    assert uncertain_res.status_code == 200, uncertain_res.text
+    uncertain = uncertain_res.json()
+    assert uncertain["source"] == "cloud_vision"
+    assert uncertain["verified"] is False
+    assert uncertain["confidence"] == "medium"
+    assert any("未明确识别到支付状态" in note for note in uncertain["notes"])
+
     injection = FakeVision(
         {
             "order_no": "FLIGGY20261222",

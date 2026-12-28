@@ -492,6 +492,8 @@ class AuditChainService:
             "mismatches": [],
             "checked_chains": 0,
             "checked_count": 0,
+            "appended_chains": 0,
+            "appended_receipts": 0,
             "reason": None,
         }
         if not isinstance(anchor, dict) or anchor.get("format") != "wingwatch-audit-anchor-v1":
@@ -553,15 +555,73 @@ class AuditChainService:
             if isinstance(item, dict)
         }
         mismatches: list[dict] = []
-        for key in sorted(set(expected_entries) | set(states)):
-            expected = expected_entries.get(key)
-            actual = states.get(key)
-            if expected != actual:
-                mismatches.append({"chain_key": key, "expected": expected, "actual": actual})
+        appended_chains = 0
+        appended_receipts = 0
+
+        def _prefix_head(session, chain_key: str, count: int) -> str | None:
+            """返回锚点记录长度的链前缀头哈希（用于区分合法追加与回滚/篡改）。"""
+            if count == 0:
+                return GENESIS
+            if chain_key == "global":
+                order_id = None
+            elif chain_key.startswith("order:"):
+                try:
+                    order_id = int(chain_key.split(":", 1)[1])
+                except ValueError:
+                    return None
+            else:
+                return None
+            chains = _chain_rows(session, order_id)
+            if len(chains) < count:
+                return None
+            return str(chains[count - 1].hash)
+
+        with self._session_factory() as session:
+            for key in sorted(expected_entries):
+                expected = expected_entries[key]
+                actual = states.get(key)
+                if actual is None:
+                    mismatches.append(
+                        {"chain_key": key, "expected": expected, "actual": actual, "reason": "missing_chain"}
+                    )
+                    continue
+                expected_count = int(expected.get("receipt_count") or 0)
+                actual_count = int(actual.get("receipt_count") or 0)
+                if actual_count < expected_count:
+                    mismatches.append(
+                        {
+                            "chain_key": key,
+                            "expected": expected,
+                            "actual": actual,
+                            "reason": "rollback_or_deleted",
+                        }
+                    )
+                    continue
+                prefix = _prefix_head(session, key, expected_count)
+                if prefix is None or prefix != expected.get("head_hash"):
+                    mismatches.append(
+                        {
+                            "chain_key": key,
+                            "expected": expected,
+                            "actual": actual,
+                            "reason": "prefix_mismatch",
+                        }
+                    )
+                    continue
+                if actual_count > expected_count:
+                    appended_chains += 1
+                    appended_receipts += actual_count - expected_count
+            # 锚点之后新增的链（如新委托）属于合法追加，不计为篡改
+            for key in sorted(set(states) - set(expected_entries)):
+                appended_chains += 1
+                appended_receipts += int(states[key].get("receipt_count") or 0)
+
         result["mismatches"] = mismatches
         result["head_matches"] = not mismatches
         result["checked_chains"] = len(expected_entries)
         result["checked_count"] = int((anchor.get("verification") or {}).get("checked_count") or 0)
+        result["appended_chains"] = appended_chains
+        result["appended_receipts"] = appended_receipts
         if not result["digest_valid"]:
             result["reason"] = result["reason"] or "anchor_digest_mismatch"
         elif result["signature_valid"] is False:
