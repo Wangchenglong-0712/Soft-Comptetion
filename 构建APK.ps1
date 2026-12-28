@@ -1,8 +1,8 @@
 ﻿param(
     [string]$SdkRoot = "",
     [string]$JdkHome = "",
-    [string]$VersionName = "4.7",
-    [string]$VersionCode = "1",
+    [string]$VersionName = "4.8.0",
+    [string]$VersionCode = "2",
     [string]$OutputPath = "",
     [string]$ServerUrl = ""
 )

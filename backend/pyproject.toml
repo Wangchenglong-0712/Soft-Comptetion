@@ -1,6 +1,6 @@
 [project]
 name = "wingwatch-backend"
-version = "1.0.0"
+version = "4.8.0"
 description = "「望航」(wingwatch) —— 等待即服务 · 竞赛后端"
 requires-python = ">=3.12"
 # 依赖均安装于 conda `dasai` 环境（见仓库根目录 环境说明.txt），此处仅作声明
@@ -13,7 +13,11 @@ dependencies = [
     "pydantic-settings>=2.2",
     "python-dotenv>=1.0",
     "httpx>=0.27",
+    "cryptography>=42",
 ]
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

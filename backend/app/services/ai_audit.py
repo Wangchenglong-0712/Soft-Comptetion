@@ -9,7 +9,10 @@
 
 from __future__ import annotations
 
+import copy
 import logging
+import threading
+import time
 from typing import Any
 
 from sqlalchemy import delete, func, or_, select
@@ -37,9 +40,17 @@ def _clip(value: Any, limit: int) -> str:
 
 
 class AIAuditService:
+    STATS_CACHE_TTL_SECONDS = 5.0
+
     def __init__(self, session_factory: sessionmaker, *, enabled: bool = True) -> None:
         self._session_factory = session_factory
         self._enabled = enabled
+        self._stats_cache: dict[str, tuple[float, dict]] = {}
+        self._stats_lock = threading.Lock()
+
+    def _invalidate_stats_cache(self) -> None:
+        with self._stats_lock:
+            self._stats_cache.clear()
 
     @property
     def enabled(self) -> bool:
@@ -84,6 +95,7 @@ class AIAuditService:
                 )
                 session.add(row)
                 session.flush()
+                self._invalidate_stats_cache()
                 return row.id
         except Exception:  # noqa: BLE001  # 审计失败不影响主链路
             logger.exception("记录 AI 调用审计失败（忽略）")
@@ -141,6 +153,12 @@ class AIAuditService:
         return int(count or 0)
 
     def stats(self, *, user_id: str | None = None) -> dict:
+        cache_key = user_id or "*"
+        now_mono = time.monotonic()
+        with self._stats_lock:
+            cached = self._stats_cache.get(cache_key)
+            if cached is not None and now_mono - cached[0] <= self.STATS_CACHE_TTL_SECONDS:
+                return copy.deepcopy(cached[1])
         with self._session_factory() as session:
             stmt = select(AIInvocation)
             if user_id:
@@ -206,7 +224,7 @@ class AIAuditService:
             detail["p95_latency_ms"] = _percentile(values, 95)
         sorted_latencies = sorted(latencies)
         total = len(rows)
-        return {
+        result = {
             "total": total,
             "by_mode": by_mode,
             "by_purpose": by_purpose,
@@ -228,6 +246,9 @@ class AIAuditService:
             "purpose_detail": purpose_detail,
             "by_day": [by_day[day] for day in sorted(by_day)][-7:],
         }
+        with self._stats_lock:
+            self._stats_cache[cache_key] = (time.monotonic(), copy.deepcopy(result))
+        return result
 
     def mark_adopted(self, invocation_id: int | None) -> None:
         """用户采纳 AI 建议时回写 adopted=True（用于采纳率统计）。"""
@@ -238,6 +259,7 @@ class AIAuditService:
                 row = session.get(AIInvocation, invocation_id)
                 if row is not None:
                     row.adopted = True
+                    self._invalidate_stats_cache()
         except Exception:  # noqa: BLE001
             logger.exception("回写 AI 采纳状态失败（忽略）")
 
@@ -251,6 +273,7 @@ class AIAuditService:
             .where(or_(*conditions))
             .execution_options(synchronize_session=False)
         )
+        self._invalidate_stats_cache()
         return int(result.rowcount or 0)
 
 

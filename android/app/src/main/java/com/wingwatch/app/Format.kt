@@ -371,8 +371,10 @@ internal fun formatPaymentProof(proof: JSONObject?): String {
     if (proof == null) return ""
     val labels = mapOf(
         "order_no_and_amount" to "订单号与金额已核对",
+        "order_no_amount_mismatch" to "订单号已核对，实付金额与锁定价不同（已记录差额）",
         "order_no_format" to "订单号格式已核对",
         "amount_only" to "金额一致性已核对",
+        "amount_mismatch" to "实付金额与锁定价不同（已记录差额）",
         "unverified" to "仅确认已付款（未回填凭证）"
     )
     var text = labels[proof.optString("verification", "")] ?: ""
@@ -465,9 +467,7 @@ internal fun validatePaymentProof(orderNoRaw: String, amountRaw: String, lockedT
     if (raw.isNotEmpty()) {
         val value = raw.toIntOrNull() ?: throw IllegalArgumentException("实付金额需为正整数（元）")
         if (value <= 0) throw IllegalArgumentException("实付金额需为正整数（元）")
-        if (lockedTotal != null && value != lockedTotal) {
-            throw IllegalArgumentException("实付金额 ¥$value 与锁定金额 ¥$lockedTotal 不一致，请核对官方页面")
-        }
+        // 待付款期间官方调价：允许按实际金额回填，差额由后端写入支付回执
         paidAmount = value
     }
     return PaymentProofBody(orderNo.ifEmpty { null }, paidAmount)

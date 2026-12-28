@@ -396,6 +396,7 @@ async function main() {
       }),
     })
     if (!createRes.ok) throw new Error(`create order failed: HTTP ${createRes.status}`)
+    const browserOrderId = (await createRes.json()).order.id
     log('user page identity registered + order created')
 
     await cdp.evaluate(`document.querySelector('[data-testid="open-data-sheet"]').click()`)
@@ -481,6 +482,14 @@ async function main() {
     )
     log('mobile real-only user page + legacy /demo redirect OK')
 
+    // 系统通知深链：/u?order=... 打开后自动定位并高亮对应委托
+    await cdp.navigate(`${baseUrl}/u?order=${browserOrderId}`)
+    await cdp.waitFor(
+      `location.pathname === '/u' && !location.search && document.querySelector('[data-order-id="${browserOrderId}"]') !== null && document.querySelector('.deep-link-focus') !== null`,
+      { timeout: 15000, label: 'notification deep link focuses order' }
+    )
+    log('notification deep link focus OK')
+
     await cdp.evaluate(`(() => { const d = document.querySelector('[data-testid="order-more-tools"]'); if (d) d.open = true; return true })()`)
     await cdp.clickText('Pareto 备选', '.o-more button')
     await cdp.waitFor(
@@ -505,6 +514,11 @@ async function main() {
       timeout: 5000,
       label: 'web push block rendered',
     })
+    // AI 行为账本入口（用户可见每次 AI 调用用途/模式/摘要）
+    await cdp.waitFor(
+      `document.querySelector('[data-testid="ai-ledger"]') !== null && document.querySelector('[data-testid="ai-ledger-refresh"]') !== null`,
+      { timeout: 5000, label: 'AI ledger rendered' }
+    )
     // 重新生成恢复码：旧恢复码/迁移设备令牌立即失效，本地凭证同步更新
     const oldUserSecret = await cdp.evaluate(`localStorage.getItem('ww_secret')`)
     await cdp.evaluate(`window.confirm = () => true; true`)

@@ -94,6 +94,9 @@ def _walk_forward_backtest(points: list[tuple[float, float]]) -> dict:
             "evaluated_days": 0,
             "mae": None,
             "mape_pct": None,
+            "naive_mae": None,
+            "naive_mape_pct": None,
+            "mae_skill_vs_naive": None,
             "direction_accuracy": None,
             "brier_score": None,
             "calibration_bins": [],
@@ -101,6 +104,8 @@ def _walk_forward_backtest(points: list[tuple[float, float]]) -> dict:
         }
     abs_errors: list[float] = []
     pct_errors: list[float] = []
+    naive_abs_errors: list[float] = []
+    naive_pct_errors: list[float] = []
     direction_hits = 0
     direction_total = 0
     probability_pairs: list[tuple[float, float]] = []
@@ -112,6 +117,11 @@ def _walk_forward_backtest(points: list[tuple[float, float]]) -> dict:
         abs_errors.append(abs(predicted - y_actual))
         if y_actual:
             pct_errors.append(abs(predicted - y_actual) / abs(y_actual) * 100.0)
+        # 基线：永远预测“与前一天持平”（naive persistence），用于判断线性模型是否有增益
+        naive_pred = history[-1][1]
+        naive_abs_errors.append(abs(naive_pred - y_actual))
+        if y_actual:
+            naive_pct_errors.append(abs(naive_pred - y_actual) / abs(y_actual) * 100.0)
         prev_actual = history[-1][1]
         actual_delta = y_actual - prev_actual
         pred_delta = predicted - prev_actual
@@ -132,15 +142,22 @@ def _walk_forward_backtest(points: list[tuple[float, float]]) -> dict:
         if probability_pairs
         else None
     )
+    mae = round(sum(abs_errors) / evaluated, 2)
+    naive_mae = round(sum(naive_abs_errors) / evaluated, 2)
     return {
         "method": "walk_forward_linear",
         "evaluated_days": evaluated,
-        "mae": round(sum(abs_errors) / evaluated, 2),
+        "mae": mae,
         "mape_pct": round(sum(pct_errors) / len(pct_errors), 2) if pct_errors else None,
+        "naive_mae": naive_mae,
+        "naive_mape_pct": round(sum(naive_pct_errors) / len(naive_pct_errors), 2)
+        if naive_pct_errors
+        else None,
+        "mae_skill_vs_naive": round(1.0 - mae / naive_mae, 4) if naive_mae > 0 else None,
         "direction_accuracy": round(direction_hits / direction_total, 4) if direction_total else None,
         "brier_score": brier,
         "calibration_bins": _calibration_bins(probability_pairs),
-        "note": "历史日最低价滚动一步预测回测，仅作误差与校准参考，不构成保证",
+        "note": "历史日最低价滚动一步预测回测，附“与前一天持平”naive 基线对比；仅作误差与校准参考，不构成保证",
     }
 
 

@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 import sys
@@ -253,6 +254,43 @@ def run_checks() -> list[str]:
         for name in ("README.md", "环境说明.txt", "工程化说明.md", "项目计划书.md"):
             if version not in texts.get(name, ""):
                 errors.append(f"{name}: 未记录新迁移 {version}")
+    # 版本单一来源：根目录 VERSION 必须与后端包、前端 package.json、Android 默认版本一致
+    version_file = REPO_ROOT / "VERSION"
+    if not version_file.exists():
+        errors.append("缺少根目录 VERSION 版本文件")
+    else:
+        expected_version = version_file.read_text(encoding="utf-8").strip()
+        try:
+            initializer = (BACKEND_ROOT / "app" / "__init__.py").read_text(encoding="utf-8")
+            backend_version = re.search(r'__version__\s*=\s*"([^"]+)"', initializer)
+            # app/__init__.py 从 VERSION 读取；这里校验 pyproject / 前端 / Android 的静态声明
+            pyproject = (BACKEND_ROOT / "pyproject.toml").read_text(encoding="utf-8")
+            pyproject_version = re.search(r'(?m)^version\s*=\s*"([^"]+)"', pyproject)
+            package_version = json.loads(
+                (REPO_ROOT / "frontend" / "package.json").read_text(encoding="utf-8")
+            ).get("version")
+            android_gradle = (
+                REPO_ROOT / "android" / "app" / "build.gradle.kts"
+            ).read_text(encoding="utf-8")
+            android_match = re.search(
+                r'versionName\s*=\s*providers\.gradleProperty\("versionName"\)\.orNull\s*\?:\s*"([^"]+)"',
+                android_gradle,
+            )
+            for label, value in (
+                ("backend/pyproject.toml", pyproject_version.group(1) if pyproject_version else None),
+                ("frontend/package.json", package_version),
+                ("android/app/build.gradle.kts", android_match.group(1) if android_match else None),
+            ):
+                if value != expected_version:
+                    errors.append(
+                        f"版本不一致：VERSION={expected_version}，{label}={value}"
+                    )
+            if backend_version and backend_version.group(1) != expected_version:
+                errors.append(
+                    f"版本不一致：VERSION={expected_version}，backend/app/__init__.py 回退版本={backend_version.group(1)}"
+                )
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"版本一致性检查失败: {exc}")
     return errors
 
 

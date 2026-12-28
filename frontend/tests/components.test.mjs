@@ -166,12 +166,32 @@ test('ForecastSheet renders calibrated probability and AI decision explanation',
     },
   })
   assert.match(html, /AI 时机预测/)
-  assert.match(html, /校准买入时机概率约 68%/)
+  assert.match(html, /启发式买入时机概率约 68%/)
   assert.match(html, /Brier 0.21/)
   assert.match(html, /AI 决策解释/)
   assert.match(html, /历史区间/)
   assert.match(html, /风险提示/)
   assert.match(html, /本地解释模板/)
+
+  const cold = await renderComponent('ForecastSheet.vue', {
+    order: { id: 2, target: '福州-成都' },
+    forecast: {
+      buy_score: 50,
+      recommendation_label: '继续观察',
+      sufficient_data: false,
+      days_span: 1,
+      sample_count: 3,
+      confidence: 'low',
+      current_price: 800,
+      disclaimer: '不构成保证',
+      narrative: '历史样本较少',
+      factors: [],
+      forecast_next_days: [],
+      model: 'local-linear-calibrated-v2',
+    },
+  })
+  assert.match(cold, /冷启动：已积累 1\/3 个自然日报价/)
+  assert.doesNotMatch(cold, /启发式买入时机概率约/)
 })
 
 test('AgentChatSheet renders voice dialog controls and streaming-safe dialog', async () => {

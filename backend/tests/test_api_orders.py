@@ -167,3 +167,31 @@ def test_real_link_abandon_payment_returns_watching(client, runtime):
     back = client.post(f"/api/orders/{order['id']}/payment/abandon").json()
     assert back["order"]["status"] == "watching"
     assert back["order"]["payment"] is None
+
+
+def test_activate_triggers_first_targeted_refresh(client, runtime):
+    """激活真实机票委托后立即后台触发一次定向查价（不等 30 分钟轮询）。"""
+    spec = _spec_payload(
+        client, "帮我蹲2月14日MU5108福州到成都的晚班机票，预算800，两张，2月10日前有效"
+    )
+    created = client.post("/api/orders", json=spec).json()["order"]
+
+    class _RecordingPoller:
+        def __init__(self):
+            self.calls = []
+
+        def refresh_order(self, order_id, wait_timeout=None, debounce_seconds=None):
+            self.calls.append((order_id, wait_timeout))
+            return {"order_id": order_id, "pending": True, "status": "accepted"}
+
+    stub = _RecordingPoller()
+    runtime.real_flight_poller = stub
+    try:
+        activated = client.post(f"/api/orders/{created['id']}/activate")
+        assert activated.status_code == 200, activated.text
+        body = activated.json()
+        assert body["order"]["status"] == "watching"
+        assert body["refresh"]["pending"] is True
+        assert stub.calls == [(created["id"], 0.0)]
+    finally:
+        runtime.real_flight_poller = None

@@ -28,6 +28,13 @@ const emit = defineEmits(['close'])
         <div class="ai-rec">{{ forecast.recommendation_label }}</div>
       </div>
       <div class="ins-disclaimer">⚠ {{ forecast.disclaimer }}</div>
+      <div
+        v-if="forecast.sufficient_data === false || (forecast.days_span != null && forecast.days_span < 3)"
+        class="ins-tip"
+        data-testid="forecast-cold-start"
+      >
+        冷启动：已积累 {{ forecast.days_span || 0 }}/3 个自然日报价；至少 3 个自然日后趋势与概率才具参考价值，当前仅展示基础评分。
+      </div>
       <div class="ins-summary">{{ forecast.narrative }}</div>
       <div class="ins-block" v-if="explain">
         <div class="ins-block-title">AI 决策解释 · {{ explain.stance_label }}</div>
@@ -47,8 +54,8 @@ const emit = defineEmits(['close'])
         <span>当前 ¥{{ forecast.current_price ?? '—' }}</span>
         <span>历史最低 ¥{{ forecast.history_low ?? '—' }}</span>
         <span>历史中位 ¥{{ forecast.history_median ?? '—' }}</span>
-        <span v-if="forecast.probability_percent != null">校准买入时机概率约 {{ forecast.probability_percent }}%</span>
-        <span>样本 {{ forecast.sample_count }} 条 · 置信度 {{ forecast.confidence }}</span>
+        <span v-if="forecast.probability_percent != null && forecast.sufficient_data !== false">启发式买入时机概率约 {{ forecast.probability_percent }}%</span>
+        <span>样本 {{ forecast.sample_count }} 条<template v-if="forecast.days_span != null"> · {{ forecast.days_span }} 个自然日</template> · 置信度 {{ forecast.confidence }}</span>
       </div>
       <div class="ins-block">
         <div class="ins-block-title">评分依据（可解释因子）</div>
@@ -66,6 +73,7 @@ const emit = defineEmits(['close'])
           <span v-if="forecast.backtest.mape_pct != null">MAPE {{ forecast.backtest.mape_pct }}%</span>
           <span v-if="forecast.backtest.direction_accuracy != null">方向准确率 {{ Math.round(forecast.backtest.direction_accuracy * 100) }}%</span>
           <span v-if="forecast.backtest.brier_score != null">Brier {{ forecast.backtest.brier_score }}</span>
+          <span v-if="forecast.backtest.naive_mae != null">naive 基线 MAE ¥{{ forecast.backtest.naive_mae }}</span>
         </div>
         <p class="ins-tip">{{ forecast.backtest.note }}</p>
       </div>

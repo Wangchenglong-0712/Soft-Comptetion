@@ -247,3 +247,25 @@ def test_structured_create_refresh_endpoint_and_public_status(client, runtime):
     ).json()["order"]
     assert client.post(f"/api/orders/{ticket['id']}/refresh").status_code == 409
     assert client.post("/api/orders/99999/refresh").status_code == 404
+
+
+def test_status_reports_missing_real_source_cli(client, runtime, monkeypatch):
+    """poller 存在但 FlyAI CLI 不存在时，不能向用户误报“真实价格源已启用”。"""
+    from app.services.real_flight import FlyAISource
+
+    class _SourcePoller:
+        def __init__(self, source):
+            self._source = source
+
+    monkeypatch.setattr(runtime.settings, "real_flight_enabled", True)
+    runtime.real_flight_poller = _SourcePoller(FlyAISource("definitely-missing-flyai-cli.exe"))
+    try:
+        status = client.get("/api/status").json()
+        assert status["real_flight_enabled"] is True
+        assert status["real_flight_poller_ready"] is True
+        assert status["real_flight_source_ready"] is False
+        assert status["real_flight_source_reason"] == "flyai_cli_missing"
+        assert status["real_flight_ready"] is False
+        assert "definitely-missing-flyai-cli.exe" in status["real_flight_source_detail"]
+    finally:
+        runtime.real_flight_poller = None

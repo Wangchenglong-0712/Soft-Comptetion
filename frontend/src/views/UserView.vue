@@ -864,8 +864,43 @@ function toggleVoiceDraft() {
   if (!started) voiceRecognizer = null
 }
 
-function onManualKeydown(event) {
-  if (event.key === 'Escape' && manualOpen.value) closeManual()
+function onGlobalKeydown(event) {
+  if (event.key !== 'Escape') return
+  if (moreMenuOpen.value) {
+    moreMenuOpen.value = false
+  } else if (manualOpen.value) {
+    closeManual()
+  } else if (sheetOpen.value) {
+    closeSheet()
+  } else if (editOrder.value) {
+    closeEdit()
+  } else if (dataSheetOpen.value) {
+    closeDataSheet()
+  } else if (agentOpen.value) {
+    agentOpen.value = false
+  } else if (forecastOrder.value) {
+    forecastOrder.value = null
+  } else if (tripOrder.value) {
+    tripOrder.value = null
+  } else if (intelOrder.value) {
+    intelOrder.value = null
+  } else if (fareProbeOrder.value) {
+    closeFareProbe()
+  } else if (altOrder.value) {
+    altOrder.value = null
+  } else if (diagOrder.value) {
+    closeDiagnostics()
+  } else if (insightOrder.value) {
+    closeInsight()
+  } else if (reminderOrder.value) {
+    closeReminders()
+  } else if (shareOpen.value) {
+    shareOpen.value = false
+  } else if (prefOpen.value) {
+    prefOpen.value = false
+  } else if (bindOpen.value) {
+    bindOpen.value = false
+  }
 }
 
 function resetIdentityViewState(nextUserId) {
@@ -2498,7 +2533,7 @@ async function focusDeepLink(params) {
 }
 
 onMounted(async () => {
-  document.addEventListener('keydown', onManualKeydown)
+  document.addEventListener('keydown', onGlobalKeydown)
   refreshVoiceSupport()
   loadServiceStatus()
   notifyPerm.value = detectNotifyPerm()
@@ -2634,7 +2669,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
-  document.removeEventListener('keydown', onManualKeydown)
+  document.removeEventListener('keydown', onGlobalKeydown)
   voiceRecorder?.cancel()
   voiceRecorder = null
   voiceRecognizer?.stop()

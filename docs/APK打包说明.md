@@ -1,12 +1,12 @@
-# Android APK 打包说明（纯原生 Jetpack Compose 客户端）
+﻿# Android APK 打包说明（纯原生 Jetpack Compose 客户端）
 
 > 「望航」WingWatch 的 Android 安装包是**纯原生 Android 应用**：使用 **Kotlin + Jetpack Compose + Material 3** 构建，不使用 WebView；**以 Web 用户端为主**对齐品牌色（`#2F6DF6` / `#F4F5F7` / `#1B2430` 等 CSS 变量）、单页信息流布局、文案、弹层交互与功能闭环。真实的盯票、定时巡检、AI 与数据存储运行在**服务器后端**（正式部署为 HTTPS 域名，见 [`docs/服务器部署.md`](服务器部署.md)；本机 `启动服务.ps1` / uvicorn 仅用于本地演示模拟服务器运行），APK 不内置 Python 后端。
 
 ## 一、产物
 
-- 路径：`dist/wingwatch-v4.7.apk`（`dist/` 已加入 `.gitignore`，不提交二进制）
+- 路径：`dist/wingwatch-v4.8.0.apk`（`dist/` 已加入 `.gitignore`，不提交二进制）
 - 包名：`com.wingwatch.app`；应用名：`望航`
-- 版本：`versionName=4.7`，`versionCode=1`
+- 版本：`versionName=4.8.0`，`versionCode=1`
 - 最低系统：Android 7.0（API 24）；目标：Android 14+（compileSdk 36 / targetSdk 36）
 - 签名：本地演示用自签名密钥 `tools/apk-signing/wingwatch.jks`（首次构建自动生成，`tools/` 已忽略；v2 签名）。正式分发请使用自己的密钥并通过 `WINGWATCH_KEYSTORE_PASS` 保护口令；更换密钥会生成新签名，无法覆盖安装旧包。
 
@@ -20,9 +20,9 @@ powershell -ExecutionPolicy Bypass -File .\构建APK.ps1
 powershell -ExecutionPolicy Bypass -File .\构建APK.ps1 `
   -SdkRoot D:\软件大赛\tools\android-sdk `
   -JdkHome C:\Developer\jdk-25.0.5.0.3 `
-  -VersionName 4.7 -VersionCode 1 `
+  -VersionName 4.8.0 -VersionCode 2 `
   -ServerUrl https://wingwatch.example.com `
-  -OutputPath dist\wingwatch-v4.7.apk
+  -OutputPath dist\wingwatch-v4.8.0.apk
 ```
 
 构建链：`Gradle 9.9.4` + `Android Gradle Plugin 9.5.3` + `Kotlin Compose Compiler Plugin 2.2.10` → `assembleRelease`（Kotlin 编译 / Compose 编译 / AAPT2 资源 / R8 DEX / 签名）→ `apksigner verify` → `aapt2 dump badging`。
@@ -44,7 +44,7 @@ powershell -ExecutionPolicy Bypass -File .\构建APK.ps1 `
 ## 四、安装与使用
 
 1. 在服务器上部署望航后端（按 [`docs/服务器部署.md`](服务器部署.md) 配置 HTTPS 域名，例如 `https://wingwatch.example.com`）；仅本地演示时可运行 `.\启动服务.ps1`（或 `-Https`，模拟服务器运行；模拟器可访问 `10.0.2.2:8000` 或 `adb reverse tcp:8000 tcp:8000` 使用 `127.0.0.1:8000`）。
-2. 安装 APK：`adb install -r dist\wingwatch-v4.7.apk`，或把文件拷到手机点击安装（允许「未知来源应用」安装）。
+2. 安装 APK：`adb install -r dist\wingwatch-v4.8.0.apk`，或把文件拷到手机点击安装（允许「未知来源应用」安装）。
 3. **服务器优先连接，支持构建注入默认地址与手动修改**：
    - 优先复用已保存的服务器地址（用户填写或上次连接成功）；
    - 其次使用构建时注入的默认服务器地址（`构建APK.ps1 -ServerUrl https://wingwatch.example.com` → `BuildConfig.DEFAULT_SERVER_URL`）；
@@ -57,7 +57,7 @@ powershell -ExecutionPolicy Bypass -File .\构建APK.ps1 `
    - **待付款卡片**：已锁价金额/张数、飞猪官方付款按钮、价格/余票提示、AI 付款截图核验与自动回填、飞猪订单号/实付金额一致性校验、「我已经付好了」/「没付，继续盯」。
    - **正在帮你盯 / 已经结束的 / 历史提醒**：委托卡片展示条件摘要与分程已付进度；操作含「看记录」（回执时间线与审计链校验结果）、「立即查真实价」、「AI 模拟下单核价」、「Pareto 备选」、「等待体检（What-if 采纳）」、「未命中诊断」、「AI 时机预测与解释」、「AI 行程规划（可上传截图/备注）」、「实时情报」、「搭子共享」、「看价格走势」（Canvas 折线图）、「改一下」（结构化表单只提交改动 patch）、「取消」；已结束单支持「提醒助手」（清单进度/勾选/添加/删除/天气，出行前日程）、「加日历」（导出 .ics 到 下载/WingWatch）。
    - **底部主按钮「＋ 选条件，盯真实机票」**：结构化新建弹层，支持单程/往返/多程（缺口程）、日期/灵活日期窗口/往返窗口、成人/儿童/婴儿与整单预算/快捷预算/张数、时段/舱等/航司/航班号/票价档位/最晚到达/最长时长/行李额/退改签/直飞、有效期、免打扰/站外提醒/高优先级；「✨ AI 帮填」支持一句话/截图/🎤 语音输入/按 AI 记忆预填，仅回填草稿需人工确认提交。
-   - **AI 智能体**：多轮会话持久化（可恢复历史会话）、SSE 流式输出（`/api/agent/run/stream`）、执行轨迹/模式/降级原因展示、待确认方案卡片（确认执行 / 忽略）、快捷提问、🎤 语音对话（系统语音识别后回填并发送）、新对话（关闭旧会话）。
+   - **AI 智能体**：多轮会话持久化（可恢复历史会话）、SSE 进度推送 + 分段展示（非 token 级流式）输出（`/api/agent/run/stream`）、执行轨迹/模式/降级原因展示、待确认方案卡片（确认执行 / 忽略）、快捷提问、🎤 语音对话（系统语音识别后回填并发送）、新对话（关闭旧会话）。
    - **AI 记忆**：展示自动学习条目、来源/证据/置信度，支持手工设置、清空并暂停学习、重新学习。
    - **跨端连接**：生成飞书一次性绑定码、查看/解绑已绑定渠道，并说明 PWA 分享目标用法。
    - **搭子共享**：邀请码加入（预算/时段/航司/直飞偏好）、我参与的共享列表、发起/查看共享、成员偏好、共识/冲突、应用共识、AI 协调建议、成员保存偏好/退出、决策卡投票、关闭共享/刷新。

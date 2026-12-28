@@ -2,8 +2,8 @@ package com.wingwatch.app
 
 import android.content.Context
 import android.net.ConnectivityManager
-import android.net.Uri
 import java.net.HttpURLConnection
+import java.net.URI
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.NetworkInterface
@@ -340,25 +340,31 @@ class ServerDiscovery(context: Context) {
                 "$scheme://$text"
             }
             val uri = try {
-                Uri.parse(withScheme)
+                URI(withScheme)
             } catch (_: Exception) {
                 throw IllegalArgumentException("服务器地址格式不正确")
             }
+            if (uri.userInfo != null) throw IllegalArgumentException("服务器地址不能包含用户名或密码")
             val scheme = uri.scheme?.lowercase(Locale.ROOT).orEmpty()
             if (scheme != "http" && scheme != "https") {
                 throw IllegalArgumentException("服务器地址需以 https:// 或 http:// 开头")
             }
             val host = uri.host
             if (host.isNullOrBlank()) throw IllegalArgumentException("服务器地址格式不正确")
+            // 公网服务器必须使用 HTTPS；明文 HTTP 仅允许本机/局域网演示地址
+            if (scheme == "http" && !isPrivateOrLocalHost(host)) {
+                throw IllegalArgumentException("公网服务器必须使用 HTTPS（http:// 仅用于本机/局域网演示）")
+            }
             val hostText = if (host.contains(":") && !host.startsWith("[")) "[$host]" else host
             val port = if (uri.port != -1) ":${uri.port}" else ""
             val path = (uri.path ?: "").trimEnd('/')
             return "$scheme://$hostText$port$path"
         }
 
-        private fun isPrivateOrLocalHost(host: String): Boolean {
+        internal fun isPrivateOrLocalHost(host: String): Boolean {
             val h = host.lowercase(Locale.ROOT).removePrefix("[").removeSuffix("]")
             if (h == "localhost" || h == "127.0.0.1" || h == "::1") return true
+            if (h.startsWith("fc") || h.startsWith("fd") || h.startsWith("fe80:")) return true
             val parts = h.split(".")
             if (parts.size != 4) return false
             val octets = parts.map { it.toIntOrNull() ?: return false }

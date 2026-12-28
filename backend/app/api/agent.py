@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import queue
+import threading
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
@@ -116,7 +118,10 @@ def agent_run_stream(
     auth: AuthContext = Depends(get_auth),
     rt: Runtime = Depends(get_runtime),
 ) -> StreamingResponse:
-    """流式运行一轮智能体（SSE）：status → step → meta → delta（答复片段）→ done。"""
+    """执行进度 SSE：运行中定时心跳，完成后推送 step / meta / delta（分段展示）与 done。
+
+    注意：这不是 LLM token 级流式输出；delta 是完整答复生成后的分段渐进展示。
+    """
     user_id = _resolve_agent_user(rt, auth, body.user_id)
     enforce_rate_limit(request, rt, "llm", limit=rt.settings.llm_rate_limit_per_minute)
     if not auth.is_admin:
@@ -124,20 +129,43 @@ def agent_run_stream(
 
     def generate():
         yield _sse("status", {"stage": "start", "message": "智能体正在规划并调用工具…"})
-        try:
-            result = rt.agent.run(
-                user_id=user_id,
-                text=body.text,
-                session_id=body.session_id,
-                workflow=body.workflow,
-                channel="api",
-            )
-        except Exception as exc:  # noqa: BLE001  # 流式响应内不能直接抛 HTTPException
+        results: queue.Queue = queue.Queue(maxsize=1)
+
+        def _worker() -> None:
+            try:
+                results.put(
+                    (
+                        "ok",
+                        rt.agent.run(
+                            user_id=user_id,
+                            text=body.text,
+                            session_id=body.session_id,
+                            workflow=body.workflow,
+                            channel="api",
+                        ),
+                    )
+                )
+            except Exception as exc:  # noqa: BLE001  # 在线程内交回生成器处理
+                results.put(("err", exc))
+
+        threading.Thread(target=_worker, name="ww-agent-sse", daemon=True).start()
+        while True:
+            try:
+                kind, payload = results.get(timeout=2.0)
+                break
+            except queue.Empty:
+                yield _sse(
+                    "status",
+                    {"stage": "running", "message": "仍在执行工具调用/生成答复，请稍候…"},
+                )
+        if kind == "err":
+            exc = payload
             status = 404 if isinstance(exc, AgentNotFoundError) else (
                 409 if isinstance(exc, AgentConflictError) else (422 if isinstance(exc, AgentError) else 500)
             )
             yield _sse("error", {"status": status, "detail": str(exc)})
             return
+        result = payload
         for step in result.get("steps") or []:
             if isinstance(step, dict) and step.get("type") == "tool":
                 yield _sse("step", {"step": step})

@@ -558,6 +558,9 @@ class ApiClient(context: Context) {
 
     private fun openConnection(urlString: String, connectTimeout: Int, readTimeout: Int): HttpURLConnection {
         val url = URL(urlString)
+        if (url.protocol.equals("http", ignoreCase = true) && !isPrivateHost(url.host)) {
+            throw IllegalArgumentException("公网服务器必须使用 HTTPS（http:// 仅用于本机/局域网演示）")
+        }
         val conn = url.openConnection() as HttpURLConnection
         if (conn is HttpsURLConnection && isPrivateHost(url.host)) {
             conn.sslSocketFactory = trustAllSocketFactory()

@@ -58,6 +58,8 @@ class MainActivity : ComponentActivity() {
     internal var online by mutableStateOf(false)
     internal var statusLine by mutableStateOf("")
     internal var notifyPerm by mutableStateOf("default")
+    private var deepLinkOrderId by mutableStateOf<Long?>(null)
+    private var deepLinkCardId by mutableStateOf<Long?>(null)
 
     private var destroyed = false
     private var discoveryRunning = false
@@ -277,6 +279,7 @@ class MainActivity : ComponentActivity() {
         }
 
         captureShareIntent(intent)
+        captureDeepLinkIntent(intent)
         // 服务器部署优先：已保存服务器地址 → 构建时默认服务器地址 → 本机/局域网演示自动发现。
         startDiscovery()
     }
@@ -285,6 +288,43 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         captureShareIntent(intent)
+        captureDeepLinkIntent(intent)
+    }
+
+    /** 系统通知携带订单/决策卡目标：打开 App 后定位并展开对应记录。 */
+    private fun captureDeepLinkIntent(intent: Intent?) {
+        if (intent == null) return
+        val orderId = intent.getLongExtra(EXTRA_ORDER_ID, -1L)
+        val cardId = intent.getLongExtra(EXTRA_CARD_ID, -1L)
+        if (orderId <= 0L && cardId <= 0L) return
+        deepLinkOrderId = orderId.takeIf { it > 0L }
+        deepLinkCardId = cardId.takeIf { it > 0L }
+        intent.removeExtra(EXTRA_ORDER_ID)
+        intent.removeExtra(EXTRA_CARD_ID)
+        runOnUiThread { tryOpenDeepLink() }
+    }
+
+    private fun tryOpenDeepLink() {
+        val wantedOrder = deepLinkOrderId
+        val wantedCard = deepLinkCardId
+        if (wantedOrder == null && wantedCard == null) return
+        if (!online || screen != "main") {
+            refreshData(true)
+            return
+        }
+        val card = wantedCard?.let { id -> cards.firstOrNull { it.id == id } }
+        val targetOrderId = wantedOrder ?: card?.orderId
+        val order = targetOrderId?.let { id -> orders.firstOrNull { it.id == id } }
+        if (order == null) {
+            if (card == null) toast("通知对应的委托或决策卡已处理或不存在")
+        } else {
+            expandedReceiptOrderId = order.id
+            loadReceipts(order.id, quiet = true)
+            val tip = if (order.status == "awaiting_payment") "已定位到待付款委托：${order.target}" else "已定位到委托：${order.target}"
+            toast(tip)
+        }
+        deepLinkOrderId = null
+        deepLinkCardId = null
     }
 
     /** 接收系统分享的文字/截图（对齐 Web PWA 的 share_target），进入「AI 帮填」自动生成草稿。 */
@@ -558,12 +598,21 @@ class MainActivity : ComponentActivity() {
         }
         cards.forEach { card ->
             if (seenCardIds.add(card.id) && card.status == "pending") {
-                showSystemNotification("望航 · 蹲到了", card.title.ifBlank { "有新的决策卡" })
+                showSystemNotification(
+                    "望航 · 蹲到了",
+                    card.title.ifBlank { "有新的决策卡" },
+                    orderId = card.orderId,
+                    cardId = card.id
+                )
             }
         }
         orders.forEach { order ->
             if (order.status == "awaiting_payment" && seenPaymentOrderIds.add(order.id)) {
-                showSystemNotification("望航 · 待付款提醒", "${order.target} 已锁定意向价，请到官方页面付款")
+                showSystemNotification(
+                    "望航 · 待付款提醒",
+                    "${order.target} 已锁定意向价，请到官方页面付款",
+                    orderId = order.id
+                )
             }
         }
     }
@@ -593,6 +642,7 @@ class MainActivity : ComponentActivity() {
                     online = true
                     consecutiveFailures = 0
                     if (screen != "main") screen = "main"
+                    tryOpenDeepLink()
                     statusLine = ""
                     if (!silent) toast("已刷新")
                     loadDailyBrief()
@@ -864,7 +914,12 @@ class MainActivity : ComponentActivity() {
                             toast("未拿到有效的官方购买链接，请稍后在待付款卡片重试")
                         } else {
                             toast("已确认购买，正在跳转到飞猪官方页面…")
-                            showSystemNotification("望航 · 已确认购买", "正在跳转飞猪官方页面，请自行完成付款（AI 不代付）")
+                            showSystemNotification(
+                                "望航 · 已确认购买",
+                                "正在跳转飞猪官方页面，请自行完成付款（AI 不代付）",
+                                orderId = card.orderId,
+                                cardId = card.id
+                            )
                             openUrl(url)
                         }
                     } else if (booking != null) {
@@ -2755,7 +2810,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    internal fun showSystemNotification(title: String, body: String) {
+    internal fun showSystemNotification(
+        title: String,
+        body: String,
+        orderId: Long? = null,
+        cardId: Long? = null
+    ) {
         if (currentNotificationPermission() != "granted") return
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         ensureNotificationChannel()
@@ -2765,8 +2825,11 @@ class MainActivity : ComponentActivity() {
         if (safeBody.length > 500) safeBody = safeBody.substring(0, 500)
         val intent = Intent(this, MainActivity::class.java)
         intent.flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        if (orderId != null && orderId > 0L) intent.putExtra(EXTRA_ORDER_ID, orderId)
+        if (cardId != null && cardId > 0L) intent.putExtra(EXTRA_CARD_ID, cardId)
+        val requestCode = ((orderId ?: 0L) * 31L + (cardId ?: 0L)).toInt()
         val pendingIntent = PendingIntent.getActivity(
-            this, 0, intent,
+            this, requestCode, intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -2963,6 +3026,8 @@ class MainActivity : ComponentActivity() {
         private const val KEY_AGENT_SEEN = "agent_entry_seen"
         private const val REQ_NOTIFY_PERMISSION = 1003
         private const val NOTIFY_CHANNEL_ID = "wingwatch_alerts"
+        private const val EXTRA_ORDER_ID = "ww_order_id"
+        private const val EXTRA_CARD_ID = "ww_card_id"
         private const val POLL_INTERVAL_MS = 15000L
         private const val DISCOVERY_RETRY_MS = 6000L
         private val NOTIFY_ID = AtomicInteger(1000)
