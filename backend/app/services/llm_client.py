@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import json
 import logging
+import random
 import re
+import time
 
 import httpx
 
@@ -15,9 +17,41 @@ from app.config import Settings
 
 logger = logging.getLogger(__name__)
 
+_RETRYABLE_STATUS = {408, 429, 500, 502, 503, 504}
+
 
 class LLMError(RuntimeError):
     """LLM 调用失败（网络/HTTP 状态/响应解析）。"""
+
+
+def _post_with_retry(
+    http: httpx.Client,
+    url: str,
+    *,
+    json_body: dict,
+    headers: dict,
+    max_retries: int = 1,
+    backoff_seconds: float = 0.3,
+) -> httpx.Response:
+    """对网络抖动/429/5xx 做有限次 jitter 退避重试；4xx 鉴权/参数错误立即失败。"""
+    attempts = max(0, int(max_retries)) + 1
+    last_exc: Exception | None = None
+    for attempt in range(attempts):
+        try:
+            response = http.post(url, json=json_body, headers=headers)
+        except httpx.HTTPError as exc:
+            last_exc = exc
+            if attempt >= attempts - 1:
+                raise
+            time.sleep(backoff_seconds * (0.5 + random.random() * 0.5) * (2**attempt))
+            continue
+        if response.status_code in _RETRYABLE_STATUS and attempt < attempts - 1:
+            last_exc = LLMError(f"HTTP {response.status_code}")
+            time.sleep(backoff_seconds * (0.5 + random.random() * 0.5) * (2**attempt))
+            continue
+        response.raise_for_status()
+        return response
+    raise last_exc or LLMError("LLM 调用重试失败")
 
 
 class DeepSeekClient:
@@ -58,11 +92,17 @@ class DeepSeekClient:
             "temperature": temperature,
         }
         try:
-            response = self._http.post(url, json=payload, headers=headers)
-            response.raise_for_status()
+            response = _post_with_retry(
+                self._http,
+                url,
+                json_body=payload,
+                headers=headers,
+                max_retries=int(getattr(self._settings, "deepseek_max_retries", 1) or 0),
+                backoff_seconds=float(getattr(self._settings, "deepseek_backoff_seconds", 0.3) or 0.0),
+            )
             content = response.json()["choices"][0]["message"]["content"]
             return json.loads(content)
-        except (httpx.HTTPError, KeyError, TypeError, ValueError, IndexError) as exc:
+        except (httpx.HTTPError, KeyError, TypeError, ValueError, IndexError, LLMError) as exc:
             raise LLMError(f"LLM 调用失败: {exc}") from exc
 
     def parse_json(self, system_prompt: str, user_prompt: str) -> dict:
@@ -94,8 +134,14 @@ class DeepSeekClient:
             payload["tools"] = tools
             payload["tool_choice"] = "auto"
         try:
-            response = self._http.post(url, json=payload, headers=headers)
-            response.raise_for_status()
+            response = _post_with_retry(
+                self._http,
+                url,
+                json_body=payload,
+                headers=headers,
+                max_retries=int(getattr(self._settings, "deepseek_max_retries", 1) or 0),
+                backoff_seconds=float(getattr(self._settings, "deepseek_backoff_seconds", 0.3) or 0.0),
+            )
             data = response.json()
             choice = data["choices"][0]
             message = choice["message"]
@@ -136,7 +182,7 @@ class DeepSeekClient:
                 "tool_calls": tool_calls,
                 "finish_reason": str(choice.get("finish_reason") or ""),
             }
-        except (httpx.HTTPError, KeyError, TypeError, ValueError, IndexError) as exc:
+        except (httpx.HTTPError, KeyError, TypeError, ValueError, IndexError, LLMError) as exc:
             raise LLMError(f"LLM 工具调用失败: {exc}") from exc
 
 
@@ -210,13 +256,17 @@ class VisionClient:
         }
         headers = {"Authorization": f"Bearer {self._api_key}"}
         try:
-            response = self._http.post(
-                f"{self._base_url}/chat/completions", json=payload, headers=headers
+            response = _post_with_retry(
+                self._http,
+                f"{self._base_url}/chat/completions",
+                json_body=payload,
+                headers=headers,
+                max_retries=int(getattr(self._settings, "deepseek_max_retries", 1) or 0),
+                backoff_seconds=float(getattr(self._settings, "deepseek_backoff_seconds", 0.3) or 0.0),
             )
-            response.raise_for_status()
             content = response.json()["choices"][0]["message"]["content"]
             return self._parse_json_content(content)
-        except (httpx.HTTPError, KeyError, TypeError, ValueError, IndexError) as exc:
+        except (httpx.HTTPError, KeyError, TypeError, ValueError, IndexError, LLMError) as exc:
             raise LLMError(f"多模态模型调用失败: {exc}") from exc
 
 

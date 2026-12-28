@@ -71,6 +71,8 @@ class Settings(BaseSettings):
     deepseek_base_url: str = "https://api.deepseek.com"
     deepseek_model: str = "deepseek-chat"
     deepseek_timeout_seconds: float = Field(default=8.0, ge=0.1, le=120.0)
+    deepseek_max_retries: int = Field(default=1, ge=0, le=4)
+    deepseek_backoff_seconds: float = Field(default=0.3, ge=0.0, le=10.0)
 
     # 高德开放平台（W5 真实公共 API 点缀预留）
     gaode_api_key: str | None = None

@@ -20,6 +20,7 @@
 - **Android 工程化**：新增 JVM 单元测试（支付金额校验 + URL/HTTPS 策略）、CI Android Job；发布包默认禁止明文流量（仅 localhost/模拟器回环允许 HTTP），公网 HTTP 在地址解析与网络层均被拒绝；通知点击深链。
 - **版本/配置口径**：`VERSION` 单一来源并在文档门禁校验；`pyproject.toml` 补 `cryptography` 与测试可选依赖；`.env.example` 补 `DATABASE_URL` / DeepSeek / 限流字段；Android 默认 `4.8.0` / `versionCode=2`。
 - **AI 审计统计缓存**：`AIAuditService.stats()` 增加短 TTL 缓存并在写入/采纳/删除时失效，降低 `/metrics` 重复抓取开销。
+- **LLM 客户端退避重试**：DeepSeek/Vision 客户端对网络抖动与 408/429/5xx 做有限次 jitter 退避重试（`DEEPSEEK_MAX_RETRIES` / `DEEPSEEK_BACKOFF_SECONDS`），4xx 鉴权/参数错误立即失败。
 - **SQLite 外键**：连接初始化启用 `PRAGMA foreign_keys=ON`。
 - **SSE 表述诚实化**：文档与界面说明改为“执行进度推送 + 完成后分段展示（非 token 级流式）”。
 
