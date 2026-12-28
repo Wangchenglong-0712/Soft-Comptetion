@@ -367,6 +367,22 @@ async function main() {
       label: 'admin outbox panel',
     })
     log('admin outbox panel OK')
+    const adminSessionToken = await cdp.evaluate(
+      `sessionStorage.getItem('ww_admin_token') || localStorage.getItem('ww_admin_token') || ''`
+    )
+    if (!adminSessionToken) throw new Error('admin session token missing after login')
+    await cdp.clickText('退出管理')
+    await cdp.waitFor(`document.querySelector('#admin-token') !== null`, {
+      timeout: 8000,
+      label: 'admin logged out',
+    })
+    const revokedCheck = await fetch(`${baseUrl}/api/orders`, {
+      headers: { 'X-Admin-Token': adminSessionToken },
+    })
+    if (revokedCheck.status !== 401) {
+      throw new Error(`revoked admin session token should be 401, got ${revokedCheck.status}`)
+    }
+    log('admin logout revokes session token server-side OK')
 
     // 2) 用户端：生成设备迁移码 → 模拟新设备清缓存 → 凭迁移码恢复同一身份与委托
     await cdp.navigate(`${baseUrl}/u`)
@@ -529,6 +545,46 @@ async function main() {
     )
     await cdp.evaluate(`document.querySelector('.sheet-head .x').click(); true`)
     log('mobile local-only AI toggle + Web Push block + recovery-code rotation OK')
+
+    // 5) PWA 离线壳 + 离线只读快照：断网重载仍显示缓存委托与离线提示，恢复网络后自动刷新
+    const swReady = await cdp.evaluate(
+      `(async () => {
+        if (!('serviceWorker' in navigator)) return false
+        const reg = await navigator.serviceWorker.ready
+        const cache = await caches.open('ww-shell-4.9')
+        return Boolean(reg.active) && Boolean(await cache.match('/u'))
+      })()`
+    )
+    if (!swReady) throw new Error('service worker shell cache not ready')
+    await cdp.waitFor(`Boolean(localStorage.getItem('ww_offline_snapshot_v1'))`, {
+      timeout: 5000,
+      label: 'offline snapshot persisted',
+    })
+    await cdp.send('Network.enable')
+    await cdp.send('Network.emulateNetworkConditions', {
+      offline: true,
+      latency: 0,
+      downloadThroughput: 0,
+      uploadThroughput: 0,
+    })
+    await cdp.send('Page.reload', { ignoreCache: false })
+    await cdp.waitFor(
+      `document.querySelector('[data-testid="offline-bar"]') !== null && document.body.innerText.includes('迁移测试-福州-成都')`,
+      { timeout: 15000, label: 'offline shell + cached orders rendered' }
+    )
+    log('PWA offline shell + cached snapshot OK')
+    await cdp.send('Network.emulateNetworkConditions', {
+      offline: false,
+      latency: 0,
+      downloadThroughput: -1,
+      uploadThroughput: -1,
+    })
+    await cdp.evaluate(`window.dispatchEvent(new Event('online')); true`)
+    await cdp.waitFor(
+      `document.querySelector('[data-testid="offline-bar"]') === null && document.body.innerText.includes('迁移测试-福州-成都')`,
+      { timeout: 15000, label: 'online refresh clears offline state' }
+    )
+    log('PWA online recovery OK')
     log('E2E PASS')
   } finally {
     cdp?.close()

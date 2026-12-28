@@ -33,6 +33,7 @@ from app.services.ai_audit import AIAuditService
 from app.services.ai_quota import AIQuotaGuard
 from app.services.ai_policy import AIPolicyService
 from app.services.admin_audit import AdminAuditService
+from app.services.admin_sessions import AdminSessionService
 from app.services.audit_chain import AuditChainService, configure_audit_hmac_key
 from app.services.calendar_subscription import CalendarSubscriptionService
 from app.services.channel_bot import ChannelBotService, FeishuClient
@@ -595,6 +596,7 @@ def build_runtime(
     local_speech = LocalSpeechService(settings)
     calendar_subscriptions = CalendarSubscriptionService(session_factory)
     admin_audit = AdminAuditService(session_factory)
+    admin_sessions = AdminSessionService(session_factory)
 
     return Runtime(
         core=RuntimeCore(
@@ -664,5 +666,6 @@ def build_runtime(
             local_speech=local_speech,
             calendar_subscriptions=calendar_subscriptions,
             admin_audit=admin_audit,
+            admin_sessions=admin_sessions,
         ),
     )

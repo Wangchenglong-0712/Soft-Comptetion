@@ -102,6 +102,12 @@ export async function adminLogin(token, totp = '') {
   return data
 }
 
+/** 吊销当前管理员会话（服务端写 revoked_at，退出后旧令牌立即失效；网络失败由调用方忽略）。 */
+export async function adminLogout() {
+  if (!adminToken) return { revoked: false }
+  return request('/admin/logout', { method: 'POST' })
+}
+
 export function getUserCreds() {
   if (!userCreds) userCreds = readStoredCreds()
   return userCreds

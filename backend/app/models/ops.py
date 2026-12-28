@@ -30,3 +30,26 @@ class RateLimitEvent(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     bucket_key: Mapped[str] = mapped_column(String(160), nullable=False)
     ts: Mapped[float] = mapped_column(Float, nullable=False)
+
+
+class AdminSession(Base):
+    """可吊销的管理员会话（jti 与 HMAC 会话令牌绑定；退出登录立即失效）。"""
+
+    __tablename__ = "admin_sessions"
+    __table_args__ = (Index("ix_admin_sessions_expires_at", "expires_at"),)
+
+    jti: Mapped[str] = mapped_column(String(64), primary_key=True)
+    actor: Mapped[str] = mapped_column(String(64), nullable=False, default="admin")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now_utc, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class AdminTotpCounter(Base):
+    """TOTP 防重放：记录每个密钥已消费的最大时间步，拒绝同一动态码重复使用。"""
+
+    __tablename__ = "admin_totp_counters"
+
+    fingerprint: Mapped[str] = mapped_column(String(64), primary_key=True)
+    last_counter: Mapped[int] = mapped_column(Integer, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now_utc, nullable=False)

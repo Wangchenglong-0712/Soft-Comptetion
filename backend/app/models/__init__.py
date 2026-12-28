@@ -18,7 +18,7 @@ from .insight_report import InsightReport
 from .monitor_event import MonitorEvent
 from .notification_delivery import NotificationDelivery
 from .notification_event import NotificationChannelEvent
-from .ops import RateLimitEvent, RuntimeLock
+from .ops import AdminSession, AdminTotpCounter, RateLimitEvent, RuntimeLock
 from .order_diagnostic import OrderPollDiagnostic
 from .order_scheduler_state import OrderSchedulerState
 from .price_snapshot import FlightPriceSnapshot
@@ -48,6 +48,8 @@ __all__ = [
     "NotificationChannelEvent",
     "RuntimeLock",
     "RateLimitEvent",
+    "AdminSession",
+    "AdminTotpCounter",
     "DecisionCard",
     "DeferredEvent",
     "Receipt",

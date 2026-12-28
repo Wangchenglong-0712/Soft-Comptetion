@@ -6,10 +6,12 @@ from datetime import datetime, timedelta
 
 from app.metrics import normalize_path
 from app.models import (
+    AdminSession,
     FlightOfferSnapshot,
     FlightPollLog,
     FlightPriceSnapshot,
     NotificationDelivery,
+    RateLimitEvent,
 )
 from app.services.rate_limit import RateLimiter
 from app.services.retention import prune_old_data
@@ -249,11 +251,25 @@ def test_retention_prune_dry_run_then_delete(session_factory):
                     updated_at=old,
                     created_at=old,
                 ),
+                RateLimitEvent(bucket_key="old-bucket", ts=now.timestamp() - 100 * 86400),
+                RateLimitEvent(bucket_key="fresh-bucket", ts=now.timestamp() - 10 * 86400),
+                AdminSession(
+                    jti="old-session",
+                    actor="admin",
+                    created_at=old,
+                    expires_at=old + timedelta(hours=12),
+                ),
+                AdminSession(
+                    jti="fresh-session",
+                    actor="admin",
+                    created_at=fresh,
+                    expires_at=fresh + timedelta(hours=12),
+                ),
             ]
         )
     dry = prune_old_data(session_factory, days=90, dry_run=True, now_fn=lambda: now)
     assert dry["dry_run"] is True
-    assert dry["total"] == 4
+    assert dry["total"] == 6
     assert dry["deleted"] == {
         "flight_poll_logs": 1,
         "flight_price_snapshots": 1,
@@ -262,12 +278,14 @@ def test_retention_prune_dry_run_then_delete(session_factory):
         "notification_channel_events": 0,
         "notification_deliveries": 1,
         "monitor_events": 0,
+        "rate_limit_events": 1,
+        "admin_sessions": 1,
     }
     # dry-run 不删除
-    assert prune_old_data(session_factory, days=90, dry_run=True, now_fn=lambda: now)["total"] == 4
+    assert prune_old_data(session_factory, days=90, dry_run=True, now_fn=lambda: now)["total"] == 6
 
     actual = prune_old_data(session_factory, days=90, dry_run=False, now_fn=lambda: now)
-    assert actual["total"] == 4
+    assert actual["total"] == 6
     with session_factory() as session:
         assert len(session.query(FlightPollLog).all()) == 1
         assert len(session.query(FlightPriceSnapshot).all()) == 1
@@ -275,3 +293,5 @@ def test_retention_prune_dry_run_then_delete(session_factory):
         # 未发送的 pending outbox 不会被清理
         remaining = session.query(NotificationDelivery).all()
         assert len(remaining) == 1 and remaining[0].status == "pending"
+        assert [row.bucket_key for row in session.query(RateLimitEvent).all()] == ["fresh-bucket"]
+        assert [row.jti for row in session.query(AdminSession).all()] == ["fresh-session"]

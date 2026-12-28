@@ -86,6 +86,7 @@ class RuntimePlatform:
     local_speech: Any
     calendar_subscriptions: Any
     admin_audit: Any
+    admin_sessions: Any
 
 
 __all__ = [

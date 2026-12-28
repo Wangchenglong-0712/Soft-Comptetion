@@ -531,6 +531,39 @@ def _revert_order_scheduler_states(conn: Connection) -> None:
     _drop_table_if_exists(conn, "order_scheduler_states")
 
 
+def _migrate_admin_sessions(conn: Connection) -> None:
+    """0023：可吊销管理员会话 + TOTP 防重放计数（新库已由模型建表，幂等）。"""
+    conn.execute(
+        text(
+            "CREATE TABLE IF NOT EXISTS admin_sessions ("
+            "jti VARCHAR(64) PRIMARY KEY, "
+            "actor VARCHAR(64) NOT NULL, "
+            "created_at DATETIME NOT NULL, "
+            "expires_at DATETIME NOT NULL, "
+            "revoked_at DATETIME)"
+        )
+    )
+    conn.execute(
+        text(
+            "CREATE INDEX IF NOT EXISTS ix_admin_sessions_expires_at "
+            "ON admin_sessions (expires_at)"
+        )
+    )
+    conn.execute(
+        text(
+            "CREATE TABLE IF NOT EXISTS admin_totp_counters ("
+            "fingerprint VARCHAR(64) PRIMARY KEY, "
+            "last_counter INTEGER NOT NULL, "
+            "updated_at DATETIME NOT NULL)"
+        )
+    )
+
+
+def _revert_admin_sessions(conn: Connection) -> None:
+    _drop_table_if_exists(conn, "admin_sessions")
+    _drop_table_if_exists(conn, "admin_totp_counters")
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(version=BASELINE_VERSION, name="baseline schema managed by SQLAlchemy models"),
     Migration(
@@ -658,6 +691,12 @@ MIGRATIONS: tuple[Migration, ...] = (
         name="persisted per-order real-flight poll schedule state",
         apply=_migrate_order_scheduler_states,
         revert=_revert_order_scheduler_states,
+    ),
+    Migration(
+        version="0023_admin_sessions",
+        name="revocable admin sessions and TOTP replay counters",
+        apply=_migrate_admin_sessions,
+        revert=_revert_admin_sessions,
     ),
 )
 

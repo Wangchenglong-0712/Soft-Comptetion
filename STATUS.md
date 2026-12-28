@@ -1,8 +1,17 @@
 # 望航 WingWatch — 当前状态与验收记录
 
-> 最近更新：2026-12-28。`VERSION` 为单一版本来源（当前 `4.8.0`）。
+> 最近更新：2026-12-28。`VERSION` 为单一版本来源（当前 `4.9.0`）。
 
-## 1. 本轮已落实的审阅改进
+## 0. v4.9 最终加固（2026-12-28）
+
+- **可吊销管理员会话（迁移 `0023_admin_sessions`）**：`admin_sessions` 表持久化会话 jti/actor/过期/吊销时间；`POST /api/admin/session` 登录落库，`POST /api/admin/logout` 立即吊销（旧令牌访问 HTTP/WS 均 401）；合法 HMAC 签名但未落库/已吊销的令牌不可用；管理端退出调用 `adminLogout()`；`token_is_admin`/`require_admin`/`get_auth` 统一走 `resolve_admin_actor`。
+- **TOTP 防重放**：`admin_totp_counters` 记录每密钥指纹已消费最大时间步；新增 `match_totp_counter`/`totp_secret_fingerprint`/`AdminSessionService.consume_totp`；登录与 `X-Admin-Token`+`X-Admin-TOTP` 直连均拒绝重放/旧时间步，错误口令不消费动态码。
+- **PWA 离线应用壳 + 离线只读快照**：`frontend/public/sw.js` 使用版本化缓存 `ww-shell-4.9`（导航网络优先回退缓存、`/assets/*` 缓存优先、`/api`/`/ws`/`/metrics`/`sw.js` 永不缓存；保留分享目标与 Web Push）；新增 `frontend/src/utils/offlineSnapshot.js`（按身份绑定、14 天过期、80 条/350KB 上限、损坏/异常降级）并在 `UserView` 接入断网离线条与恢复网络自动刷新；切换身份/删除时清除旧快照；E2E 覆盖断网重载与在线恢复。
+- **保留期补齐**：`prune_old_data` 新增清理 `rate_limit_events`（数据库限流旧桶）与过期 `admin_sessions`，更新保留期断言与结果计数。
+- **文档/版本统一**：`VERSION`/Android/包版本升级至 `4.9.0`（Android `versionCode=3`）；清理 README/环境说明/计划书/一页纸/工程化说明中的旧测试计数与“当前最新 0021”陈旧表述，`check_docs.py` 增加 `0023` 与新能力词校验并拒绝陈旧迁移最新表述。
+- **验证证据**：新增 `backend/tests/test_admin_sessions.py`（5 项）、`frontend/tests/offline-snapshot.test.mjs`（3 项）；后端 **657 passed / 84 测试文件**，前端 **45 passed**，覆盖率门禁 ≥80%，浏览器 E2E 覆盖管理端退出吊销与 PWA 离线/在线恢复（详见下方验证记录）。
+
+## 1. 本轮已落实的审阅改进（v4.8 及之前）
 
 - **质量门禁可重复通过**：演示/测试日期不再硬编码 `2026-12-26` / `2027-02-14`，改为按当前上海日期派生；WebSocket 测试接收加 5s 超时，避免回归时阻塞整个测试进程。
 - **PWA 静态资源**：单端口模式挂载 `dist` 根目录全部静态文件（含 PNG 图标 / Apple touch icon / Service Worker），缺失静态资源返回 404 而不是 `index.html`。
@@ -20,7 +29,7 @@
 - **AI 透明账本**：用户端「我的数据」新增 AI 行为账本（用途/模式/时间/摘要/统计）并可手动刷新。
 - **移动端减负**：顶部入口收拢为“AI 助手 / 我的 / 更多”；新建委托高级偏好/有效期/通知折叠；订单卡片主操作仅保留查看/改单/取消（其余收进“更多工具”）；关键按钮触控热区增大。
 - **Android 工程化**：新增 JVM 单元测试（支付金额校验 + URL/HTTPS 策略）、CI Android Job；发布包默认禁止明文流量（仅 localhost/模拟器回环允许 HTTP），公网 HTTP 在地址解析与网络层均被拒绝；通知点击深链。
-- **版本/配置口径**：`VERSION` 单一来源并在文档门禁校验；`pyproject.toml` 补 `cryptography` 与测试可选依赖；`.env.example` 补 `DATABASE_URL` / DeepSeek / 限流字段；Android 默认 `4.8.0` / `versionCode=2`。
+- **版本/配置口径**：`VERSION` 单一来源并在文档门禁校验；`pyproject.toml` 补 `cryptography` 与测试可选依赖；`.env.example` 补 `DATABASE_URL` / DeepSeek / 限流字段；Android 默认 `4.9.0` / `versionCode=3`。
 - **AI 审计统计缓存**：`AIAuditService.stats()` 增加短 TTL 缓存并在写入/采纳/删除时失效，降低 `/metrics` 重复抓取开销。
 - **LLM 客户端退避重试**：DeepSeek/Vision 客户端对网络抖动与 408/429/5xx 做有限次 jitter 退避重试（`DEEPSEEK_MAX_RETRIES` / `DEEPSEEK_BACKOFF_SECONDS`），4xx 鉴权/参数错误立即失败。
 - **SQLite 外键**：连接初始化启用 `PRAGMA foreign_keys=ON`。
@@ -41,8 +50,8 @@
 powershell -ExecutionPolicy Bypass -File scripts\quality.ps1
 ```
 
-- 后端：`pytest` 全量（当前 652 项）+ 覆盖率门禁（≥80%）。
-- 前端：lint、42 项 Node 单测、构建、E2E。
+- 后端：`pytest` 全量（当前 657 项 / 84 个测试文件，含新增 `test_admin_sessions.py`）+ 覆盖率门禁（≥80%）；文档一致性、密钥扫描、备份恢复演练、离线 AI 评测 61/61。
+- 前端：lint（含 `public/sw.js` 语法检查）、45 项 Node 单测（含 `offline-snapshot.test.mjs`）、构建、E2E（新增管理端退出后旧会话令牌 401、PWA 断网重载离线壳/快照、恢复网络自动刷新）。
 - Android：在 ASCII 临时目录执行 Gradle `testDebugUnitTest`（4 项逻辑单测），CI 已加入对应 Job。
 - 安全/配置：密钥扫描、文档一致性（含版本一致性）、备份恢复演练、离线 AI 评测 61/61。
 - 回测脚本：`python -X utf8 scripts/forecast_backtest_report.py --history-days 30`；仓库自带演示库无真实用户历史样本时返回 0 条，不应据此宣称预测准确率。

@@ -37,9 +37,28 @@ class AuthContext:
     actor: str | None = None
 
 
+def resolve_admin_actor(rt: Runtime, token: str | None, totp: str | None = None) -> str | None:
+    """解析管理员身份：v1 会话令牌走数据库吊销校验，其余走口令/具名令牌 + TOTP 防重放。"""
+    raw = str(token or "").strip()
+    if raw.startswith("v1."):
+        return rt.admin_sessions.verify(rt.settings, raw)
+    actor = admin_actor_for_token(rt.settings, raw or None, totp)
+    if actor is None:
+        return None
+    if rt.settings.admin_totp_configured:
+        ok, _ = rt.admin_sessions.consume_totp(
+            str(rt.settings.admin_totp_secret),
+            totp,
+            window=rt.settings.admin_totp_window,
+        )
+        if not ok:
+            return None
+    return actor
+
+
 def token_is_admin(rt: Runtime, token: str | None, totp: str | None = None) -> bool:
     """管理员凭证校验：支持会话令牌、主管理员口令或具名管理员令牌（配置 TOTP 后需动态码）。"""
-    return admin_actor_for_token(rt.settings, token, totp) is not None
+    return resolve_admin_actor(rt, token, totp) is not None
 
 
 def register_auth_failure(
@@ -92,7 +111,7 @@ def get_auth(
 ) -> AuthContext:
     """解析调用方身份：管理员口令（+可选 TOTP）优先，其次用户 ID+口令；失败尝试独立限流。"""
     if x_admin_token:
-        actor = admin_actor_for_token(rt.settings, x_admin_token, x_admin_totp)
+        actor = resolve_admin_actor(rt, x_admin_token, x_admin_totp)
         if actor is not None:
             request.state.admin_actor = actor
             return AuthContext(is_admin=True, authenticated=True, actor=actor)
@@ -160,7 +179,7 @@ def require_admin(
     x_admin_totp: str | None = Header(default=None, alias="X-Admin-TOTP"),
 ) -> None:
     """管理员专用接口的依赖：口令/TOTP 不对直接 401；连续失败按 IP + 全局双限流 429。"""
-    actor = admin_actor_for_token(rt.settings, x_admin_token, x_admin_totp)
+    actor = resolve_admin_actor(rt, x_admin_token, x_admin_totp)
     if actor is None:
         if x_admin_token:
             _raise_if_auth_locked(rt, request, admin=True)

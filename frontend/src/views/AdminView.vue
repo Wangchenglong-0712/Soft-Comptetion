@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
-import { adminLogin, api, getAdminToken, setAdminToken } from '../api'
+import { adminLogin, adminLogout, api, getAdminToken, setAdminToken } from '../api'
 import { closeWS, connectWS, onWSMessage, onWSStatus } from '../ws'
 import StatusBadge from '../components/StatusBadge.vue'
 import AdminOrderCard from '../components/AdminOrderCard.vue'
@@ -409,7 +409,12 @@ async function submitLogin() {
   }
 }
 
-function logout() {
+async function logout() {
+  try {
+    await adminLogout()
+  } catch {
+    /* 离线/网络失败仍清理本地登录态；服务端会话自然过期 */
+  }
   closeWS()
   setAdminToken('')
   try {

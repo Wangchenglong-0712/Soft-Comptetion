@@ -10,12 +10,13 @@ from __future__ import annotations
 
 import logging
 import threading
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import sessionmaker
 
 from app.models import (
+    AdminSession,
     DecisionCard,
     FlightOfferSnapshot,
     FlightPollLog,
@@ -24,6 +25,7 @@ from app.models import (
     NotificationChannelEvent,
     NotificationDelivery,
     OrderPollDiagnostic,
+    RateLimitEvent,
 )
 from app.services.backup import sqlite_file_path
 from app.services.clock import now_utc
@@ -108,6 +110,39 @@ def prune_old_data(
             session.execute(
                 delete(MonitorEvent)
                 .where(*event_conditions)
+                .execution_options(synchronize_session=False)
+            )
+        # 数据库后端限流事件（ts 为 epoch 秒）：按保留期清理所有过期桶
+        cutoff_ts = cutoff.replace(tzinfo=timezone.utc).timestamp()
+        rate_limit_count = int(
+            session.scalar(
+                select(func.count())
+                .select_from(RateLimitEvent)
+                .where(RateLimitEvent.ts < cutoff_ts)
+            )
+            or 0
+        )
+        result["deleted"]["rate_limit_events"] = rate_limit_count
+        if not dry_run and rate_limit_count:
+            session.execute(
+                delete(RateLimitEvent)
+                .where(RateLimitEvent.ts < cutoff_ts)
+                .execution_options(synchronize_session=False)
+            )
+        # 过期/已吊销较久的管理员会话（含 jti 记录）按保留期清理
+        admin_session_count = int(
+            session.scalar(
+                select(func.count())
+                .select_from(AdminSession)
+                .where(AdminSession.expires_at < cutoff)
+            )
+            or 0
+        )
+        result["deleted"]["admin_sessions"] = admin_session_count
+        if not dry_run and admin_session_count:
+            session.execute(
+                delete(AdminSession)
+                .where(AdminSession.expires_at < cutoff)
                 .execution_options(synchronize_session=False)
             )
     result["total"] = sum(result["deleted"].values())

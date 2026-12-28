@@ -11,8 +11,8 @@ android {
         applicationId = "com.wingwatch.app"
         minSdk = 24
         targetSdk = 36
-        versionCode = (providers.gradleProperty("versionCode").orNull ?: "2").toInt()
-        versionName = providers.gradleProperty("versionName").orNull ?: "4.8.0"
+        versionCode = (providers.gradleProperty("versionCode").orNull ?: "3").toInt()
+        versionName = providers.gradleProperty("versionName").orNull ?: "4.9.0"
         // 服务器部署的默认后端地址（如 https://wingwatch.example.com）；构建时用 -ServerUrl 注入，留空则首次打开时手动填写或使用本机/局域网演示自动发现。
         val defaultServerUrl = (providers.gradleProperty("wingwatch.serverUrl").orNull ?: "").trim()
         val escapedServerUrl = defaultServerUrl.replace("\\", "\\\\").replace("\"", "\\\"")

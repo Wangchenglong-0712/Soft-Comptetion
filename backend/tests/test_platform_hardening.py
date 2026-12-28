@@ -130,13 +130,21 @@ def test_admin_session_token_and_totp_login_flow(session_factory):
         assert client.get("/api/orders", headers={"X-Admin-Token": session_token}).status_code == 200
         # 原始管理员口令不带动态码仍被拒绝
         assert client.get("/api/orders", headers={"X-Admin-Token": "strong-admin-token"}).status_code == 401
-        # 直接口令 + 当前动态码也可用
+        # 直接口令 + 已消费过的同一动态码 → 401（防重放）
+        assert (
+            client.get(
+                "/api/orders",
+                headers={"X-Admin-Token": "strong-admin-token", "X-Admin-TOTP": code},
+            ).status_code
+            == 401
+        )
+        # 下一个时间步的新动态码仍在 ±1 窗口内，可直连一次
         assert (
             client.get(
                 "/api/orders",
                 headers={
                     "X-Admin-Token": "strong-admin-token",
-                    "X-Admin-TOTP": totp_code(secret),
+                    "X-Admin-TOTP": totp_code(secret, for_time=time.time() + 30),
                 },
             ).status_code
             == 200
@@ -369,6 +377,7 @@ def test_migration_rollback_roundtrip(tmp_path):
         assert current_schema_version(engine) == LATEST_VERSION
         rolled = rollback_migrations(engine, "0014_user_ai_settings")
         assert rolled == [
+            "0023_admin_sessions",
             "0022_order_scheduler_states",
             "0021_notification_channel_events",
             "0020_admin_action_logs",
@@ -380,6 +389,8 @@ def test_migration_rollback_roundtrip(tmp_path):
         ]
         inspector = inspect(engine)
         assert "daily_briefs" not in inspector.get_table_names()
+        assert "admin_sessions" not in inspector.get_table_names()
+        assert "admin_totp_counters" not in inspector.get_table_names()
         assert "order_scheduler_states" not in inspector.get_table_names()
         assert "notification_channel_events" not in inspector.get_table_names()
         assert "admin_action_logs" not in inspector.get_table_names()

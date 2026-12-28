@@ -28,6 +28,13 @@ import { useDataCenter } from '../composables/useDataCenter'
 import { useUserOrderActions } from '../composables/useUserOrderActions'
 import { buildOfflineDraft } from '../utils/offlineDraft'
 import {
+  clearOfflineSnapshot,
+  formatSnapshotAge,
+  isNetworkError,
+  loadOfflineSnapshot,
+  saveOfflineSnapshot,
+} from '../utils/offlineSnapshot'
+import {
   AIRLINE_OPTIONS,
   CABIN_OPTIONS,
   CITY_OPTIONS,
@@ -58,6 +65,7 @@ let offIdentity = null
 let identitySocketKey = ''
 let pollTimer = null
 let offVisibility = null
+let offOnline = null
 
 // 用户端身份：首次打开自动匿名注册（user_id + user_secret 存 localStorage），
 // 只看/只操作自己的委托与决策卡；不需要管理员口令，也不需要登录
@@ -241,6 +249,33 @@ const createForm = reactive(emptyCreateForm())
 const serviceStatus = ref(null)
 const dailyBrief = ref(null)
 const dailyBriefBusy = ref(false)
+// 离线只读缓存：断网/服务不可达时展示上次成功同步的数据（服务恢复后自动刷新）
+const offlineMode = ref(false)
+const offlineSnapshot = ref(null)
+const offlineAgeText = computed(() =>
+  offlineSnapshot.value ? formatSnapshotAge(offlineSnapshot.value.ageMs) : ''
+)
+
+function persistOfflineSnapshot() {
+  if (!userId.value) return
+  saveOfflineSnapshot({
+    userId: userId.value,
+    orders: orders.value,
+    cards: cards.value,
+    brief: dailyBrief.value,
+  })
+}
+
+function restoreOfflineSnapshot() {
+  const snapshot = loadOfflineSnapshot(userId.value)
+  if (!snapshot) return false
+  orders.value = snapshot.orders
+  cards.value = snapshot.cards
+  if (snapshot.brief) dailyBrief.value = snapshot.brief
+  offlineMode.value = true
+  offlineSnapshot.value = snapshot
+  return true
+}
 
 async function loadServiceStatus() {
   try {
@@ -532,11 +567,16 @@ async function refresh() {
     const [o, c] = await Promise.all([api.listOrders(userId.value), api.listCards(userId.value)])
     orders.value = o.orders
     cards.value = c.cards
+    offlineMode.value = false
+    offlineSnapshot.value = null
+    persistOfflineSnapshot()
     prefetchReminders(o.orders)
     loadDailyBrief()
     if (expandedOrder.value) await loadReceipts(expandedOrder.value)
     if (expandedTrend.value) await loadTrend(expandedTrend.value)
-  } catch {
+  } catch (e) {
+    // 仅网络不可达时回退离线快照；服务端 4xx/5xx 仍保留旧数据等待重试
+    if (isNetworkError(e) && restoreOfflineSnapshot()) return
     /* 网络抖动时保留旧数据；WS 重连/轮询会再次刷新 */
   }
 }
@@ -900,6 +940,9 @@ function onGlobalKeydown(event) {
 
 function resetIdentityViewState(nextUserId) {
   userId.value = nextUserId
+  orders.value = []
+  cards.value = []
+  dailyBrief.value = null
   receiptsByOrder.value = {}
   auditByOrder.value = {}
   remindersByOrder.value = {}
@@ -1460,6 +1503,7 @@ async function loadDailyBrief() {
   try {
     const res = await api.dailyBrief()
     dailyBrief.value = (res && res.brief) || null
+    if (!offlineMode.value) persistOfflineSnapshot()
   } catch {
     /* 简报为增强能力，失败静默 */
   }
@@ -2415,8 +2459,14 @@ async function handleSharedPayload() {
 function applyIdentity(creds, { announce = false } = {}) {
   if (!creds || !creds.userId) return
   const changed = Boolean(userId.value && userId.value !== creds.userId)
+  if (changed) {
+    // 切换身份时清除旧身份离线快照，避免共享设备泄露上一身份数据
+    clearOfflineSnapshot()
+    offlineMode.value = false
+    offlineSnapshot.value = null
+    resetIdentityViewState(creds.userId)
+  }
   userId.value = creds.userId
-  if (changed) resetIdentityViewState(creds.userId)
   const socketKey = `${creds.userId}:${creds.userSecret || ''}`
   if (identitySocketKey !== socketKey) {
     identitySocketKey = socketKey
@@ -2577,6 +2627,10 @@ onMounted(async () => {
     if (document.visibilityState === 'visible') refresh()
   }
   document.addEventListener('visibilitychange', offVisibility)
+  offOnline = () => {
+    if (offlineMode.value) refresh()
+  }
+  window.addEventListener('online', offOnline)
 
   await refresh()
 
@@ -2612,6 +2666,7 @@ onUnmounted(() => {
   offIdentity?.()
   if (pollTimer) clearInterval(pollTimer)
   if (offVisibility) document.removeEventListener('visibilitychange', offVisibility)
+  if (offOnline) window.removeEventListener('online', offOnline)
 })
 </script>
 
@@ -2650,6 +2705,11 @@ onUnmounted(() => {
         <span class="conn"><i class="dot" :class="{ on: wsOk }" />{{ wsOk ? '在线' : '连接中' }}</span>
       </div>
     </header>
+
+    <div v-if="offlineMode" class="offline-bar" role="status" data-testid="offline-bar">
+      <span>当前离线 · 正在显示 {{ offlineAgeText }}同步的只读缓存；联网后会自动刷新</span>
+      <button class="notify-btn" @click="refresh">重试</button>
+    </div>
 
     <div v-if="notifyPerm !== 'granted'" class="notify-bar" :class="notifyPerm">
       <span v-if="notifyPerm === 'default'">开启系统通知，蹲到票第一时间弹给你</span>

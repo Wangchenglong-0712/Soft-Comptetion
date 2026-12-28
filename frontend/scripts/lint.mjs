@@ -56,6 +56,7 @@ function main() {
       ...walk(SRC, ['.js', '.mjs', '.vue']),
       ...walk(path.join(ROOT, 'scripts'), ['.js', '.mjs']),
       ...walk(path.join(ROOT, 'tests'), ['.js', '.mjs']),
+      ...walk(path.join(ROOT, 'public'), ['.js']),
     ]
     for (const file of codeFiles) {
       const source = readFileSync(file, 'utf8')

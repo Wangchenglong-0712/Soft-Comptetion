@@ -46,13 +46,17 @@ def _session_signing_key(settings) -> bytes:
 
 
 def create_admin_session_token(
-    settings, *, ttl_seconds: int = 12 * 3600, now: float | None = None
+    settings,
+    *,
+    ttl_seconds: int = 12 * 3600,
+    now: float | None = None,
+    nonce: str | None = None,
 ) -> str:
     """签发短时管理员会话令牌（登录校验口令+TOTP 后使用；口令/TOTP 变更即全部失效）。"""
     issued_at = time.time() if now is None else float(now)
     expires_at = int(issued_at + max(60, int(ttl_seconds)))
-    nonce = secrets.token_hex(8)
-    message = f"v1.{expires_at}.{nonce}"
+    session_nonce = nonce or secrets.token_hex(8)
+    message = f"v1.{expires_at}.{session_nonce}"
     signature = hmac.new(
         _session_signing_key(settings), message.encode("utf-8"), hashlib.sha256
     ).hexdigest()[:40]
@@ -80,6 +84,41 @@ def verify_admin_session_token(
     return hmac.compare_digest(signature, expected)
 
 
+def match_totp_counter(
+    secret: str,
+    code: str | None,
+    *,
+    window: int = 1,
+    for_time: float | None = None,
+    period: int = TOTP_PERIOD_SECONDS,
+) -> int | None:
+    """返回匹配的 TOTP 时间步计数；缺失/格式错误/不匹配返回 None（用于防重放）。"""
+    normalized_secret = normalize_totp_secret(secret)
+    candidate = str(code or "").strip().replace(" ", "")
+    if not normalized_secret or len(candidate) != TOTP_DIGITS or not candidate.isdigit():
+        return None
+    now = time.time() if for_time is None else float(for_time)
+    counter = int(now // max(1, int(period)))
+    for offset in range(-max(0, int(window)), max(0, int(window)) + 1):
+        step = counter + offset
+        expected = totp_code(
+            normalized_secret,
+            for_time=step * period,
+            period=period,
+        )
+        if hmac.compare_digest(candidate, expected):
+            return step
+    return None
+
+
+def totp_secret_fingerprint(secret: str) -> str:
+    """TOTP 密钥指纹（仅用于防重放计数键，不暴露密钥本身）。"""
+    normalized = normalize_totp_secret(secret)
+    if not normalized:
+        return ""
+    return hashlib.sha256(f"wingwatch-totp|{normalized}".encode("utf-8")).hexdigest()[:32]
+
+
 def verify_totp(
     secret: str,
     code: str | None,
@@ -89,20 +128,16 @@ def verify_totp(
     period: int = TOTP_PERIOD_SECONDS,
 ) -> bool:
     """校验 6 位 TOTP（允许 ±window 个时间步漂移）；缺失/格式错误返回 False。"""
-    normalized_secret = normalize_totp_secret(secret)
-    candidate = str(code or "").strip().replace(" ", "")
-    if not normalized_secret or len(candidate) != TOTP_DIGITS or not candidate.isdigit():
-        return False
-    now = time.time() if for_time is None else float(for_time)
-    for offset in range(-max(0, int(window)), max(0, int(window)) + 1):
-        expected = totp_code(
-            normalized_secret,
-            for_time=now + offset * period,
+    return (
+        match_totp_counter(
+            secret,
+            code,
+            window=window,
+            for_time=for_time,
             period=period,
         )
-        if hmac.compare_digest(candidate, expected):
-            return True
-    return False
+        is not None
+    )
 
 
 def parse_admin_operators(raw: str | None) -> dict[str, str]:
@@ -156,8 +191,10 @@ __all__ = [
     "admin_actor_for_token",
     "create_admin_session_token",
     "generate_totp_secret",
+    "match_totp_counter",
     "parse_admin_operators",
     "totp_code",
+    "totp_secret_fingerprint",
     "verify_admin_session_token",
     "verify_totp",
 ]

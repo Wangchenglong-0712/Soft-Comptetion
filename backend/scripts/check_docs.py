@@ -44,36 +44,42 @@ REQUIRED_TERMS: dict[str, list[str]] = {
         "AI_DAILY_CLOUD_CALL_LIMIT", "支付回执", "未命中诊断", "通知通道自检",
         "webcal", "ADMIN_OPERATOR_TOKENS", "Docker", "notification_channel_events",
         "export_ai_feedback", "audit_python_deps", "useDataCenter",
+        "admin_sessions", "ww-shell-4.9", "rate_limit_events", "0023_admin_sessions",
     ],
     "环境说明.txt": [
         "Web Push", "TOTP", "REQUIRE_HTTPS", "anchor_audit_chain", "backup_drill",
         "eval_ai", "回滚", "多品类", "AI_DAILY_CLOUD_CALL_LIMIT",
         "NOTIFY_WECOM_WEBHOOK_URL", "ADMIN_OPERATOR_TOKENS", "webcal",
-        "0021_notification_channel_events", "export_ai_feedback", "audit_python_deps",
+        "0021_notification_channel_events", "0023_admin_sessions", "export_ai_feedback",
+        "audit_python_deps", "admin_sessions", "ww-shell-4.9", "rate_limit_events",
     ],
     "项目计划书.md": [
-        "第二十一章", "第二十二章", "Web Push", "TOTP", "锚点", "回滚", "多品类",
+        "第二十一章", "第二十二章", "第二十四章", "Web Push", "TOTP", "锚点", "回滚", "多品类",
         "AI 离线评测", "未命中诊断", "webcal", "ADMIN_OPERATOR_TOKENS", "ww-ai-eval-v3",
         "last_event", "export_ai_feedback", "audit_python_deps", "useDataCenter",
+        "admin_sessions", "ww-shell-4.9", "rate_limit_events", "0023_admin_sessions",
     ],
     "工程化说明.md": [
         "Web Push", "离线锚点", "回滚", "文档一致性", "TOTP", "备份恢复演练",
         "check_secrets", "未命中诊断", "webcal", "12 步", "OSV",
         "notification_channel_events", "export_ai_feedback", "useDataCenter",
+        "admin_sessions", "offlineSnapshot", "rate_limit_events", "0023_admin_sessions",
     ],
     "演示与验收.md": [
         "Web Push", "多品类", "恢复码", "支付回执", "eval_ai", "backup_drill",
         "未命中诊断", "通知通道自检", "系统日历订阅", "export_ai_feedback",
-        "audit_python_deps",
+        "audit_python_deps", "离线条", "admin/logout", "ww-shell-4.9",
     ],
     "隐私说明.md": [
         "Web Push", "恢复码", "会话令牌", "锚点", "延迟事件",
         "未命中诊断", "日历只读订阅", "admin_action_logs",
         "notification_channel_events", "export_ai_feedback",
+        "ww_offline_snapshot_v1", "admin_sessions", "admin_totp_counters",
     ],
     "一页纸介绍.md": [
         "Web Push", "TOTP", "锚点", "多品类", "回滚", "离线 AI 评测",
-        "v4.6", "v4.7", "未命中诊断", "webcal", "0021_notification_channel_events",
+        "v4.6", "v4.7", "v4.9", "未命中诊断", "webcal", "0021_notification_channel_events",
+        "0023_admin_sessions", "admin_sessions", "ww-shell-4.9",
     ],
     "智能体架构.md": [
         "AI_DAILY_CLOUD_CALL_LIMIT", "eval_ai", "离线评测", "护栏",
@@ -251,10 +257,21 @@ def run_checks() -> list[str]:
         "0020_admin_action_logs",
         "0021_notification_channel_events",
         "0022_order_scheduler_states",
+        "0023_admin_sessions",
     ):
         for name in ("README.md", "环境说明.txt", "工程化说明.md", "项目计划书.md"):
             if version not in texts.get(name, ""):
                 errors.append(f"{name}: 未记录新迁移 {version}")
+    # 拒绝陈旧的“当前最新迁移”口径与旧测试基线残留
+    latest_patterns = [
+        r"当前最新\s*`?0021_notification_channel_events`?",
+        r"当前最新\s*`?0022_order_scheduler_states`?",
+        r"迁移最新\s*仍?为\s*`?0021_notification_channel_events`?",
+    ]
+    for name, text in texts.items():
+        for pattern in latest_patterns:
+            if re.search(pattern, text):
+                errors.append(f"{name}: 存在陈旧迁移最新口径（{pattern}）")
     # 版本单一来源：根目录 VERSION 必须与后端包、前端 package.json、Android 默认版本一致
     version_file = REPO_ROOT / "VERSION"
     if not version_file.exists():
