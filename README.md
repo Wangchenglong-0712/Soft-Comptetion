@@ -11,6 +11,8 @@
 |---|---|
 | ![管理员看板](docs/images/admin-dashboard.png) | ![手机决策卡](docs/images/mobile-demo-card.png) |
 
+> **v4.11 · AI 主理值守（迁移 `0025_ai_watch_director`）**：把 AI 从「被叫才答」升级为「事件驱动的常驻主理」——**AI 值守回合**在巡检/命中/定时事件后判断静默观察、主动提醒或生成策略建议并写入可核对的「AI 值守日志」；**AI 策略师**把目标变成「主策略 + 放宽阶梯 + 备选对比」（历史 What-if 估算，采纳需确认）；**AI 购买顾问**在命中时刻给出时机判断、风险与历史备选；每日 **AI 值守站会**升级为可对话（改单只出待确认方案）；**每周等待复盘**汇总未命中主因、确认率、实付、AI 值守与可采纳偏好观察；**AI 分级授权**（委托字段 `ai_autonomy=advise|assist`）下，**AI 可逆小代办**仅在 `assist` 档位自动整理备选摘要、写搭子消息草稿、付款后补充清单项，每件均写回执、可一键撤销；AI 仍不自动改单/确认决策卡/付款/发消息。Android 与 PWA/管理端同步支持。
+
 ## 一分钟了解
 
 | 维度 | 已实现能力 |
@@ -151,7 +153,7 @@ C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\load_probe.py --base-url htt
 C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\load_probe.py --base-url http://127.0.0.1:8000 --duration-seconds 259200 --concurrency 10 --output data\soak_72h.json
 ```
 
-- **测试基线**：后端 **670 项**零网络 pytest（86 个测试文件；LLM/天气/Webhook/公开数据源全 MockTransport，业务库全内存 SQLite）+ 前端 **50 项** Node 单元测试（含核心组件 SSR 渲染测试）+ 浏览器 E2E（管理员登录/真实委托详情/搜索/通知队列/**退出管理后旧会话令牌 401**、用户迁移/恢复码轮换/智能体/**手机视口真实用户 Pareto 备选/仅本地 AI 开关/Web Push 入口/旧 `/demo` 链接回退 `/u`**/**PWA 断网重载离线应用壳与离线只读快照/恢复网络自动刷新**）。行覆盖率门禁：后端 app ≥ 80%，前端 utils ≥ 80%；v4.9 新增后端管理员会话/TOTP 防重放 5 项与前端离线快照 3 项测试。
+- **测试基线**：后端 **684 项**零网络 pytest（88 个测试文件；LLM/天气/Webhook/公开数据源全 MockTransport，业务库全内存 SQLite）+ 前端 **54 项** Node 单元测试（含核心组件 SSR 渲染测试）+ 浏览器 E2E（管理员登录/真实委托详情/搜索/通知队列/**退出管理后旧会话令牌 401**、用户迁移/恢复码轮换/智能体/**手机视口真实用户 Pareto 备选/仅本地 AI 开关/Web Push 入口/旧 `/demo` 链接回退 `/u`**/**PWA 断网重载离线应用壳与离线只读快照/恢复网络自动刷新**）。行覆盖率门禁：后端 app ≥ 80%，前端 utils ≥ 80%；v4.9 新增后端管理员会话/TOTP 防重放 5 项与前端离线快照 3 项测试。
 - **公开数据源回归**：`backend/tests/test_public_data.py` 覆盖各免 Key 客户端解析/缓存/TTL/失败降级/双源回退/路径与坐标校验、统一情报聚合、API 权限与率限、行程规划/决策卡/出行提醒集成及机场参考数据同步脚本；真实网络探活由管理员按需调用 `/api/intel/*`（不纳入 CI 零网络测试）。
 - **AI 实效与真实快照回测**：守候日报云端叙述的数字事实护栏支持千分位/小数/全角数字规范化并补齐完整事实载荷（有效期、待付款数量、委托总数等），降低格式差异导致的误降级；被拒绝时在 AI 审计记录 `unexpected_numbers` 便于排查。新增只读脚本 `scripts/forecast_backtest_report.py`，基于真实 SQLite 价格快照汇总 walk-forward 回测（方向准确率/MAE/MAPE/Brier/校准分箱），样本不足的委托单独计数且不进入加权指标；AI 能力分层、评测口径与不宣称边界见 [`docs/AI能力矩阵与边界.md`](docs/AI能力矩阵与边界.md)。
 - **离线 AI 评测与文档一致性**：`scripts/eval_ai.py` 固定脱敏用例集 **v3**（开发集 31 + 独立留出集 15 + 红队集 15，共 61 条；意图 19 / 规则解析 8 / 回复护栏 11 / 提示注入 14 / 本地智能体 9），按 `development / heldout / redteam` 分桶汇报，默认全部分桶 100%；提示注入/越权承诺/低置信澄清/口语化解析均有红队与留出用例；`scripts/check_docs.py` 校验迁移版本、测试基线、新功能口径并拒绝陈旧计数；`scripts/sync_local_model.py` 同步前后端端侧模型权重；管理端 AI 运营面板新增**方案确认率/拒绝率/澄清追问次数**（真实用户反馈回流指标）。
@@ -165,7 +167,7 @@ C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\load_probe.py --base-url htt
 - **版本化迁移**：当前最新 `0024_ai_token_usage`（0013 outbox owner、0014 用户级 AI 策略、0015 报价时长、0016 Web Push 订阅/VAPID 密钥表、0017 AI 守候日报表、0018 巡检未命中诊断表 `order_poll_diagnostics`（`0018_order_poll_diagnostics`）、0019 日历只读订阅 `calendar_subscriptions`（`0019_calendar_subscriptions`）、0020 管理员写操作归属审计 `admin_action_logs`（`0020_admin_action_logs`）、0021 通知通道投递结果事件 `notification_channel_events`（`0021_notification_channel_events`）、0022 真实盯票调度状态 `order_scheduler_states`（`0022_order_scheduler_states`）、0023 可吊销管理员会话与 TOTP 防重放 `admin_sessions`/`admin_totp_counters`（`0023_admin_sessions`）、0024 AI 调用审计 token 用量 `prompt_tokens`/`completion_tokens`/`total_tokens`（`0024_ai_token_usage`）），支持 `app.migrate rollback`。
 - **安全**：生产禁用默认管理员口令；CSP 等安全响应头；`/metrics` 需 `X-Admin-Token`；认证失败按 IP 限流（HTTP/WS）+ 管理员全局失败限流；可选管理员 TOTP 动态口令与 12 小时会话令牌，会话落库 `admin_sessions` 支持 `POST /api/admin/logout` 立即吊销（旧令牌 401），TOTP 以 `admin_totp_counters` 记录已消费最大时间步防重放；恢复码可重新生成并吊销已迁移设备令牌；`REQUIRE_HTTPS` 强制 HTTPS；仅 `TRUSTED_PROXIES` 内代理的 `X-Forwarded-For`/`X-Forwarded-Proto` 被采信；飞书回调生产环境 fail-closed；页面提示注入防护与回归测试。
 - **隐私/数据生命周期**：每个用户可切换「仅本地 AI」；删除用户覆盖设备令牌/迁移码/outbox/AI 策略/Web Push 订阅/延迟事件；自动保留期清理（含未被引用的过期事件、`rate_limit_events`、`admin_sessions`）；数据库容量指标 `wingwatch_db_size_bytes`；备份恢复演练脚本 `scripts/backup_drill.py`；生产入口不挂载演示/Mock 路由（仅自动化测试运行时注入）；PWA 离线只读快照仅保存在本机 `localStorage` 且与当前匿名身份绑定，切换身份/删除后清理，不进入服务端备份。
-- **离线应用壳与离线快照**：`frontend/public/sw.js` 版本化缓存 `ww-shell-4.10`（导航网络优先回退缓存、`/assets` 哈希资源缓存优先，`/api`、`/ws`、`/metrics` 永不缓存）；`frontend/src/utils/offlineSnapshot.js` 缓存最近委托/决策卡/守候简报（最多 14 天、大小与条数上限、身份不匹配/损坏/未来时间安全降级）；`UserView` 断网时展示 `offline-bar` 只读缓存并在网络恢复后自动刷新；E2E 覆盖离线重载显示缓存委托与在线恢复。
+- **离线应用壳与离线快照**：`frontend/public/sw.js` 版本化缓存 `ww-shell-4.11`（导航网络优先回退缓存、`/assets` 哈希资源缓存优先，`/api`、`/ws`、`/metrics` 永不缓存）；`frontend/src/utils/offlineSnapshot.js` 缓存最近委托/决策卡/守候简报（最多 14 天、大小与条数上限、身份不匹配/损坏/未来时间安全降级）；`UserView` 断网时展示 `offline-bar` 只读缓存并在网络恢复后自动刷新；E2E 覆盖离线重载显示缓存委托与在线恢复。
 - **真实源回归**：`backend/tests/fixtures/` 脱敏 FlyAI/官方下单页固定样例；FlyAI 容错解析（日志前缀/BOM/结构异常分类计数）、连续解析失败阈值告警；`scripts/live_probe.py`（支持 `--min-flights`/`--output`）与手动工作流 `.github/workflows/live-probe.yml`（默认定时关闭）；`/metrics` 暴露 `wingwatch_source_parse_failures_total`（聚合主源与 failover 子源）。
 - **公开情报边界**：Open-Meteo（非商业免费需署名）、NOAA、OpenSky（匿名限流较严）、高德、Frankfurter/open.er-api、Nager.Date、GOV.UK 均为第三方公开数据源，无 SLA；系统逐一设置独立开关/超时/缓存/来源署名，失败返回空并保留原有本地估算，不编造天气/航班/汇率/节假日，最终以官方最新发布为准；机场目录为本地 OurAirports+OpenFlights 数据（可手动刷新）。
 - **性能**：定向单订单刷新 + 去抖合并 + 等待上限；本地轻量压测记录见 [`docs/工程化说明.md`](docs/工程化说明.md)（200 请求/并发 10：0 错误，p50 ≈ 139ms，p95 ≈ 351ms，吞吐 ≈ 53 rps；20s 持续压测 1385 请求 0 错误，p50 ≈ 83ms，p95 ≈ 481ms，吞吐 ≈ 68 rps；单机 SQLite 小规模；72 小时长稳使用 `load_probe.py --duration-seconds 259200 --output ...` 按需执行）。
@@ -180,24 +182,25 @@ C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\load_probe.py --base-url htt
 - Web Push 依赖浏览器推送服务（FCM/APNs/Mozilla 等）与 HTTPS 安全上下文；自托管部署默认自动生成并持久化 VAPID 密钥到 `web_push_keys`，生产建议改用环境变量并妥善保管；通知仍以官方页面/飞书卡片/站内为最终依据。
 - PWA 离线能力是**只读缓存 + 应用壳**：Service Worker 仅缓存页面壳与静态资源，不缓存 `/api` 业务响应；离线快照仅保存最近一次成功同步的委托/决策卡/简报（14 天过期、最多 80 条、约 350KB），保存在本机 `localStorage` 且随身份切换清除；离线期间的新建/改单/确认/付款等操作仍需联网，服务恢复后自动刷新；首次访问且从未缓存过页面时离线仍不可用。
 - 语音输入优先使用服务端离线识别（浏览器录制 16k 单声道 WAV → 后端 Windows System.Speech 离线转写，音频仅临时处理并即时删除，不联网/不落库），浏览器 Web Speech API 作为回退（部分网络环境会报 `network`；不支持时提示改用文字/截图）；Linux 服务器/容器无 System.Speech 时自动回退浏览器 Web Speech API（需 HTTPS）；识别结果只回填草稿不自动提交，需用户核对确认。
-- **Android APK 为纯原生 Compose 客户端，以 Web 用户端为主对齐体验**（`android/` + `构建APK.ps1`，Kotlin + Jetpack Compose + Material 3，产物 `dist\wingwatch-v4.10.0.apk`，**不使用 WebView**）：按 Web CSS 变量/单页信息流/弹层交互重做（顶部品牌区与入口、通知条、出行提醒横幅、AI 守候简报、决策卡、待付款卡片、正在盯/已结束/历史提醒、底部新建按钮）；**服务器优先连接**：优先复用已保存/手动填写的服务器地址 → 构建时注入的默认服务器地址（`构建APK.ps1 -ServerUrl https://你的域名`）→ 本机/模拟器 `127.0.0.1`/`10.0.2.2`/`10.0.3.2` 与局域网 8000 端口自动扫描（**仅本地演示模拟服务器运行时的兜底**），均以 `/health` 的 `service=wingwatch` 确认；可在「我的数据 → 服务器连接」或服务不可用页修改服务器地址并保存，失败自动重试、断线自动重新识别。功能覆盖新建（结构化单程/往返/多程 + AI 帮填/截图/语音/记忆预填）、改单（仅提交改动 patch）、立即查价、决策卡完整明细与倒计时、待付款截图 AI 核验/回填、回执与审计链校验、价格走势、未命中诊断、等待体检采纳、时机预测与解释、AI 模拟下单核价、Pareto 备选、AI 行程规划（含截图）、实时情报、出行提醒清单与 .ics 日历、搭子共享全流程、AI 智能体 SSE 进度推送 + 分段展示（非 token 级流式）/历史会话/待确认方案/语音输入、AI 记忆、跨端绑定、我的数据（服务器连接/导出/恢复码/迁移码/仅本地 AI/通知自检/日历订阅/删除）、系统分享目标（文字/截图→AI 草稿）、原生系统通知（**决策卡通知快捷操作「同意购买 / 暂不」**；**`AlarmManager` 非精确后台周期同步约 15 分钟一次**，与前台共用已见集合避免重复通知，开机/应用更新后自动恢复，受系统 Doze 影响可能延后，App 被强制停止后需重新打开）、通知/后台同步不自动重新注册身份；外部飞猪官方链接交给系统浏览器完成。APK 不内置 Python 后端；管理员看板、Web Push（原生改本机通知）与 AI 回复语音播报仍在浏览器端，详见 [`docs/APK打包说明.md`](docs/APK打包说明.md)。
+- **Android APK 为纯原生 Compose 客户端，以 Web 用户端为主对齐体验**（`android/` + `构建APK.ps1`，Kotlin + Jetpack Compose + Material 3，产物 `dist\wingwatch-v4.11.0.apk`，**不使用 WebView**）：按 Web CSS 变量/单页信息流/弹层交互重做（顶部品牌区与入口、通知条、出行提醒横幅、AI 守候简报、决策卡、待付款卡片、正在盯/已结束/历史提醒、底部新建按钮）；**服务器优先连接**：优先复用已保存/手动填写的服务器地址 → 构建时注入的默认服务器地址（`构建APK.ps1 -ServerUrl https://你的域名`）→ 本机/模拟器 `127.0.0.1`/`10.0.2.2`/`10.0.3.2` 与局域网 8000 端口自动扫描（**仅本地演示模拟服务器运行时的兜底**），均以 `/health` 的 `service=wingwatch` 确认；可在「我的数据 → 服务器连接」或服务不可用页修改服务器地址并保存，失败自动重试、断线自动重新识别。功能覆盖新建（结构化单程/往返/多程 + AI 帮填/截图/语音/记忆预填）、改单（仅提交改动 patch）、立即查价、决策卡完整明细与倒计时、待付款截图 AI 核验/回填、回执与审计链校验、价格走势、未命中诊断、等待体检采纳、时机预测与解释、AI 模拟下单核价、Pareto 备选、AI 行程规划（含截图）、实时情报、出行提醒清单与 .ics 日历、搭子共享全流程、AI 智能体 SSE 进度推送 + 分段展示（非 token 级流式）/历史会话/待确认方案/语音输入、AI 记忆、跨端绑定、我的数据（服务器连接/导出/恢复码/迁移码/仅本地 AI/通知自检/日历订阅/删除）、系统分享目标（文字/截图→AI 草稿）、原生系统通知（**决策卡通知快捷操作「同意购买 / 暂不」**；**`AlarmManager` 非精确后台周期同步约 15 分钟一次**，与前台共用已见集合避免重复通知，开机/应用更新后自动恢复，受系统 Doze 影响可能延后，App 被强制停止后需重新打开）、通知/后台同步不自动重新注册身份；外部飞猪官方链接交给系统浏览器完成。APK 不内置 Python 后端；管理员看板、Web Push（原生改本机通知）与 AI 回复语音播报仍在浏览器端，详见 [`docs/APK打包说明.md`](docs/APK打包说明.md)。
 - 真实品类仍只有机票（多品类统一引擎仅在自动化测试中覆盖，不接真实第三方票务/餐厅接口）；72 小时长稳与多实例压测未在仓库内固化结果，需要按文档命令在目标环境执行。
 - 通知补通道（企业微信/钉钉群机器人、Bark）依赖用户自己持有并配置的推送地址，属于尽力投递（失败写 outbox 重试；最近投递结果事件与自检可见，但不保证厂商 SLA）；Web Push 仍受浏览器推送服务与 HTTPS 安全上下文约束；通道投递事件保留 90 天并随用户删除清理，仅记录结果摘要不含通知正文。
 - **AI 能力分层不混称**：大模型/视觉模型负责理解、工具编排与事实约束叙述；价格预测与端侧意图是统计学习；巡检匹配/过滤/状态机/护栏与本地降级模板是确定性规则。离线评测 100% 仅表示固定回归用例通过，不代表开放域准确率；真实回测脚本在样本不足时如实返回 `null`。详见 [`docs/AI能力矩阵与边界.md`](docs/AI能力矩阵与边界.md)。
 - AI 反馈回流只自动重放「已确认的建单提案」；拒绝/失败与其他动作进入人工复核队列，不把用户拒绝直接当错误标签；导出前文本脱敏但上线前仍建议抽样复核。
 - Python 依赖 OSV 漏洞扫描需联网（CI 执行；本机首次实测 34 个锁定包 0 漏洞），离线质量门禁不包含该步骤。
+- **AI 主理值守边界（v4.11）**：硬性命中通知仍由规则引擎即时触发，AI 值守回合只决定软性提醒/静默/策略建议与文案解释，不会延迟或漏报硬性命中；策略建议与放宽阶梯均为历史 What-if 估算，任何改单必须用户确认（`POST /api/orders/{id}/strategy/...`）；`ai_autonomy=assist` 仅授权 AI 执行可逆非交易小事（整理摘要/写不自动发送的草稿/补充清单项），每件写 `AI_ACTION` 回执并可由 `POST /api/ai/actions/{id}/undo` 撤销；AI 仍不确认决策卡、不付款、不自动改单、不发送消息；AI 值守日志只记录结构化判断摘要与依据，不记录隐藏思维链。
 - 可选账号体系（Passkey / 邮箱 magic link 等正式登录）与多实例 PostgreSQL/Redis 消息总线尚未引入：当前仍是匿名身份 + 恢复码/迁移码 + 单进程 SQLite 定位；具名管理员令牌只解决操作归属与审计，不等同于完整 IAM。
 - Docker/Linux 下语音输入回退浏览器 Web Speech API（本机 Windows System.Speech 离线转写仅在 Windows 可用）；容器默认关闭 `VOICE_LOCAL_ASR_ENABLED`。
 
 ## 目录与文档
 
 ```
-backend/     FastAPI 后端：engines / api / services / models / data（机场离线数据）/ tests（670 项）/ scripts（迁移、冒烟、备份、备份演练、审计锚点、AI 评测、真实快照回测、提案反馈导出、Python 依赖审计、端侧模型同步、参考数据同步、TOTP/VAPID 工具、训练、探活、压测、lint、密钥扫描、覆盖率）/ requirements.lock
+backend/     FastAPI 后端：engines / api / services / models / data（机场离线数据）/ tests（684 项）/ scripts（迁移、冒烟、备份、备份演练、审计锚点、AI 评测、真实快照回测、提案反馈导出、Python 依赖审计、端侧模型同步、参考数据同步、TOTP/VAPID 工具、训练、探活、压测、lint、密钥扫描、覆盖率）/ requirements.lock
 frontend/    Vue3 + Vite 双端：views（UserView/AdminView）、composables（useDataCenter）、components（NewOrderSheet/DiagnosticsSheet/DailyBriefCard/ShareSheet/InsightSheet/TripPlanSheet/TravelIntelSheet/ForecastSheet/FareProbeSheet/AlternativesSheet/AgentChatSheet/UserDataSheet 等）、utils（order/options/voice/push/localIntent/sse/dataCenter）、ai（本地意图模型权重模块）、tests、scripts（e2e/lint）
 android/     纯原生 Android 客户端 Gradle 工程（Kotlin + Jetpack Compose + Material 3；app/src/main/java/...）；本地 Gradle/SDK 在 tools/（不入库）
 docs/        项目计划书 / 设计方案（历史稿）/ 智能体架构 / 工程化说明 / 演示与验收 / 隐私说明 / 一页纸介绍 / APK打包说明 / 真机测试报告
 scripts/     quality.ps1 本地一键门禁；start.sh Linux/macOS 启动脚本
-构建APK.ps1  Android APK 一键构建脚本（Gradle assembleRelease + apksigner verify，产物 dist\wingwatch-v4.10.0.apk；支持 -ServerUrl 注入服务器默认地址）
+构建APK.ps1  Android APK 一键构建脚本（Gradle assembleRelease + apksigner verify，产物 dist\wingwatch-v4.11.0.apk；支持 -ServerUrl 注入服务器默认地址）
 启动服务.ps1 本地演示一键启动（用局域网模拟服务器运行，支持 -Https，可参数化 Python/npm 路径）
 Dockerfile / docker-compose.yml  单镜像本地演示交付（Node 构建前端 + Python 运行时，数据命名卷）
 docker-compose.prod.yml / deploy/  服务器生产部署（Caddy 自动 HTTPS + 强制 HTTPS 环境模板 + Nginx/systemd 示例）

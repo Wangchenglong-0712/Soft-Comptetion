@@ -45,9 +45,11 @@ REQUIRED_TERMS: dict[str, list[str]] = {
         "AI_DAILY_CLOUD_CALL_LIMIT", "支付回执", "未命中诊断", "通知通道自检",
         "webcal", "ADMIN_OPERATOR_TOKENS", "Docker", "notification_channel_events",
         "export_ai_feedback", "audit_python_deps", "useDataCenter",
-        "admin_sessions", "ww-shell-4.10", "rate_limit_events", "0023_admin_sessions",
+        "admin_sessions", "ww-shell-4.11", "rate_limit_events", "0023_admin_sessions",
         "0024_ai_token_usage", "AI_DAILY_CLOUD_TOKEN_LIMIT", "AI_PRICE_PROMPT_PER_MTOK",
         "等待成绩单", "wait-recap", "AlarmManager", "后台周期同步",
+        "0025_ai_watch_director", "AI 值守回合", "AI 策略师", "AI 购买顾问",
+        "AI 可逆小代办", "每周等待复盘", "ai_autonomy",
     ],
     "环境说明.txt": [
         "Web Push", "TOTP", "REQUIRE_HTTPS", "anchor_audit_chain", "backup_drill",
@@ -55,16 +57,21 @@ REQUIRED_TERMS: dict[str, list[str]] = {
         "NOTIFY_WECOM_WEBHOOK_URL", "ADMIN_OPERATOR_TOKENS", "webcal",
         "0021_notification_channel_events", "0023_admin_sessions", "0024_ai_token_usage",
         "AI_DAILY_CLOUD_TOKEN_LIMIT", "AI_PRICE_PROMPT_PER_MTOK", "export_ai_feedback",
-        "audit_python_deps", "admin_sessions", "ww-shell-4.10", "rate_limit_events",
+        "audit_python_deps", "admin_sessions", "ww-shell-4.11", "rate_limit_events",
         "等待成绩单", "wait-recap",
+        "0025_ai_watch_director", "AI 值守回合", "AI 策略师", "AI 购买顾问",
+        "AI 可逆小代办", "每周等待复盘", "ai_autonomy",
+        "AI_WATCH_ENABLED", "AI_AUTO_ACTIONS_ENABLED",
     ],
     "项目计划书.md": [
         "第二十一章", "第二十二章", "第二十四章", "Web Push", "TOTP", "锚点", "回滚", "多品类",
         "AI 离线评测", "未命中诊断", "webcal", "ADMIN_OPERATOR_TOKENS", "ww-ai-eval-v3",
         "last_event", "export_ai_feedback", "audit_python_deps", "useDataCenter",
-        "admin_sessions", "ww-shell-4.10", "rate_limit_events", "0023_admin_sessions",
+        "admin_sessions", "ww-shell-4.11", "rate_limit_events", "0023_admin_sessions",
         "0024_ai_token_usage", "AI_DAILY_CLOUD_TOKEN_LIMIT", "等待成绩单", "wait-recap",
         "BackgroundSync", "AlarmManager",
+        "0025_ai_watch_director", "AI 值守回合", "AI 策略师", "AI 购买顾问",
+        "AI 可逆小代办", "每周等待复盘", "ai_autonomy",
     ],
     "工程化说明.md": [
         "Web Push", "离线锚点", "回滚", "文档一致性", "TOTP", "备份恢复演练",
@@ -73,12 +80,15 @@ REQUIRED_TERMS: dict[str, list[str]] = {
         "admin_sessions", "offlineSnapshot", "rate_limit_events", "0023_admin_sessions",
         "0024_ai_token_usage", "AI_DAILY_CLOUD_TOKEN_LIMIT", "等待成绩单", "wait-recap",
         "BackgroundSync", "AlarmManager",
+        "0025_ai_watch_director", "AI 值守回合", "AI 策略师", "AI 购买顾问",
+        "AI 可逆小代办", "每周等待复盘", "ai_autonomy",
     ],
     "演示与验收.md": [
         "Web Push", "多品类", "恢复码", "支付回执", "eval_ai", "backup_drill",
         "未命中诊断", "通知通道自检", "系统日历订阅", "export_ai_feedback",
-        "audit_python_deps", "离线条", "admin/logout", "ww-shell-4.10",
+        "audit_python_deps", "离线条", "admin/logout", "ww-shell-4.11",
         "等待成绩单", "wait-recap",
+        "AI 值守站会", "AI 策略师", "AI 购买顾问", "AI 可逆小代办", "每周等待复盘",
     ],
     "隐私说明.md": [
         "Web Push", "恢复码", "会话令牌", "锚点", "延迟事件",
@@ -86,21 +96,25 @@ REQUIRED_TERMS: dict[str, list[str]] = {
         "notification_channel_events", "export_ai_feedback",
         "ww_offline_snapshot_v1", "admin_sessions", "admin_totp_counters",
         "0024_ai_token_usage", "token",
+        "AI 值守回合", "AI 可逆小代办", "ai_watch_logs", "ai_strategy_proposals", "ai_auto_actions",
     ],
     "一页纸介绍.md": [
         "Web Push", "TOTP", "锚点", "多品类", "回滚", "离线 AI 评测",
         "v4.6", "v4.7", "v4.9", "未命中诊断", "webcal", "0021_notification_channel_events",
         "0023_admin_sessions", "0024_ai_token_usage", "AI_DAILY_CLOUD_TOKEN_LIMIT",
         "等待成绩单", "wait-recap", "AlarmManager", "后台周期同步",
-        "admin_sessions", "ww-shell-4.10",
+        "admin_sessions", "ww-shell-4.11",
+        "0025_ai_watch_director", "AI 值守回合", "AI 策略师", "AI 购买顾问",
+        "AI 可逆小代办", "每周等待复盘", "ai_autonomy",
     ],
     "智能体架构.md": [
         "AI_DAILY_CLOUD_CALL_LIMIT", "eval_ai", "离线评测", "护栏",
         "ww-ai-eval-v3", "proposal_feedback", "heldout", "export_ai_feedback",
     ],
     "评审速览.md": [
-        "等待成绩单", "0024_ai_token_usage", "pilot_metrics", "86 个测试文件",
+        "等待成绩单", "0024_ai_token_usage", "pilot_metrics", "88 个测试文件",
         "明确边界", "不代付",
+        "0025_ai_watch_director", "AI 值守回合", "AI 策略师", "AI 购买顾问", "AI 可逆小代办",
     ],
 }
 
@@ -127,6 +141,12 @@ ENV_REQUIRED_KEYS = [
     "NOTIFY_WECOM_WEBHOOK_URL",
     "NOTIFY_DINGTALK_WEBHOOK_URL",
     "NOTIFY_BARK_URL",
+    "AI_WATCH_ENABLED",
+    "AI_WATCH_MIN_INTERVAL_MINUTES",
+    "AI_WATCH_NOTIFY_COOLDOWN_MINUTES",
+    "AI_WATCH_PRICE_DROP_NOTIFY_PCT",
+    "AI_WATCH_MAX_ORDERS_PER_TICK",
+    "AI_AUTO_ACTIONS_ENABLED",
 ]
 
 FORBIDDEN_STALE_PHRASES = [
@@ -291,6 +311,7 @@ def run_checks() -> list[str]:
         "0022_order_scheduler_states",
         "0023_admin_sessions",
         "0024_ai_token_usage",
+        "0025_ai_watch_director",
     ):
         for name in ("README.md", "环境说明.txt", "工程化说明.md", "项目计划书.md"):
             if version not in texts.get(name, ""):

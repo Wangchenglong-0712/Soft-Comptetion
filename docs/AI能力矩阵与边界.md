@@ -2,7 +2,7 @@
 
 > 目的：把「哪些是大模型、哪些是统计学习、哪些是确定性规则」讲清楚，并给出可复现的评测与回测方法，避免把离线用例通过率或规则能力包装成“通用 AI 能力”。
 >
-> 适用代码基线：2026-12-28（后端迁移 `0024_ai_token_usage`，离线评测集 `ww-ai-eval-v3`）。
+> 适用代码基线：2026-12-28（后端迁移 `0025_ai_watch_director`，离线评测集 `ww-ai-eval-v3`）。
 
 ## 1. 一句话结论
 
@@ -33,6 +33,13 @@
 | 本地历史记忆检索 | Python 分词 + IDF/短语加权 | 否 | — | **不是向量数据库/RAG**；按 `user_id` 隔离，零云端 |
 | 端侧意图预判（PWA） | 字符 unigram/bigram 哈希 + 多项逻辑回归（512 维，5 类意图），前后端同权重 | 否 | 规则解析 | 训练 140 条、独立留出 60 条准确率 98.3%（自建小样本集，不代表开放域泛化） |
 | 服务端离线语音 | Windows System.Speech（规划/脚本已提供；Linux/容器自动回退浏览器识别） | 否 | 浏览器 Web Speech API / 文字输入 | 生产 Linux 服务器默认关闭，回退路径依赖 HTTPS 与浏览器支持 |
+| AI 值守回合（事件驱动） | 本地确定性判断 + 云端结构化 JSON（可选，数字事实护栏 + 硬策略约束） | 可选 | 本地规则/模板（静默/提醒/策略/购买建议/澄清） | 硬性命中仍由规则即时通知；云端只能决定软性提醒/静默/解释，不能把策略建议变成自动改单；写 `ai_watch_logs` 与审计 `watch_round` |
+| AI 策略师（主策略 + 放宽阶梯 + 备选） | WaitInsight 历史 What-if 枚举 + 价格预测/备选 + 可选云端叙述（数字护栏） | 可选 | 本地策略模板 + 规则估算 | 命中次数均为历史估算；待确认建议落 `ai_strategy_proposals`，采纳走改单回执；不编造样本不足的命中率 |
+| AI 购买顾问 | 复用 `DecisionExplainService` 事实/统计 + 历史备选 + 本地模板/云端叙述 | 可选 | 本地建议模板 | 只读建议，不确认卡片/不付款；`purchase_advice` 审计；以飞猪官方页面为准 |
+| AI 值守站会 | 聚合简报/值守日志/待确认策略/偏好观察 + 智能体工具与待确认方案 | 可选（复用智能体） | 本地智能体规划器 + 本地规则 | 回复里修改类动作只出待确认方案，用户点击确认才生效 |
+| 每周等待复盘 | 本地 SQL/统计汇总 + 可选规则建议（零云端） | 否 | — | 只读汇总本人近 7 天数据，无数据如实 0/null；不是机器学习 |
+| 偏好观察（改单学习） | 从 `UPDATED` 回执 changes 提炼规则性观察 | 否 | 用户可采纳/忽略 | 只基于明确改单行为，不把拒绝决策卡当错误标签，不推断敏感属性 |
+| AI 可逆小代办 | 确定性规则 + 本地模板生成摘要/草稿/清单项（可选 LLM 不参与执行） | 否 | — | 仅 `ai_autonomy=assist` 触发，可一键撤销并写 `AI_ACTION` 回执；不自动改单/确认卡/发消息/付款 |
 | 回执审计链 | SHA-256 哈希链 + 可选 HMAC 与锚点导出 | 否 | — | 密码学工程能力，不属于 AI |
 
 ## 3. 可量化指标（当前代码口径）
@@ -40,8 +47,8 @@
 | 指标 | 数值 | 说明 |
 |---|---|---|
 | 后端 AI 相关模块占比 | 约 31.8% | 25 个 AI 命名相关文件 / 156 个后端 Python 文件（12,051 / 37,851 行；粗略统计，含统计学习与规则模块） |
-| 真实调用 LLM 的服务模块 | 11 个 | `order_parser`、`ai_assistant`、`agent_runtime`、`agent_service`、`daily_brief`、`explain_service`、`trip_planning`、`payment_proof_ai`、`fare_probe_agent`、`share_mediator`、`runtime` 装配 |
-| AI 审计用途（purpose） | 12 类 | `agent_run`、`ai_draft`、`multimodal_intake`、`price_forecast`、`daily_brief`、`decision_explain`、`trip_plan_narrative`、`trip_plan_vision`、`payment_proof_verify`、`fare_probe`、`share_mediate`、`bot_order_draft` |
+| 真实调用 LLM 的服务模块 | 13 个 | `order_parser`、`ai_assistant`、`agent_runtime`、`agent_service`、`daily_brief`、`explain_service`、`trip_planning`、`payment_proof_ai`、`fare_probe_agent`、`share_mediator`、`watch_strategy`（可选云端叙述）、`ai_watch`（值守回合判断）、`runtime` 装配 |
+| AI 审计用途（purpose） | 17 类 | `agent_run`、`ai_draft`、`multimodal_intake`、`price_forecast`、`daily_brief`、`decision_explain`、`trip_plan_narrative`、`trip_plan_vision`、`payment_proof_verify`、`fare_probe`、`share_mediate`、`bot_order_draft`、`watch_round`、`strategy_plan`、`strategy_adjustment`、`purchase_advice`、`ai_auto_action` |
 | 智能体注册工具 | 22 个 | 只读工具 + 待确认方案工具 + 飞书草稿工具；按工作流白名单裁剪 |
 | 智能体工作流 | 5 个 | `concierge` / `order_intake` / `watch_review` / `trip_prep` / `bot`（仅飞书） |
 | 离线 AI 评测集 | 61 条 | `ww-ai-eval-v3`：开发 31 + 留出 15 + 红队 15；覆盖意图/规则解析/回复护栏/提示注入/本地智能体 |
@@ -98,8 +105,14 @@ python -X utf8 scripts/forecast_backtest_report.py --min-sufficient 1
 8. **系统级集成仍有限**：PWA / 原生 Android / 飞书 / Web Push / 日历订阅实现了多端触达，但未接入系统级语音助手、通知监听、桌面组件或跨 App 自动化。
 9. **依赖第三方数据与网络**：FlyAI CLI 与公开数据源无 SLA；失败时明确提示降级，不用模拟数据冒充真实数据。
 
+## 5.1 v4.11 补充边界
+
+- **AI 主理 ≠ 全自动交易**：AI 值守回合判断软性提醒/静默/策略建议，硬性命中通知仍由规则即时触发、不延迟不漏报；策略建议/放宽阶梯都是历史估算，必须用户确认后才改单。
+- **AI 可逆小代办不是自动执行交易或社交**：仅 `ai_autonomy=assist` 时自动整理备选摘要、写不自动发送的搭子消息草稿、付款确认后按天气事实补充清单项；每件可撤销并写回执；不自动改单、不确认决策卡、不发送消息、不代付。
+- **站会/偏好观察/每周复盘**：站会回复只走智能体工具与待确认方案；偏好观察只基于明确改单回执；周复盘为本地只读汇总，零云端调用。
+
 ## 6. 答辩建议表述
 
-- 推荐定位：**“以可信执行为边界的长事务候补 Agent：大模型负责理解/解释/规划，统计模型负责时机判断，规则负责安全与确定性执行。”**
+- 推荐定位：**“AI 主理的长期候补管家：AI 值守回合持续判断与解释、AI 策略师/购买顾问辅助决策、站会与周复盘复盘学习，统计模型负责时机判断，规则负责安全与确定性执行，用户保留交易最终确认。”**
 - 讲创新点时优先讲：委托单式授权、人在环待确认方案、可核验支付回执与审计链、等待体检/What-if、数字事实护栏与提示注入防护。
 - 被问“AI 含量”时，直接给出本文件的分层矩阵与代码/审计用途数量，主动承认离线评测是回归集而非开放域基准，并展示 `forecast_backtest_report.py` 的真实数据回测结果。

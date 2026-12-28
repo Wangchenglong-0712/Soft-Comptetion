@@ -4,9 +4,9 @@
 
 ## 一、产物
 
-- 路径：`dist/wingwatch-v4.10.0.apk`（`dist/` 已加入 `.gitignore`，不提交二进制）
+- 路径：`dist/wingwatch-v4.11.0.apk`（`dist/` 已加入 `.gitignore`，不提交二进制）
 - 包名：`com.wingwatch.app`；应用名：`望航`
-- 版本：`versionName=4.10.0`，`versionCode=4`
+- 版本：`versionName=4.11.0`，`versionCode=5`
 - 最低系统：Android 7.0（API 24）；目标：Android 14+（compileSdk 36 / targetSdk 36）
 - 签名：本地演示用自签名密钥 `tools/apk-signing/wingwatch.jks`（首次构建自动生成，`tools/` 已忽略；v2 签名）。正式分发请使用自己的密钥并通过 `WINGWATCH_KEYSTORE_PASS` 保护口令；更换密钥会生成新签名，无法覆盖安装旧包。
 
@@ -20,9 +20,9 @@ powershell -ExecutionPolicy Bypass -File .\构建APK.ps1
 powershell -ExecutionPolicy Bypass -File .\构建APK.ps1 `
   -SdkRoot D:\软件大赛\tools\android-sdk `
   -JdkHome C:\Developer\jdk-25.0.5.0.3 `
-  -VersionName 4.10.0 -VersionCode 4 `
+  -VersionName 4.11.0 -VersionCode 4 `
   -ServerUrl https://wingwatch.example.com `
-  -OutputPath dist\wingwatch-v4.10.0.apk
+  -OutputPath dist\wingwatch-v4.11.0.apk
 ```
 
 构建链：`Gradle 9.9.4` + `Android Gradle Plugin 9.5.3` + `Kotlin Compose Compiler Plugin 2.2.10` → `assembleRelease`（Kotlin 编译 / Compose 编译 / AAPT2 资源 / R8 DEX / 签名）→ `apksigner verify` → `aapt2 dump badging`。
@@ -44,7 +44,7 @@ powershell -ExecutionPolicy Bypass -File .\构建APK.ps1 `
 ## 四、安装与使用
 
 1. 在服务器上部署望航后端（按 [`docs/服务器部署.md`](服务器部署.md) 配置 HTTPS 域名，例如 `https://wingwatch.example.com`）；仅本地演示时可运行 `.\启动服务.ps1`（或 `-Https`，模拟服务器运行；模拟器可访问 `10.0.2.2:8000` 或 `adb reverse tcp:8000 tcp:8000` 使用 `127.0.0.1:8000`）。
-2. 安装 APK：`adb install -r dist\wingwatch-v4.10.0.apk`，或把文件拷到手机点击安装（允许「未知来源应用」安装）。
+2. 安装 APK：`adb install -r dist\wingwatch-v4.11.0.apk`，或把文件拷到手机点击安装（允许「未知来源应用」安装）。
 3. **服务器优先连接，支持构建注入默认地址与手动修改**：
    - 优先复用已保存的服务器地址（用户填写或上次连接成功）；
    - 其次使用构建时注入的默认服务器地址（`构建APK.ps1 -ServerUrl https://wingwatch.example.com` → `BuildConfig.DEFAULT_SERVER_URL`）；
@@ -76,3 +76,12 @@ powershell -ExecutionPolicy Bypass -File .\构建APK.ps1 `
 - APK 为本地演示自签名安装包，未上架应用商店；更换构建密钥会导致无法覆盖安装，需先卸载旧版。
 - 本次 Android 构建依赖（Gradle / AndroidX / Compose / Kotlin）全部位于项目 `tools/` 或通过 Gradle 缓存到 `tools/gradle-home`，不改动用户全局配置；后端/前端运行依赖未新增。
 - 本次交付已通过 `构建APK.ps1` 完整构建与签名校验，并用隔离临时数据库对本地后端验证了 Android 端所调用的 REST/SSE 契约（含服务器地址健康检查、建单/改单/回执、决策卡、核验、搭子、日历、智能体流式、恢复码/迁移码、导出/删除等）；受当前环境无 adb/模拟器限制，未在本轮做真机点击回归，真机安装后建议按上述清单抽查服务器地址连接/修改与核心闭环。
+
+## v4.11 Android AI 主理值守补充
+
+- 首页在每日简报下新增「AI 值守站会」卡片（AI 值守回合动态、待确认策略建议、站会待确认方案、快捷回复与输入框；改单仍只出待确认方案，确认后生效）。
+- 委托工具新增「AI 策略师」（主策略/放宽阶梯/历史备选/待确认建议）与「AI 代办：开/关」分级授权切换（`ai_autonomy=advise|assist`）；新建委托表单底部新增 AI 分级授权选择（默认 `assist`）；委托卡片显示「AI 代办可逆小事」标识。
+- 决策卡内嵌「AI 购买顾问」（推荐、摘要、历史备选、风险与来源标注）。
+- 顶部新增「AI 值守室」入口：每周等待复盘、可采纳/忽略的偏好观察、AI 可逆小代办（可撤销）与完整值守日志。
+- 版本升级至 4.11.0（versionCode=5），`LogicTest` 新增 AI 分级授权默认值单测，JVM 单测共 7 项通过；Release APK 已重新构建并校验签名。
+
