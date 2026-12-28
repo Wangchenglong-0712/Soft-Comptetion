@@ -1,0 +1,184 @@
+"""真实试点运营指标（只读 SQLite，零网络、零写入）。
+
+用于真实用户测试后直接产出可复现指标：用户数、委托/决策卡确认率、支付回执、
+通知通道真实投递成败、AI 调用模式、真实价格快照覆盖天数。
+无真实用户数据时如实返回 0 / null，不得用演示数据冒充真实效果。
+
+用法（backend/ 目录）：
+    python -X utf8 scripts/pilot_metrics.py
+    python -X utf8 scripts/pilot_metrics.py --db data/wait4you.db --output data/pilot_metrics.json
+    python -X utf8 scripts/pilot_metrics.py --min-users 5   # 未达真实试点人数返回非零
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sqlite3
+import sys
+from collections import Counter
+from pathlib import Path
+from urllib.parse import quote
+
+
+def _resolve_sqlite_path(db: str | None) -> Path:
+    raw = (db or os.environ.get("DATABASE_URL") or "data/wait4you.db").strip()
+    if raw.startswith("sqlite:///"):
+        raw = raw[len("sqlite:///") :]
+    if raw in ("", ":memory:") or raw.startswith("file::memory:"):
+        raise ValueError("运营指标需要真实 SQLite 文件，不支持 :memory: 数据库")
+    path = Path(raw)
+    if not path.is_absolute():
+        candidate = Path.cwd() / path
+        path = candidate if candidate.exists() else Path(__file__).resolve().parents[1] / path
+    return path.resolve()
+
+
+def _table_counts(conn: sqlite3.Connection, table: str, column: str) -> dict[str, int]:
+    try:
+        rows = conn.execute(f"SELECT {column}, COUNT(*) FROM {table} GROUP BY {column}").fetchall()
+    except sqlite3.Error:
+        return {}
+    return {str(row[0] if row[0] is not None else "unknown"): int(row[1]) for row in rows}
+
+
+def _scalar(conn: sqlite3.Connection, sql: str, params: tuple = ()) -> int:
+    try:
+        value = conn.execute(sql, params).fetchone()
+        return int(value[0] or 0) if value else 0
+    except sqlite3.Error:
+        return 0
+
+
+def collect_metrics(db_path: Path) -> dict:
+    conn = sqlite3.connect(
+        f"file:{quote(str(db_path), safe='/')}?mode=ro", uri=True
+    )
+    try:
+        conn.row_factory = sqlite3.Row
+        users_total = _scalar(conn, "SELECT COUNT(*) FROM users")
+        orders_by_status = _table_counts(conn, "delegation_orders", "status")
+        orders_total = sum(orders_by_status.values())
+        users_with_orders = _scalar(
+            conn, "SELECT COUNT(DISTINCT user_id) FROM delegation_orders"
+        )
+        cards_by_status = _table_counts(conn, "decision_cards", "status")
+        decided = sum(
+            int(cards_by_status.get(key, 0))
+            for key in ("confirmed", "rejected", "expired")
+        )
+        confirmed = int(cards_by_status.get("confirmed", 0))
+        rejected = int(cards_by_status.get("rejected", 0))
+        decisions_accept = confirmed + rejected
+        channel_by_ok = _table_counts(conn, "notification_channel_events", "ok")
+        channel_by_name = _table_counts(conn, "notification_channel_events", "channel")
+        deliveries_by_status = _table_counts(conn, "notification_deliveries", "status")
+        ai_by_mode = _table_counts(conn, "ai_invocations", "mode")
+        ai_total = sum(ai_by_mode.values())
+        ai_adopted = _scalar(conn, "SELECT COUNT(*) FROM ai_invocations WHERE adopted = 1")
+        snapshot_rows = _scalar(conn, "SELECT COUNT(*) FROM flight_price_snapshots")
+        snapshot_days = _scalar(
+            conn,
+            "SELECT COUNT(DISTINCT substr(checked_at, 1, 10)) FROM flight_price_snapshots",
+        )
+        offer_rows = _scalar(conn, "SELECT COUNT(*) FROM flight_offer_snapshots")
+        payment_confirmed = _scalar(
+            conn,
+            "SELECT COUNT(*) FROM receipts WHERE action = 'payment_confirmed'",
+        )
+        total_notification_events = sum(int(v) for v in channel_by_ok.values())
+        channel_ok = int(channel_by_ok.get("1", channel_by_ok.get("true", 0)))
+    finally:
+        conn.close()
+
+    return {
+        "database": str(db_path),
+        "real_users": {
+            "users_total": users_total,
+            "users_with_orders": users_with_orders,
+            "orders_total": orders_total,
+            "orders_by_status": orders_by_status,
+            "first_order_completion_note": (
+                "首次建单耗时需真实用户测试记录（本脚本仅读取库内事实，不推断耗时中位数）"
+            ),
+        },
+        "decision_cards": {
+            "by_status": cards_by_status,
+            "confirmed": confirmed,
+            "rejected": rejected,
+            "decided_confirmed_or_rejected": decisions_accept,
+            "confirmation_rate": round(confirmed / decisions_accept, 4)
+            if decisions_accept
+            else None,
+            "total_decided_including_expired": decided,
+        },
+        "notifications": {
+            "channel_events_total": total_notification_events,
+            "channel_ok": channel_ok,
+            "channel_fail": total_notification_events - channel_ok,
+            "channel_success_rate": round(channel_ok / total_notification_events, 4)
+            if total_notification_events
+            else None,
+            "by_channel_events": channel_by_name,
+            "outbox_deliveries_by_status": deliveries_by_status,
+        },
+        "ai": {
+            "total_invocations": ai_total,
+            "by_mode": ai_by_mode,
+            "adopted": ai_adopted,
+            "adoption_rate": round(ai_adopted / ai_total, 4) if ai_total else None,
+        },
+        "real_price_history": {
+            "price_snapshot_rows": snapshot_rows,
+            "price_snapshot_days": snapshot_days,
+            "offer_snapshot_rows": offer_rows,
+            "payment_confirmed_receipts": payment_confirmed,
+        },
+        "honest_note": (
+            "本报告只统计真实数据库记录；演示数据或离线构造用例不计入真实用户/回测效果。"
+            "确认为真实试点环境后再引用这些指标。"
+        ),
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="WingWatch pilot operational metrics (read-only)")
+    parser.add_argument("--db", default="", help="SQLite 文件或 sqlite:/// URL")
+    parser.add_argument("--output", default="", help="可选：写入 JSON 文件")
+    parser.add_argument("--min-users", type=int, default=0, help="最少真实用户数门禁（默认关闭）")
+    parser.add_argument(
+        "--min-confirmation-rate", type=float, default=0.0, help="确认率门禁（默认关闭）"
+    )
+    args = parser.parse_args(argv)
+    try:
+        path = _resolve_sqlite_path(args.db or None)
+        if not path.is_file():
+            raise FileNotFoundError(f"数据库文件不存在: {path}")
+    except (FileNotFoundError, ValueError) as exc:
+        print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
+        return 2
+    payload = collect_metrics(path)
+    if args.output:
+        out = Path(args.output)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
+    if args.min_users > 0 and payload["real_users"]["users_with_orders"] < args.min_users:
+        print(
+            f"pilot users_with_orders={payload['real_users']['users_with_orders']} < min {args.min_users}",
+            file=sys.stderr,
+        )
+        return 1
+    rate = payload["decision_cards"]["confirmation_rate"]
+    if args.min_confirmation_rate > 0 and (rate is None or rate < args.min_confirmation_rate):
+        print(
+            f"pilot confirmation_rate={rate} < min {args.min_confirmation_rate}",
+            file=sys.stderr,
+        )
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -9,6 +9,7 @@ import {
   predictIntent,
   softmax,
 } from '../src/utils/localIntent.js'
+import { buildOfflineDraft } from '../src/utils/offlineDraft.js'
 import { LOCAL_INTENT_MODEL } from '../src/ai/localIntentModel.js'
 
 test('localIntent reproduces backend feature hashing and predictions offline', () => {
@@ -37,6 +38,22 @@ test('localIntent reproduces backend feature hashing and predictions offline', (
   }
   assert.equal(intentLabel('create'), INTENT_LABELS.create)
   assert.equal(intentLabel('unknown'), INTENT_LABELS.other)
+
+  // 端侧离线草稿：断网时也能从中文一句话抽取航线/日期/预算/张数并回填
+  const { draft } = buildOfflineDraft(
+    '帮我蹲明天福州飞成都的晚班直飞机票，预算800，两张，经济舱',
+    { baseDate: new Date(2027, 1, 10) }
+  )
+  assert.equal(draft.source, 'offline_local')
+  assert.equal(draft.spec.target, '福州-成都')
+  assert.equal(draft.spec.conditions.route, '福州-成都')
+  assert.equal(draft.spec.conditions.date, '2027-02-11')
+  assert.equal(draft.spec.conditions.time_pref, '晚')
+  assert.equal(draft.spec.conditions.direct_only, 'true')
+  assert.equal(draft.spec.conditions.cabin, 'economy')
+  assert.equal(draft.spec.budget_max, 800)
+  assert.equal(draft.spec.quantity, 2)
+  assert.equal(draft.missing_fields.length, 0)
 })
 
 test('localIntent degrades gracefully without a model and softmax handles empty input', () => {

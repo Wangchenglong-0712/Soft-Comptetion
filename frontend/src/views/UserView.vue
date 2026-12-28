@@ -27,6 +27,7 @@ import {
   validatePaymentProof,
 } from '../utils/order'
 import { useDataCenter } from '../composables/useDataCenter'
+import { buildOfflineDraft } from '../utils/offlineDraft'
 import {
   AIRLINE_OPTIONS,
   CABIN_OPTIONS,
@@ -1970,7 +1971,16 @@ async function runAiDraft() {
     if (draft.spec) applyDraftSpecToForm(draft.spec)
     showToast(draft.source === 'local_model' ? '本地端侧模型已生成草稿，请核对' : 'AI 已生成草稿，请核对后提交')
   } catch (e) {
-    aiDraftError.value = e.message || 'AI 草稿生成失败'
+    // 服务端/网络不可用时使用端侧离线规则草稿兜底（零网络，只回填表单，不自动提交）
+    const offline = text ? buildOfflineDraft(text) : null
+    if (offline && offline.draft && offline.draft.spec && offline.draft.spec.conditions.route) {
+      aiDraftResult.value = offline.draft
+      applyDraftSpecToForm(offline.draft.spec)
+      aiDraftError.value = ''
+      showToast('服务暂不可用，已用端侧离线草稿回填，请核对后提交')
+    } else {
+      aiDraftError.value = e.message || 'AI 草稿生成失败'
+    }
   } finally {
     aiDraftBusy.value = false
   }

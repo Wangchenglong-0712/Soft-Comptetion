@@ -46,6 +46,7 @@ export const SOURCE_LABEL = {
   cloud_llm: '云端大模型',
   cloud_vision: '云端多模态',
   local_model: '本地端侧模型',
+  offline_local: '端侧离线草稿',
   rules: '规则兜底',
   none: '未识别',
 }
