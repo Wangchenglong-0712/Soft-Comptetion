@@ -3464,7 +3464,7 @@ onUnmounted(() => {
       @close="altOrder = null"
     />
 
-    <div v-if="toast" class="toast">{{ toast }}</div>
+    <div v-if="toast" class="toast" role="status" aria-live="polite">{{ toast }}</div>
   </div>
 </template>
 

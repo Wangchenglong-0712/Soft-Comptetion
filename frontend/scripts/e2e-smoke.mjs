@@ -525,6 +525,14 @@ async function main() {
       `document.body.innerText.includes('仅本地 AI（不上传云端模型）')`,
       { timeout: 8000, label: 'local-only AI policy saved' }
     )
+    // 等待成绩单：打开「我的数据」时加载汇总（无快照/未付款不参与节省统计）
+    await cdp.waitFor(
+      `(() => {
+        const el = document.querySelector('[data-testid="wait-recap-block"]')
+        return Boolean(el) && Boolean(document.querySelector('[data-testid="wait-recap-refresh-btn"]')) && el.innerText.includes('委托总数')
+      })()`,
+      { timeout: 8000, label: 'wait recap summary loaded' }
+    )
     // Web Push 系统通知入口（安全上下文/浏览器能力检测由页面提示）
     await cdp.waitFor(`document.querySelector('[data-testid="push-notify-block"]') !== null`, {
       timeout: 5000,
