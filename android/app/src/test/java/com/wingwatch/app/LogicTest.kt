@@ -42,6 +42,65 @@ class LogicTest {
     }
 
     @Test
+    fun backgroundSyncBaselineMarksExistingWithoutAlerts() {
+        val cards = listOf(
+            CardSnapshot(id = 11, orderId = 1, status = "pending", title = "旧决策卡"),
+            CardSnapshot(id = 12, orderId = 2, status = "confirmed", title = "已确认")
+        )
+        val orders = listOf(
+            OrderSnapshot(id = 1, status = "awaiting_payment", target = "旧待付款"),
+            OrderSnapshot(id = 2, status = "watching", target = "蹲守中")
+        )
+        val decision = BackgroundSyncLogic.plan(
+            cards, orders, emptySet(), emptySet(), baseline = true
+        )
+        assertTrue(decision.alerts.isEmpty())
+        assertEquals(setOf(11L, 12L), decision.seenCards)
+        assertEquals(setOf(1L), decision.seenPayments)
+        // 第二次同步（baseline=false）同一批数据不应重复提示
+        val again = BackgroundSyncLogic.plan(
+            cards, orders, decision.seenCards, decision.seenPayments, baseline = false
+        )
+        assertTrue(again.alerts.isEmpty())
+    }
+
+    @Test
+    fun backgroundSyncEmitsOnlyNewPendingCardsAndAwaitingPaymentOrders() {
+        val decision = BackgroundSyncLogic.plan(
+            cards = listOf(
+                CardSnapshot(id = 21, orderId = 5, status = "pending", title = "福州-成都降价"),
+                CardSnapshot(id = 22, orderId = 5, status = "rejected", title = "已拒绝")
+            ),
+            orders = listOf(
+                OrderSnapshot(id = 5, status = "awaiting_payment", target = "福州-成都"),
+                OrderSnapshot(id = 6, status = "watching", target = "继续蹲")
+            ),
+            seenCards = setOf(20L),
+            seenPayments = emptySet(),
+            baseline = false
+        )
+        assertEquals(2, decision.alerts.size)
+        val cardAlert = decision.alerts.first { it.kind == "card" }
+        assertEquals(21L, cardAlert.cardId)
+        assertEquals(5L, cardAlert.orderId)
+        assertEquals("福州-成都降价", cardAlert.body)
+        val payAlert = decision.alerts.first { it.kind == "payment" }
+        assertEquals(5L, payAlert.orderId)
+        assertTrue(payAlert.body.contains("已锁定意向价"))
+        assertTrue(decision.seenCards.containsAll(listOf(20L, 21L, 22L)))
+        assertEquals(setOf(5L), decision.seenPayments)
+        // 重复同步不重复提醒
+        val repeat = BackgroundSyncLogic.plan(
+            cards = listOf(CardSnapshot(21, 5, "pending", "福州-成都降价")),
+            orders = listOf(OrderSnapshot(5, "awaiting_payment", "福州-成都")),
+            seenCards = decision.seenCards,
+            seenPayments = decision.seenPayments,
+            baseline = false
+        )
+        assertTrue(repeat.alerts.isEmpty())
+    }
+
+    @Test
     fun normalizeServerUrlRequiresHttpsForPublicHosts() {
         assertEquals(
             "https://wingwatch.example.com",

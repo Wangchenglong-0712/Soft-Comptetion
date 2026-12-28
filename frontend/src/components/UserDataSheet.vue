@@ -228,7 +228,7 @@ const emit = defineEmits([
           不依赖飞书。当前已订阅 {{ (pushStatus && pushStatus.subscriptions && pushStatus.subscriptions.length) || 0 }} 台设备。
         </p>
         <p v-if="androidShell" class="push-tip" data-testid="android-native-notify-tip">
-          当前为 Android App：原生客户端请使用页面顶部「开启通知」启用原生系统通知（App 运行/后台存活时生效），不依赖浏览器 Web Push。
+          当前为 Android App：原生客户端请使用页面顶部「开启通知」启用原生系统通知（前台约 15 秒轮询；后台由系统周期同步约 15 分钟一次，受系统省电策略影响可能延后，通知支持直接「同意购买 / 暂不」），不依赖浏览器 Web Push。
         </p>
         <p v-else-if="pushStatus && !pushStatus.enabled" class="push-tip">服务端未启用 Web Push（WEB_PUSH_ENABLED=false）。</p>
         <p v-else-if="!windowSecureContext" class="push-tip">

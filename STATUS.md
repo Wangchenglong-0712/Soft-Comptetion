@@ -8,7 +8,8 @@
 - **迁移 `0024_ai_token_usage`**：`ai_invocations` 增加 `prompt_tokens`/`completion_tokens`/`total_tokens`（旧行默认 0），支持回滚（回滚删列）。
 - **成本与配额**：`AIAuditService.stats()` 新增 `tokens`、`cost`（按 `AI_PRICE_PROMPT_PER_MTOK` / `AI_PRICE_COMPLETION_PER_MTOK` 估算，未配置单价时 `configured=false` 且不估算金额）及按用途/按日 token 聚合；`AIQuotaGuard` 支持 `AI_DAILY_CLOUD_TOKEN_LIMIT` 每日 token 上限（与调用次数并行，超限 429 并提示「仅本地 AI」），`GET /api/ai/ops` 返回 token 配额与单价；管理端 AI 审计面板展示总 Token、估算成本、每日 Token 上限与逐条 token（入/出）明细。
 - **等待成绩单**：新增只读服务 `backend/app/services/wait_recap.py` 与 `GET /api/me/wait-recap`（用户仅本人；管理员需显式 `user_id`），汇总守候时长、巡检轮次、决策卡确认/拒绝/过期/待确认与确认率、实付金额（未回填实付按锁价），对机票委托按“激活后同航线同日期最早真实快照 × 已付款张数 − 实付金额”估算节省金额（无快照/未付款/非机票返回 `null`，不编造；负值计入多付）；不写库、零云端调用、不新增表。用户端「我的数据」新增「等待成绩单」区块（`frontend/src/utils/waitRecap.js` 纯函数 + `UserDataSheet` 展示 + `useDataCenter.loadWaitRecap` 接入打开/刷新）。
-- **验证证据**：新增 `backend/tests/test_ai_token_usage.py`（6 项）、`backend/tests/test_wait_recap.py`（2 项：汇总口径/权限隔离）、`frontend/tests/wait-recap.test.mjs`（4 项）与 `components.test.mjs` 等待成绩单 SSR 用例（1 项）；`test_llm_client.py` 新增 4 项（usage 归一/别名、JSON 与视觉 usage、SSE usage 块与 `stream_options`、旧测试桩兼容）；迁移回滚用例覆盖 0024。后端 **669 passed / 86 测试文件**，前端 **50 passed**。
+- **Android 后台触达与通知快捷操作（零新增依赖）**：新增 `BackgroundSync.kt`（`BackgroundSyncLogic.plan` 纯逻辑 + `LocalNotifier` 统一通知/深链/操作按钮 + `BackgroundSync` AlarmManager 非精确重复约 15 分钟一次 + `SyncReceiver`/`BootReceiver`/`NotificationActionReceiver`）；前台与后台共用按用户隔离的本机已见集合（首次基线不补发旧通知）避免重复提醒；决策卡通知添加「同意购买 / 暂不」按钮，后台线程调用既有确认/拒绝接口且显式禁止 401 自动重新注册身份；开机/应用更新后恢复定时；受系统 Doze 影响可能延后、App 被强制停止后需重新打开（无 FCM 凭据，未接入 FCM）；已重新构建签名 APK（`dist\wingwatch-v4.9.0.apk`，7.62 MB）并校验权限/包信息。
+- **验证证据**：新增 `backend/tests/test_ai_token_usage.py`（6 项）、`backend/tests/test_wait_recap.py`（2 项：汇总口径/权限隔离）、`frontend/tests/wait-recap.test.mjs`（4 项）与 `components.test.mjs` 等待成绩单 SSR 用例（1 项）；`test_llm_client.py` 新增 4 项；Android `LogicTest.kt` 新增 2 项后台同步基线/去重逻辑单测（共 6 项，离线 `testDebugUnitTest` 通过）；迁移回滚用例覆盖 0024。后端 **669 passed / 86 测试文件**，前端 **50 passed**。
 
 ## 0. v4.9 最终加固（2026-12-28）
 
@@ -60,7 +61,7 @@ powershell -ExecutionPolicy Bypass -File scripts\quality.ps1
 
 - 后端：`pytest` 全量（当前 669 项 / 86 个测试文件，含新增 `test_admin_sessions.py`）+ 覆盖率门禁（≥80%）；文档一致性、密钥扫描、备份恢复演练、离线 AI 评测 61/61。
 - 前端：lint（含 `public/sw.js` 语法检查）、50 项 Node 单测（含 `offline-snapshot.test.mjs`）、构建、E2E（新增管理端退出后旧会话令牌 401、PWA 断网重载离线壳/快照、恢复网络自动刷新）。
-- Android：在 ASCII 临时目录执行 Gradle `testDebugUnitTest`（4 项逻辑单测），CI 已加入对应 Job。
+- Android：在 ASCII 临时目录执行 Gradle `testDebugUnitTest`（6 项逻辑单测，含后台同步基线与去重），CI 已加入对应 Job；`构建APK.ps1` 完整构建与签名校验通过。
 - 安全/配置：密钥扫描、文档一致性（含版本一致性）、备份恢复演练、离线 AI 评测 61/61。
 - 回测脚本：`python -X utf8 scripts/forecast_backtest_report.py --history-days 30`；仓库自带演示库无真实用户历史样本时返回 0 条，不应据此宣称预测准确率。
 
@@ -69,6 +70,6 @@ powershell -ExecutionPolicy Bypass -File scripts\quality.ps1
 - 真实用户规模测试（首次建单耗时、通知触达/误报率、确认率/节省金额）尚未开展，需要真实用户参与；当前本机库 `pilot_metrics.py` 实测 `users_with_orders=0`（脚本以 `--min-users 1` 返回非零），不能宣称已有真实用户效果。
 - 真实价格预测效果需要 2–3 周真实快照积累；当前仓库库内没有足够样本。
 - FlyAI / 第二真实源与容器生产环境真实票源连通性需要部署环境提供凭据/CLI；本仓库默认容器模板不包含 FlyAI CLI。
-- Android 真机完整点击回归与 FCM 后台推送需要真机/推送密钥；当前环境 `adb devices` 无设备、无 AVD，仓库也无 `google-services.json`/Firebase 凭据，属于外部阻塞项；已补 JVM 单测、CI 构建测试与通知深链代码，但未声称完成真机全流程回归。
+- Android 真机完整点击回归与 FCM 后台推送需要真机/推送密钥；当前环境 `adb devices` 无设备、无 AVD，仓库也无 `google-services.json`/Firebase 凭据，属于外部阻塞项；已补 JVM 单测（含后台同步逻辑）、CI 构建测试、通知深链与通知操作按钮代码，并已用 `AlarmManager` 非精确周期同步（约 15 分钟一次，受 Doze 影响可能延后）实现无 FCM 的后台触达兜底，但未声称完成真机全流程回归。
 - 第二真实等待品类需要可稳定访问且合规的真实数据源/API 凭据（如演出/餐厅/酒店开放接口），当前仓库未提供此类凭据；为避免伪造“真实品类”，未用 Mock 冒充。真正端侧大模型（非现有轻量逻辑回归意图模型）需额外模型权重/运行时依赖，需先确认引入方式。
 - 多进程/多实例调度：已完成持久化每单调度状态 + 既有数据库租约锁；真正多 worker 实时 WS/事件总线仍需 PostgreSQL LISTEN/NOTIFY 或 Redis 等外部依赖（需用户确认引入），完整方案对比见 `docs/多实例与事件总线评估.md`。第二真实等待品类仍是需真实数据源凭据的后续项。

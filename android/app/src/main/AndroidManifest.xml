@@ -4,6 +4,7 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <application
         android:allowBackup="false"
@@ -35,5 +36,16 @@
                 <data android:mimeType="image/*" />
             </intent-filter>
         </activity>
+        <!-- 后台周期同步（AlarmManager 非精确重复，约 15 分钟一次；受系统 Doze 影响可能延后） -->
+        <receiver android:name=".SyncReceiver" android:exported="false" />
+        <!-- 通知栏快捷操作：同意购买 / 暂不（不自动注册新身份，失败提示打开 App 重试） -->
+        <receiver android:name=".NotificationActionReceiver" android:exported="false" />
+        <!-- 开机/应用更新后恢复后台周期同步（仅做定时注册，不执行敏感操作） -->
+        <receiver android:name=".BootReceiver" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

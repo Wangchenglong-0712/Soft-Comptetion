@@ -116,11 +116,11 @@ class ApiClient(context: Context) {
 
     fun getMe(): JSONObject = request("GET", "/api/users/me", null, auth = true)
 
-    fun listOrders(): JSONObject =
-        request("GET", "/api/orders?user_id=${enc(userId)}", null, auth = true)
+    fun listOrders(allowReregister: Boolean = true): JSONObject =
+        request("GET", "/api/orders?user_id=${enc(userId)}", null, auth = true, allowReregister = allowReregister)
 
-    fun listCards(): JSONObject =
-        request("GET", "/api/cards?user_id=${enc(userId)}", null, auth = true)
+    fun listCards(allowReregister: Boolean = true): JSONObject =
+        request("GET", "/api/cards?user_id=${enc(userId)}", null, auth = true, allowReregister = allowReregister)
 
     fun parseOrder(text: String): JSONObject {
         val body = JSONObject().put("text", text)
@@ -146,11 +146,11 @@ class ApiClient(context: Context) {
     fun refreshOrder(orderId: Long): JSONObject =
         request("POST", "/api/orders/$orderId/refresh", JSONObject(), auth = true, readTimeoutMs = 30000)
 
-    fun confirmCard(cardId: Long): JSONObject =
-        request("POST", "/api/cards/$cardId/confirm", JSONObject(), auth = true)
+    fun confirmCard(cardId: Long, allowReregister: Boolean = true): JSONObject =
+        request("POST", "/api/cards/$cardId/confirm", JSONObject(), auth = true, allowReregister = allowReregister)
 
-    fun rejectCard(cardId: Long): JSONObject =
-        request("POST", "/api/cards/$cardId/reject", JSONObject(), auth = true)
+    fun rejectCard(cardId: Long, allowReregister: Boolean = true): JSONObject =
+        request("POST", "/api/cards/$cardId/reject", JSONObject(), auth = true, allowReregister = allowReregister)
 
     fun confirmPayment(
         orderId: Long,

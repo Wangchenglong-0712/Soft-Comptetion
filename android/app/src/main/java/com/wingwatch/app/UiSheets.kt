@@ -440,7 +440,7 @@ private fun MainActivity.DataSheet() {
         Spacer(Modifier.height(8.dp))
 
         WwBlock(title = "系统通知与通道自检") {
-            Text("当前原生通知权限：${notificationPermissionLabel(notifyPerm)}。开启后，App 运行或后台存活时收到决策卡、待付款提醒会弹出系统通知；App 被系统彻底杀掉后需依赖后端外部通知通道（飞书/企业微信/钉钉/Bark/Webhook）。", fontSize = 12.sp, color = WwTextMuted, lineHeight = 17.sp)
+            Text("当前原生通知权限：${notificationPermissionLabel(notifyPerm)}。开启后，前台约每 15 秒轮询；后台由系统周期同步（约 15 分钟一次，受系统 Doze 省电策略影响可能延后），收到决策卡/待付款提醒会弹出系统通知，决策卡通知可直接点「同意购买 / 暂不」；App 被强制停止后需重新打开或依赖后端外部通知通道（飞书/企业微信/钉钉/Bark/Webhook）。", fontSize = 12.sp, color = WwTextMuted, lineHeight = 17.sp)
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 when {

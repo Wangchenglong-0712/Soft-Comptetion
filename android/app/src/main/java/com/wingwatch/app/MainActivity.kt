@@ -1,10 +1,7 @@
 package com.wingwatch.app
 
 import android.Manifest
-import android.app.Notification
-import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.app.PendingIntent
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ContentValues
@@ -40,7 +37,6 @@ import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicInteger
 
 class MainActivity : ComponentActivity() {
     internal lateinit var prefs: SharedPreferences
@@ -68,8 +64,6 @@ class MainActivity : ComponentActivity() {
     private var consecutiveFailures = 0
     private var polling = false
     private var identityGeneration = 0
-    private val seenCardIds = HashSet<Long>()
-    private val seenPaymentOrderIds = HashSet<Long>()
 
     /* ---------- 主列表 / 简报 ---------- */
     internal var orders by mutableStateOf<List<OrderItem>>(emptyList())
@@ -523,8 +517,6 @@ class MainActivity : ComponentActivity() {
                 runOnUiThread {
                     if (destroyed) return@runOnUiThread
                     serviceStatus = statusRes
-                    seenCardIds.clear()
-                    seenPaymentOrderIds.clear()
                     applyData(ordersRes, cardsRes, initial = true)
                     online = true
                     consecutiveFailures = 0
@@ -532,6 +524,7 @@ class MainActivity : ComponentActivity() {
                     screen = "main"
                     notifyPerm = currentNotificationPermission()
                     startPolling()
+                    BackgroundSync.schedule(this)
                     loadDailyBrief()
                     prefetchReminders()
                 }
@@ -591,13 +584,20 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun detectNewNotifications(initial: Boolean) {
+        val userId = api.userId
         if (initial) {
-            cards.forEach { seenCardIds.add(it.id) }
-            orders.filter { it.status == "awaiting_payment" }.forEach { seenPaymentOrderIds.add(it.id) }
+            BackgroundSync.markSeenBaseline(
+                this,
+                userId,
+                cards.map { it.id },
+                orders.filter { it.status == "awaiting_payment" }.map { it.id }
+            )
             return
         }
         cards.forEach { card ->
-            if (seenCardIds.add(card.id) && card.status == "pending") {
+            // 与后台周期同步共用本机已见集合：先占位再判断是否待确认，避免重复通知
+            val isNew = BackgroundSync.claimCard(this, userId, card.id)
+            if (isNew && card.status == "pending") {
                 showSystemNotification(
                     "望航 · 蹲到了",
                     card.title.ifBlank { "有新的决策卡" },
@@ -607,7 +607,9 @@ class MainActivity : ComponentActivity() {
             }
         }
         orders.forEach { order ->
-            if (order.status == "awaiting_payment" && seenPaymentOrderIds.add(order.id)) {
+            if (order.status == "awaiting_payment" &&
+                BackgroundSync.claimPayment(this, userId, order.id)
+            ) {
                 showSystemNotification(
                     "望航 · 待付款提醒",
                     "${order.target} 已锁定意向价，请到官方页面付款",
@@ -2748,8 +2750,6 @@ class MainActivity : ComponentActivity() {
             agentSessionId = ""
             prefs.edit().remove(KEY_AGENT_SESSION).apply()
         }
-        seenCardIds.clear()
-        seenPaymentOrderIds.clear()
     }
 
     /* ---------- 系统通知 ---------- */
@@ -2759,15 +2759,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun ensureNotificationChannel() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-        if (manager.getNotificationChannel(NOTIFY_CHANNEL_ID) != null) return
-        val channel = NotificationChannel(
-            NOTIFY_CHANNEL_ID, "望航提醒", NotificationManager.IMPORTANCE_HIGH
-        )
-        channel.description = "决策卡、待付款变化与出行提醒"
-        channel.enableVibration(true)
-        manager.createNotificationChannel(channel)
+        LocalNotifier.ensureChannel(this)
     }
 
     private fun notificationsEnabled(): Boolean {
@@ -2817,36 +2809,14 @@ class MainActivity : ComponentActivity() {
         cardId: Long? = null
     ) {
         if (currentNotificationPermission() != "granted") return
-        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-        ensureNotificationChannel()
-        var safeTitle = title.trim().ifEmpty { "望航" }
-        if (safeTitle.length > 80) safeTitle = safeTitle.substring(0, 80)
-        var safeBody = body.trim()
-        if (safeBody.length > 500) safeBody = safeBody.substring(0, 500)
-        val intent = Intent(this, MainActivity::class.java)
-        intent.flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        if (orderId != null && orderId > 0L) intent.putExtra(EXTRA_ORDER_ID, orderId)
-        if (cardId != null && cardId > 0L) intent.putExtra(EXTRA_CARD_ID, cardId)
-        val requestCode = ((orderId ?: 0L) * 31L + (cardId ?: 0L)).toInt()
-        val pendingIntent = PendingIntent.getActivity(
-            this, requestCode, intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            Notification.Builder(this, NOTIFY_CHANNEL_ID)
+        if (cardId != null && cardId > 0L) {
+            // 决策卡通知附带「同意购买 / 暂不」快捷操作（与后台同步共用同一通知构造器）
+            LocalNotifier.showCard(this, title, body, orderId ?: 0L, cardId)
+        } else if (orderId != null && orderId > 0L) {
+            LocalNotifier.showPayment(this, title, body, orderId)
         } else {
-            @Suppress("DEPRECATION")
-            Notification.Builder(this).setPriority(Notification.PRIORITY_HIGH)
-                .setDefaults(Notification.DEFAULT_ALL)
+            LocalNotifier.showSimple(this, title, body)
         }
-        builder.setSmallIcon(R.drawable.ic_stat_notify)
-            .setContentTitle(safeTitle)
-            .setContentText(safeBody)
-            .setStyle(Notification.BigTextStyle().bigText(safeBody))
-            .setAutoCancel(true)
-            .setShowWhen(true)
-            .setContentIntent(pendingIntent)
-        manager.notify(NOTIFY_ID.incrementAndGet(), builder.build())
     }
 
     override fun onRequestPermissionsResult(
@@ -3006,6 +2976,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         if (!::prefs.isInitialized) return
         notifyPerm = currentNotificationPermission()
+        if (serverUrl.isNotEmpty()) BackgroundSync.schedule(this)
         if (screen == "main" && serverUrl.isNotEmpty()) refreshData(true)
         if (screen == "offline" && !discoveryRunning) startDiscovery()
     }
@@ -3025,11 +2996,9 @@ class MainActivity : ComponentActivity() {
         private const val KEY_AGENT_SESSION = "agent_session_id"
         private const val KEY_AGENT_SEEN = "agent_entry_seen"
         private const val REQ_NOTIFY_PERMISSION = 1003
-        private const val NOTIFY_CHANNEL_ID = "wingwatch_alerts"
         private const val EXTRA_ORDER_ID = "ww_order_id"
         private const val EXTRA_CARD_ID = "ww_card_id"
         private const val POLL_INTERVAL_MS = 15000L
         private const val DISCOVERY_RETRY_MS = 6000L
-        private val NOTIFY_ID = AtomicInteger(1000)
     }
 }

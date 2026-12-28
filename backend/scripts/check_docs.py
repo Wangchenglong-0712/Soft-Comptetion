@@ -46,7 +46,7 @@ REQUIRED_TERMS: dict[str, list[str]] = {
         "export_ai_feedback", "audit_python_deps", "useDataCenter",
         "admin_sessions", "ww-shell-4.9", "rate_limit_events", "0023_admin_sessions",
         "0024_ai_token_usage", "AI_DAILY_CLOUD_TOKEN_LIMIT", "AI_PRICE_PROMPT_PER_MTOK",
-        "等待成绩单", "wait-recap",
+        "等待成绩单", "wait-recap", "AlarmManager", "后台周期同步",
     ],
     "环境说明.txt": [
         "Web Push", "TOTP", "REQUIRE_HTTPS", "anchor_audit_chain", "backup_drill",
@@ -63,6 +63,7 @@ REQUIRED_TERMS: dict[str, list[str]] = {
         "last_event", "export_ai_feedback", "audit_python_deps", "useDataCenter",
         "admin_sessions", "ww-shell-4.9", "rate_limit_events", "0023_admin_sessions",
         "0024_ai_token_usage", "AI_DAILY_CLOUD_TOKEN_LIMIT", "等待成绩单", "wait-recap",
+        "BackgroundSync", "AlarmManager",
     ],
     "工程化说明.md": [
         "Web Push", "离线锚点", "回滚", "文档一致性", "TOTP", "备份恢复演练",
@@ -70,6 +71,7 @@ REQUIRED_TERMS: dict[str, list[str]] = {
         "notification_channel_events", "export_ai_feedback", "useDataCenter",
         "admin_sessions", "offlineSnapshot", "rate_limit_events", "0023_admin_sessions",
         "0024_ai_token_usage", "AI_DAILY_CLOUD_TOKEN_LIMIT", "等待成绩单", "wait-recap",
+        "BackgroundSync", "AlarmManager",
     ],
     "演示与验收.md": [
         "Web Push", "多品类", "恢复码", "支付回执", "eval_ai", "backup_drill",
@@ -88,7 +90,8 @@ REQUIRED_TERMS: dict[str, list[str]] = {
         "Web Push", "TOTP", "锚点", "多品类", "回滚", "离线 AI 评测",
         "v4.6", "v4.7", "v4.9", "未命中诊断", "webcal", "0021_notification_channel_events",
         "0023_admin_sessions", "0024_ai_token_usage", "AI_DAILY_CLOUD_TOKEN_LIMIT",
-        "等待成绩单", "wait-recap", "admin_sessions", "ww-shell-4.9",
+        "等待成绩单", "wait-recap", "AlarmManager", "后台周期同步",
+        "admin_sessions", "ww-shell-4.9",
     ],
     "智能体架构.md": [
         "AI_DAILY_CLOUD_CALL_LIMIT", "eval_ai", "离线评测", "护栏",
