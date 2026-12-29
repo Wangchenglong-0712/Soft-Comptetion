@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # 望航 WingWatch 单镜像交付（多阶段：Node 构建前端 → Python 运行时 + dist）
 # 本地演示：docker compose up -d --build（8000 端口；数据放命名卷 wingwatch-data）
-# 服务器生产部署：docker compose -f docker-compose.prod.yml --env-file .env.production up -d --build（见 docs/服务器部署.md）
+# 服务器生产部署：docker compose -f docker-compose.prod.yml --env-file .env.production up -d --build（步骤见 README「服务器部署（最终形态，推荐）」与 deploy/ 目录）
 
 FROM node:22-bookworm-slim AS frontend-build
 WORKDIR /app/frontend

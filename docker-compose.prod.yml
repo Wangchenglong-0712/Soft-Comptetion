@@ -3,7 +3,7 @@
 #   cp deploy/env.production.example .env.production
 #   编辑 .env.production（至少修改 DOMAIN 与 ADMIN_TOKEN）
 #   docker compose -f docker-compose.prod.yml --env-file .env.production up -d --build
-# 说明：详细步骤、宿主机部署与运维清单见 docs/服务器部署.md
+# 说明：详细步骤、宿主机部署与运维清单见 README「服务器部署（最终形态，推荐）」与 deploy/ 目录
 name: wingwatch
 services:
   wingwatch:
