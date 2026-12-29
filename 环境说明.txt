@@ -5,7 +5,7 @@
 系统: Windows（用户终端为 PowerShell；另提供 Docker / Linux 启动脚本）
 品牌: 产品名「望航」WingWatch；历史数据库文件名 data\wait4you.db 与旧前端存储键保留向后兼容
 
-说明: 历史 docs/ 目录与 STATUS.md 已在 v4.12 精简仓库时移除，文档入口统一为 README.md 与本文件。
+说明: 历史 docs/ 目录与 STATUS.md 已在 v4.12 精简仓库时移除（仅保留 docs/images/ 下 README 展示用的两张真实页面截图），文档入口统一为 README.md 与本文件。
 
 一、Python 环境（conda 虚拟环境，不使用全局环境）
 ----------------------------------------------------

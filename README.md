@@ -28,6 +28,10 @@ powershell -ExecutionPolicy Bypass -File .\构建APK.ps1 -ServerUrl https://你�
 
 > **v4.11 基线 · AI 主理值守（迁移 `0025_ai_watch_director`）**：事件驱动的 **AI 值守回合**在巡检/命中/定时事件后评估静默观察/主动提醒/策略建议/命中建议并写入可核对日志；**AI 策略师**（主策略 + 放宽阶梯 + 历史备选，采纳需确认）；**AI 购买顾问**（命中时刻时机/风险/历史备选）；可对话 **AI 值守站会**（改单只出待确认方案）；**每周等待复盘**与可采纳偏好观察；**AI 分级授权**（`ai_autonomy=advise|assist`）与 **AI 可逆小代办**（每件写 `AI_ACTION` 回执、可一键撤销；AI 不自动改单/确认决策卡/付款/发消息）。
 
+| 管理员看板（PC，真实页面截图） | 手机用户端（真实页面截图） |
+|---|---|
+| ![管理员看板](docs/images/admin-dashboard.png) | ![手机用户端](docs/images/mobile-user.png) |
+
 ## 一分钟了解
 
 | 维度 | 已实现能力 |
@@ -225,6 +229,7 @@ backend/     FastAPI 后端：engines / api / services / models / data（机场�
 frontend/    Vue3 + Vite 双端：views（UserView/AdminView）、composables（useDataCenter/useUserOrderActions）、components、utils、ai（本地意图模型权重模块）、tests（66 项）、scripts（e2e/lint）
 android/     纯原生 Android 客户端 Gradle 工程（Kotlin + Jetpack Compose + Material 3；app/src/main/java/...；JVM 单测 25 项）；本地 Gradle/SDK 在 tools/（不入库）
 deploy/      Caddyfile / nginx.conf / wingwatch.service / env.production.example（服务器生产部署）
+docs/images/ README 展示用的真实页面截图（管理员看板、手机用户端）
 scripts/     quality.ps1 12 步本地一键门禁；start.sh Linux/macOS 启动脚本
 构建APK.ps1  Android APK 一键构建脚本（Gradle assembleRelease + apksigner verify，产物 dist\wingwatch-v4.12.0.apk；支持 -ServerUrl 注入服务器默认地址）
 启动服务.ps1 本地演示一键启动（用局域网模拟服务器运行，支持 -Https，可参数化 Python/npm 路径）
