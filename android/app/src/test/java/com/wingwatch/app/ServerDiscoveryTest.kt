@@ -59,4 +59,30 @@ class ServerDiscoveryTest {
             assertFalse("expected public host: $host", ServerDiscovery.isPrivateOrLocalHost(host))
         }
     }
+
+    @Test
+    fun normalizeServerUrlDefaultsToHttpsForPublicIpAddress() {
+        assertEquals("https://115.29.162.197", ServerDiscovery.normalizeServerUrl("115.29.162.197"))
+        assertEquals("https://115.29.162.197", ServerDiscovery.normalizeServerUrl("  https://115.29.162.197/  "))
+        assertEquals("https://115.29.162.197:8443/app", ServerDiscovery.normalizeServerUrl("115.29.162.197:8443/app/"))
+        expectIllegal { ServerDiscovery.normalizeServerUrl("http://115.29.162.197") }
+    }
+
+    @Test
+    fun isAllowedProbeUrlAllowsHttpsAndPrivateHttpOnly() {
+        assertTrue(ServerDiscovery.isAllowedProbeUrl("https://115.29.162.197/health"))
+        assertTrue(ServerDiscovery.isAllowedProbeUrl("https://wingwatch.example.com/health"))
+        assertTrue(ServerDiscovery.isAllowedProbeUrl("http://192.168.1.20:8000/health"))
+        assertTrue(ServerDiscovery.isAllowedProbeUrl("http://10.0.2.2:8000/health"))
+        assertTrue(ServerDiscovery.isAllowedProbeUrl("http://127.0.0.1:8000/health"))
+        assertFalse(ServerDiscovery.isAllowedProbeUrl("http://115.29.162.197/health"))
+        assertFalse(ServerDiscovery.isAllowedProbeUrl("http://wingwatch.example.com/health"))
+        assertFalse(ServerDiscovery.isAllowedProbeUrl("ftp://192.168.1.20/health"))
+        assertFalse(ServerDiscovery.isAllowedProbeUrl("not a url"))
+    }
+
+    @Test
+    fun buildConfigInjectsConfiguredDefaultServerUrl() {
+        assertEquals("https://115.29.162.197", BuildConfig.DEFAULT_SERVER_URL)
+    }
 }

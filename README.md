@@ -14,15 +14,17 @@
 # 2) 一键质量门禁（12 步，零网络；约 8 分钟，主要是后端 691 项 pytest）
 powershell -ExecutionPolicy Bypass -File scripts\quality.ps1
 
-# 3) 可选：构建 Android APK（需要本机 JDK 17+ 与 tools\ 下的 Gradle/SDK）
-powershell -ExecutionPolicy Bypass -File .\构建APK.ps1 -ServerUrl https://你的域名
+# 3) 可选：构建 Android APK（需要本机 JDK 17+ 与 tools\ 下的 Gradle/SDK；默认连接 https://115.29.162.197）
+powershell -ExecutionPolicy Bypass -File .\构建APK.ps1
 ```
 
-- **3 条可复现验证**：`backend/` 下 `python -X utf8 scripts/coverage_check.py --min 80 --show 10 -q -p no:cacheprovider`（691 项通过 + app 行覆盖率 88.4%）；`frontend/` 下 `npm run test:coverage`（75 项通过 + utils/composables/ai 行覆盖率 94.7%）与 `npm run e2e`（真实无头浏览器端到端）；Android `gradle testDebugUnitTest`（25 项 JVM 单测，步骤见 [`环境说明.txt`](环境说明.txt)）。
+- **3 条可复现验证**：`backend/` 下 `python -X utf8 scripts/coverage_check.py --min 80 --show 10 -q -p no:cacheprovider`（691 项通过 + app 行覆盖率 88.4%）；`frontend/` 下 `npm run test:coverage`（75 项通过 + utils/composables/ai 行覆盖率 94.7%）与 `npm run e2e`（真实无头浏览器端到端）；Android `gradle testDebugUnitTest`（28 项 JVM 单测，步骤见 [`环境说明.txt`](环境说明.txt)）。
 - **演示路线**：用户端 `/u` 用 AI 帮填或截图建单 → 管理员端触发真实巡检/查看诊断 → 命中后手机决策卡点「同意购买」跳官方飞猪链接 → 回填订单号/实付金额生成可核验支付回执 → 管理端审计链/回执校验；「我的数据」可看等待成绩单、通知自检、日历订阅、仅本地 AI 开关与身份恢复/迁移。
 - **真实票价所需**：`REAL_FLIGHT_ENABLED=true` + FlyAI CLI（conda 环境内 `flyai`，或 `FLYAI_CLI_PATH`）或第二 HTTP 真实源（`FLIGHT_SECONDARY_SOURCE_*`）；无 Key、无 FlyAI 时 AI 与流程走本地降级仍可完整演示，容器生产模板默认关闭真实源。
 - **APK 分发**：`dist/` 不入库；推送 `v*` 标签或手动触发 `.github/workflows/android-release.yml`，Actions 会构建 debug 签名预览 APK 并上传 artifact、附到 GitHub Release；正式发布请用 `构建APK.ps1` 固定 `tools\apk-signing\wingwatch.jks` 并设置 `WINGWATCH_KEYSTORE_PASS`。
 - 文档入口：本 README + [`环境说明.txt`](环境说明.txt)（历史 `docs/` 目录与 `STATUS.md` 已在 v4.12 精简仓库时移除）。
+
+> **v4.12.1 · Android 连服修复**：APK 构建默认后端改为已部署服务器 `https://115.29.162.197`（`android/gradle.properties` 的 `wingwatch.serverUrl`，可用 `构建APK.ps1 -ServerUrl` 覆盖），手机移动网络首次打开即自动连接，不再依赖本地局域网发现；同时修复局域网 HTTP 演示被 Android 明文策略拦截的问题（`network_security_config.xml` 放行底层，应用层仍对公网主机强制 HTTPS），Android JVM 单测补至 28 项。
 
 > **v4.12 · AI 主导升级（迁移保持 `0025_ai_watch_director`）**：把 AI 从「值守建议者」推进为「软性决策主理」——**AI 优先值守决策**：云端可用时由 AI 基于事实信号（`price_drop` / `near_budget` / `deadline_soon` / `source_degraded` / `strategy_candidate`）自主选择静默、主动提醒、策略建议或澄清，可覆盖本地参考意见；硬性命中仍强制即时提醒，护栏拒绝时回退本地规则。**默认 `ai_autonomy=assist`** 并扩展 **AI 可逆小代办**：首次值守生成值守计划摘要、主动提醒生成价格洞察备忘、策略建议生成策略草稿，+ 备选摘要融合购买顾问、搭子消息草稿、付款后清单补充（全部留回执、可一键撤销；仍不自动改单/确认决策卡/付款/发消息）。**AI 站会每日首次打开自动生成/刷新当日简报**并展示「AI 已代办」与澄清问题；**策略师接口默认走云端 AI 解读**；智能体新增 `get_strategy_plan` / `get_purchase_advice` / `list_watch_logs` 工具（共 25 个）；管理端新增透明口径 **AI 主导率**（AI 值守决策占比 / 助手代办授权率 / AI 触达委托率 / 策略采纳率 / 代办覆盖率，`GET /api/ai/ops`、`GET /api/ai/watch/room` 与 `pilot_metrics.py`）。**v4.11 基线**保留 AI 主理值守（`0025_ai_watch_director`、站会/周复盘/分级授权）与 Android/PWA 同步。
 
@@ -77,8 +79,8 @@ Copy-Item backend\.env.example backend\.env
 
 # 可选：Docker / Compose 单镜像本地演示（Node 构建前端 → Python 运行时 + dist；数据放命名卷 wingwatch-data）
 docker compose up -d --build
-# 可选：打包纯原生 Android 客户端 APK（可注入服务器默认地址 -ServerUrl https://你的域名）
-powershell -ExecutionPolicy Bypass -File .\构建APK.ps1 -ServerUrl https://你的域名
+# 可选：打包纯原生 Android 客户端 APK（默认注入已部署服务器 https://115.29.162.197；可加 -ServerUrl 覆盖）
+powershell -ExecutionPolicy Bypass -File .\构建APK.ps1
 ```
 
 - 用户端（真实模式，手机）：`https://<服务器域名>/u`（本地演示时为 `http://<本机IP>:8000/u`）
@@ -173,7 +175,7 @@ C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\load_probe.py --base-url htt
 ```
 
 - **AI 主导升级（v4.12）**：`ai_watch.py` 云端 AI 基于结构化信号在 `silent/notify/card_advice/strategy_proposal/clarify` 中自主选择并覆盖本地参考（硬性命中强制 `card_advice`、数字护栏/信号白名单校验、失败回退本地）；`ai_auto_actions.py` 默认 `ai_assist` 档位新增 `watch_plan_digest` / `price_insight_note` / `strategy_brief`，并在备选摘要中融合 `purchase_advisor` 建议；`standup.py` 当日简报缺失/过期时自动生成并返回 `auto_actions`/`clarifications`；`GET /api/orders/{id}/strategy-plan` 默认 `use_cloud=true`（受仅本地 AI/配额/数字护栏约束）；智能体新增 `get_strategy_plan`/`get_purchase_advice`/`list_watch_logs` 只读工具；`AIWatchService.dominance_stats()` 输出 AI 主导率分解（`GET /api/ai/ops`、`GET /api/ai/watch/room`、`pilot_metrics.py`），管理端 AI 审计展示主导率卡片；默认每日云端调用上限提升至 200（`AI_DAILY_CLOUD_CALL_LIMIT`）。
-- **测试基线**：后端 **691 项**零网络 pytest（88 个测试文件；LLM/天气/Webhook/公开数据源全 MockTransport，业务库全内存 SQLite）+ 前端 **75 项** Node 单元测试（含核心组件 SSR 渲染测试与 `useDataCenter` / `useUserOrderActions` / `useUserAiDirector` 行为测试）+ Android **25 项** JVM 单测（`OrderFormLogic` / `Format` / `ServerDiscovery` / `BackgroundSyncLogic` 纯逻辑）+ 浏览器 E2E（管理员登录/真实委托详情/搜索/通知队列/**退出管理后旧会话令牌 401**、用户迁移/恢复码轮换/智能体/**手机视口真实用户 Pareto 备选/仅本地 AI 开关/Web Push 入口/旧 `/demo` 链接回退 `/u`**/**PWA 断网重载离线应用壳与离线只读快照/恢复网络自动刷新**）。行覆盖率门禁：后端 app ≥ 80%（实测 88.4%），前端 `utils + composables + ai` ≥ 80%（实测 94.7%）；v4.12 后补齐 `useDataCenter` / `useUserOrderActions` / `useUserAiDirector` 与 Android 表单/格式化/服务器地址逻辑单测。
+- **测试基线**：后端 **691 项**零网络 pytest（88 个测试文件；LLM/天气/Webhook/公开数据源全 MockTransport，业务库全内存 SQLite）+ 前端 **75 项** Node 单元测试（含核心组件 SSR 渲染测试与 `useDataCenter` / `useUserOrderActions` / `useUserAiDirector` 行为测试）+ Android **28 项** JVM 单测（`OrderFormLogic` / `Format` / `ServerDiscovery` / `BackgroundSyncLogic` 纯逻辑）+ 浏览器 E2E（管理员登录/真实委托详情/搜索/通知队列/**退出管理后旧会话令牌 401**、用户迁移/恢复码轮换/智能体/**手机视口真实用户 Pareto 备选/仅本地 AI 开关/Web Push 入口/旧 `/demo` 链接回退 `/u`**/**PWA 断网重载离线应用壳与离线只读快照/恢复网络自动刷新**）。行覆盖率门禁：后端 app ≥ 80%（实测 88.4%），前端 `utils + composables + ai` ≥ 80%（实测 94.7%）；v4.12 后补齐 `useDataCenter` / `useUserOrderActions` / `useUserAiDirector` 与 Android 表单/格式化/服务器地址逻辑单测。
 - **公开数据源回归**：`backend/tests/test_public_data.py` 覆盖各免 Key 客户端解析/缓存/TTL/失败降级/双源回退/路径与坐标校验、统一情报聚合、API 权限与率限、行程规划/决策卡/出行提醒集成及机场参考数据同步脚本；真实网络探活由管理员按需调用 `/api/intel/*`（不纳入 CI 零网络测试）。
 - **AI 实效与真实快照回测**：守候日报云端叙述的数字事实护栏支持千分位/小数/全角数字规范化并补齐完整事实载荷（有效期、待付款数量、委托总数等），降低格式差异导致的误降级；被拒绝时在 AI 审计记录 `unexpected_numbers` 便于排查。新增只读脚本 `scripts/forecast_backtest_report.py`，基于真实 SQLite 价格快照汇总 walk-forward 回测（方向准确率/MAE/MAPE/Brier/校准分箱），样本不足的委托单独计数且不进入加权指标；AI 能力分层、评测口径与不宣称边界见下文「诚实边界（不夸大）」与「AI 主导与主理值守边界」。
 - **离线 AI 评测**：`scripts/eval_ai.py` 固定脱敏用例集 **v3**（开发集 31 + 独立留出集 15 + 红队集 15，共 61 条；意图 19 / 规则解析 8 / 回复护栏 11 / 提示注入 14 / 本地智能体 9），按 `development / heldout / redteam` 分桶汇报，默认全部分桶 100%；提示注入/越权承诺/低置信澄清/口语化解析均有红队与留出用例；`scripts/sync_local_model.py` 同步前后端端侧模型权重；管理端 AI 运营面板新增**方案确认率/拒绝率/澄清追问次数**（真实用户反馈回流指标）。
@@ -216,7 +218,7 @@ C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\load_probe.py --base-url htt
 - Web Push 依赖浏览器推送服务（FCM/APNs/Mozilla 等）与 HTTPS 安全上下文；自托管部署默认自动生成并持久化 VAPID 密钥到 `web_push_keys`，生产建议改用环境变量并妥善保管；通知仍以官方页面/飞书卡片/站内为最终依据。
 - PWA 离线能力是**只读缓存 + 应用壳**：Service Worker 仅缓存页面壳与静态资源，不缓存 `/api` 业务响应；离线快照仅保存最近一次成功同步的委托/决策卡/简报（14 天过期、最多 80 条、约 350KB），保存在本机 `localStorage` 且随身份切换清除；离线期间的新建/改单/确认/付款等操作仍需联网，服务恢复后自动刷新；首次访问且从未缓存过页面时离线仍不可用。
 - 语音输入优先使用服务端离线识别（浏览器录制 16k 单声道 WAV → 后端 Windows System.Speech 离线转写，音频仅临时处理并即时删除，不联网/不落库），浏览器 Web Speech API 作为回退（部分网络环境会报 `network`；不支持时提示改用文字/截图）；Linux 服务器/容器无 System.Speech 时自动回退浏览器 Web Speech API（需 HTTPS）；识别结果只回填草稿不自动提交，需用户核对确认。
-- **Android APK 为纯原生 Compose 客户端，以 Web 用户端为主对齐体验**（`android/` + `构建APK.ps1`，Kotlin + Jetpack Compose + Material 3，产物 `dist\wingwatch-v4.12.0.apk`，**不使用 WebView**）：按 Web CSS 变量/单页信息流/弹层交互重做（顶部品牌区与入口、通知条、出行提醒横幅、AI 守候简报、决策卡、待付款卡片、正在盯/已结束/历史提醒、底部新建按钮）；**服务器优先连接**：优先复用已保存/手动填写的服务器地址 → 构建时注入的默认服务器地址（`构建APK.ps1 -ServerUrl https://你的域名`）→ 本机/模拟器 `127.0.0.1`/`10.0.2.2`/`10.0.3.2` 与局域网 8000 端口自动扫描（**仅本地演示模拟服务器运行时的兜底**），均以 `/health` 的 `service=wingwatch` 确认；可在「我的数据 → 服务器连接」或服务不可用页修改服务器地址并保存，失败自动重试、断线自动重新识别。功能覆盖新建（结构化单程/往返/多程 + AI 帮填/截图/语音/记忆预填）、改单（仅提交改动 patch）、立即查价、决策卡完整明细与倒计时、待付款截图 AI 核验/回填、回执与审计链校验、价格走势、未命中诊断、等待体检采纳、时机预测与解释、AI 模拟下单核价、Pareto 备选、AI 行程规划（含截图）、实时情报、出行提醒清单与 .ics 日历、搭子共享全流程、AI 智能体 SSE 进度推送 + 分段展示（非 token 级流式）/历史会话/待确认方案/语音输入、AI 记忆、跨端绑定、我的数据（服务器连接/导出/恢复码/迁移码/仅本地 AI/通知自检/日历订阅/删除）、系统分享目标（文字/截图→AI 草稿）、原生系统通知（**决策卡通知快捷操作「同意购买 / 暂不」**；**`AlarmManager` 非精确后台周期同步约 15 分钟一次**，与前台共用已见集合避免重复通知，开机/应用更新后自动恢复，受系统 Doze 影响可能延后，App 被强制停止后需重新打开）、通知/后台同步不自动重新注册身份；外部飞猪官方链接交给系统浏览器完成。APK 不内置 Python 后端；管理员看板、Web Push（原生改本机通知）与 AI 回复语音播报仍在浏览器端；构建/签名/安装说明见 [`环境说明.txt`](环境说明.txt) 第六节。`dist/` 被 `.gitignore` 忽略，对外分发 APK 请使用 GitHub Releases 或本地文件。
+- **Android APK 为纯原生 Compose 客户端，以 Web 用户端为主对齐体验**（`android/` + `构建APK.ps1`，Kotlin + Jetpack Compose + Material 3，产物 `dist\wingwatch-v4.12.1.apk`，**不使用 WebView**）：按 Web CSS 变量/单页信息流/弹层交互重做（顶部品牌区与入口、通知条、出行提醒横幅、AI 守候简报、决策卡、待付款卡片、正在盯/已结束/历史提醒、底部新建按钮）；**服务器优先连接**：优先复用已保存/手动填写的服务器地址 → 构建时注入的默认服务器地址（`android/gradle.properties` 默认 `https://115.29.162.197`，`构建APK.ps1 -ServerUrl` 可覆盖）→ 本机/模拟器 `127.0.0.1`/`10.0.2.2`/`10.0.3.2` 与局域网 8000 端口自动扫描（**仅本地演示模拟服务器运行时的兜底**），均以 `/health` 的 `service=wingwatch` 确认；可在「我的数据 → 服务器连接」或服务不可用页修改服务器地址并保存，失败自动重试、断线自动重新识别。功能覆盖新建（结构化单程/往返/多程 + AI 帮填/截图/语音/记忆预填）、改单（仅提交改动 patch）、立即查价、决策卡完整明细与倒计时、待付款截图 AI 核验/回填、回执与审计链校验、价格走势、未命中诊断、等待体检采纳、时机预测与解释、AI 模拟下单核价、Pareto 备选、AI 行程规划（含截图）、实时情报、出行提醒清单与 .ics 日历、搭子共享全流程、AI 智能体 SSE 进度推送 + 分段展示（非 token 级流式）/历史会话/待确认方案/语音输入、AI 记忆、跨端绑定、我的数据（服务器连接/导出/恢复码/迁移码/仅本地 AI/通知自检/日历订阅/删除）、系统分享目标（文字/截图→AI 草稿）、原生系统通知（**决策卡通知快捷操作「同意购买 / 暂不」**；**`AlarmManager` 非精确后台周期同步约 15 分钟一次**，与前台共用已见集合避免重复通知，开机/应用更新后自动恢复，受系统 Doze 影响可能延后，App 被强制停止后需重新打开）、通知/后台同步不自动重新注册身份；外部飞猪官方链接交给系统浏览器完成。APK 不内置 Python 后端；管理员看板、Web Push（原生改本机通知）与 AI 回复语音播报仍在浏览器端；构建/签名/安装说明见 [`环境说明.txt`](环境说明.txt) 第六节。`dist/` 被 `.gitignore` 忽略，对外分发 APK 请使用 GitHub Releases 或本地文件。
 - 真实品类仍只有机票（多品类统一引擎仅在自动化测试中覆盖，不接真实第三方票务/餐厅接口）；72 小时长稳与多实例压测未在仓库内固化结果，需要按文档命令在目标环境执行。
 - 通知补通道（企业微信/钉钉群机器人、Bark）依赖用户自己持有并配置的推送地址，属于尽力投递（失败写 outbox 重试；最近投递结果事件与自检可见，但不保证厂商 SLA）；Web Push 仍受浏览器推送服务与 HTTPS 安全上下文约束；通道投递事件保留 90 天并随用户删除清理，仅记录结果摘要不含通知正文。
 - **AI 能力分层不混称**：大模型/视觉模型负责理解、工具编排与事实约束叙述；价格预测与端侧意图是统计学习；巡检匹配/过滤/状态机/护栏与本地降级模板是确定性规则。离线评测 100% 仅表示固定回归用例通过，不代表开放域准确率；真实回测脚本在样本不足时如实返回 `null`。详见本节与「AI 主导与主理值守边界」条目。
@@ -231,11 +233,11 @@ C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\load_probe.py --base-url htt
 ```
 backend/     FastAPI 后端：engines / api / services / models / data（机场离线数据）/ tests（691 项）/ scripts（迁移、冒烟、备份/演练、审计锚点、AI 评测、回测、反馈导出、依赖审计、参考数据同步、TOTP/VAPID、探活、压测、lint、密钥扫描、覆盖率）/ requirements.lock
 frontend/    Vue3 + Vite 双端：views（UserView/AdminView）、composables（useDataCenter/useUserOrderActions/useUserAiDirector）、components、utils、ai（本地意图模型权重模块）、tests（75 项）、scripts（e2e/lint）
-android/     纯原生 Android 客户端 Gradle 工程（Kotlin + Jetpack Compose + Material 3；app/src/main/java/...；JVM 单测 25 项）；本地 Gradle/SDK 在 tools/（不入库）
+android/     纯原生 Android 客户端 Gradle 工程（Kotlin + Jetpack Compose + Material 3；app/src/main/java/...；JVM 单测 28 项）；本地 Gradle/SDK 在 tools/（不入库）
 deploy/      Caddyfile / nginx.conf / wingwatch.service / env.production.example（服务器生产部署）
 docs/images/ README 展示用的真实页面截图（管理员看板、手机用户端）
 scripts/     quality.ps1 12 步本地一键门禁；start.sh Linux/macOS 启动脚本
-构建APK.ps1  Android APK 一键构建脚本（Gradle assembleRelease + apksigner verify，产物 dist\wingwatch-v4.12.0.apk；支持 -ServerUrl 注入服务器默认地址）
+构建APK.ps1  Android APK 一键构建脚本（Gradle assembleRelease + apksigner verify，产物 dist\wingwatch-v4.12.1.apk；默认服务器地址来自 android/gradle.properties，支持 -ServerUrl 覆盖）
 启动服务.ps1 本地演示一键启动（用局域网模拟服务器运行，支持 -Https，可参数化 Python/npm 路径）
 Dockerfile / docker-compose.yml  单镜像本地演示交付（Node 构建前端 + Python 运行时，数据命名卷）
 docker-compose.prod.yml  服务器生产部署（Caddy 自动 HTTPS + 强制 HTTPS 环境模板）

@@ -1,6 +1,6 @@
 「望航」(WingWatch) 项目环境说明
 ====================================================
-版本: 4.12.0（迁移最新 0025_ai_watch_director）
+版本: 4.12.1（迁移最新 0025_ai_watch_director）
 仓库: D:\软件大赛（git 管理，主分支 main）
 系统: Windows（用户终端为 PowerShell；另提供 Docker / Linux 启动脚本）
 品牌: 产品名「望航」WingWatch；历史数据库文件名 data\wait4you.db 与旧前端存储键保留向后兼容
@@ -79,7 +79,7 @@ Android 工具链（位于项目 tools/，已 .gitignore，不写全局 ~/.gradl
     C:\miniconda3\envs\dasai\npm.cmd run test:coverage       # utils + composables + ai，行覆盖率门禁 ≥ 80%（实测 94.7%）
     C:\miniconda3\envs\dasai\npm.cmd run build
     C:\miniconda3\envs\dasai\npm.cmd run e2e                 # 自动启动临时后端 + 无头 Chrome/Edge；无浏览器时 SKIP
-  Android JVM 单测（25 项，使用本项目 tools/ 工具链，不写全局缓存；aapt2 对中文路径敏感，先复制到 ASCII 临时目录）:
+  Android JVM 单测（28 项，使用本项目 tools/ 工具链，不写全局缓存；aapt2 对中文路径敏感，先复制到 ASCII 临时目录）:
     将 android 工程（settings.gradle.kts / build.gradle.kts / gradle.properties / app/）与
     tools\android-sdk 的 platforms\android-36、build-tools\36.0.0 复制到 %TEMP%\wingwatch-unit-test，
     设置 JAVA_HOME / ANDROID_HOME / ANDROID_SDK_ROOT 指向该临时目录，GRADLE_USER_HOME=D:\软件大赛\tools\gradle-home，
@@ -119,7 +119,7 @@ pytest/行覆盖率 + 前端 lint + 单测覆盖率 + 构建 + 浏览器 E2E）:
 - 后端: 691 passed / 88 个测试文件；app 行覆盖率 88.4%（30262/34251，门禁 ≥ 80%）；离线 AI 评测 61 条全通过
 - 前端: 75 项 Node 单测通过（含组件 SSR 渲染测试 + useDataCenter/useUserOrderActions/useUserAiDirector 行为测试）；
   utils + composables + ai 行覆盖率 94.7%（门禁 ≥ 80%）；lint / 生产构建 / 浏览器 E2E 通过
-- Android: 25 项 JVM 单测通过（LogicTest 7 + OrderFormLogicTest 8 + FormatTest 6 + ServerDiscoveryTest 4）
+- Android: 28 项 JVM 单测通过（LogicTest 7 + OrderFormLogicTest 8 + FormatTest 6 + ServerDiscoveryTest 7）
 - 迁移: 最新 0025_ai_watch_director（0013~0025 明细见 README「版本化迁移」）
 - 真实源探活（2026-12-29 实测，live_probe.py --origin 福州 --destination 成都 --date 2027-02-14）:
   OK，returned=10，min_price=860，parse_failures=0（真实 FlyAI CLI 输出；外部源可能波动）
@@ -136,11 +136,13 @@ pytest/行覆盖率 + 前端 lint + 单测覆盖率 + 构建 + 浏览器 E2E）:
 ----------------------------------------------------
 - 构建命令（项目根目录, PowerShell）:
     powershell -ExecutionPolicy Bypass -File .\构建APK.ps1
-    # 可选: -SdkRoot <SDK> -JdkHome <JDK> -VersionName 4.12.0 -VersionCode 6 -OutputPath dist\wingwatch-v4.12.0.apk -ServerUrl https://<域名>
-- 产物: dist\wingwatch-v4.12.0.apk（versionName=4.12.0，versionCode=6，minSdk 24 / compileSdk 36 / targetSdk 36，v2+v3 签名）
+    # 默认注入 android\gradle.properties 的 wingwatch.serverUrl=https://115.29.162.197（手机移动网络首次打开即自动连接）
+    # 可选: -SdkRoot <SDK> -JdkHome <JDK> -VersionName 4.12.1 -VersionCode 7 -OutputPath dist\wingwatch-v4.12.1.apk -ServerUrl http://<局域网IP>:8000
+- 产物: dist\wingwatch-v4.12.1.apk（versionName=4.12.1，versionCode=7，minSdk 24 / compileSdk 36 / targetSdk 36，v2+v3 签名）
+- 服务器默认地址: android\gradle.properties 的 wingwatch.serverUrl=https://115.29.162.197（Gradle 构建与 GitHub Actions 预览包共用）；本地局域网演示可用 -ServerUrl http://<局域网IP>:8000 或 -Pwingwatch.serverUrl=... 覆盖。底层 network_security_config 放行局域网 HTTP 演示，应用层对公网主机仍强制 HTTPS。
 - 脚本自动将工程与 SDK 复制到系统 ASCII 临时目录执行 Gradle assembleRelease，结束后清理临时目录；并用 apksigner verify 与 aapt2 dump badging 复核签名/包信息。
 - 签名: 本地演示密钥 tools\apk-signing\wingwatch.jks（首次构建自动生成；口令默认 wingwatch-demo，可用环境变量 WINGWATCH_KEYSTORE_PASS 覆盖）。
   注意: 该密钥目录不入库，换机器或删除后会重新生成，签名不一致将无法覆盖安装；正式发布请固定同一 release keystore 并设置强口令。
 - 分发: dist/ 被 .gitignore 忽略，仓库不存 APK；推送 v* 标签或手动触发 .github/workflows/android-release.yml 可在 GitHub Actions 构建 debug 签名预览 APK 并上传 artifact / 附到 GitHub Release；对外请通过 GitHub Releases 或本地文件分发。
-- 安装使用: 按 README「服务器部署」部署后端后安装 APK；在 App「我的数据 → 服务器连接」或服务不可用页填写 https://<服务器域名> 并保存并连接
-  （或构建时 -ServerUrl 注入）。本地演示时才先运行 .\启动服务.ps1 并自动发现/填写局域网地址。
+- 安装使用: 直接安装 APK 首次打开会自动连接默认后端 https://115.29.162.197（也可在「我的数据 → 服务器连接」或服务不可用页修改为其他 https 域名并保存）
+  （本地演示构建可用 -ServerUrl http://<局域网IP>:8000，并先运行 .\启动服务.ps1）。

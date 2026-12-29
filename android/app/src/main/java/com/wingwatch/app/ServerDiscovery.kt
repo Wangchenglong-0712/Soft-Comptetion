@@ -125,9 +125,11 @@ class ServerDiscovery(context: Context) {
     fun check(baseUrl: String): Boolean = probe(baseUrl.trimEnd('/'), 4000, 4000)
 
     private fun probe(baseUrl: String, connectTimeoutMs: Int, readTimeoutMs: Int): Boolean {
+        val target = "${baseUrl.trimEnd('/')}/health"
+        if (!isAllowedProbeUrl(target)) return false
         var conn: HttpURLConnection? = null
         return try {
-            val url = URL("${baseUrl.trimEnd('/')}/health")
+            val url = URL(target)
             conn = url.openConnection() as HttpURLConnection
             if (conn is HttpsURLConnection && ApiClient.isPrivateHost(url.host)) {
                 conn.sslSocketFactory = ApiClient.trustAllSocketFactory()
@@ -377,6 +379,20 @@ class ServerDiscovery(context: Context) {
             return octets[0] == 10 ||
                 (octets[0] == 192 && octets[1] == 168) ||
                 (octets[0] == 172 && octets[1] in 16..31)
+        }
+
+        /** 探测地址校验：仅允许 https，或指向本机/私网地址的 http（本地局域网演示）。 */
+        internal fun isAllowedProbeUrl(rawUrl: String): Boolean {
+            val url = try {
+                URL(rawUrl)
+            } catch (_: Exception) {
+                return false
+            }
+            val scheme = url.protocol.lowercase(Locale.ROOT)
+            if (scheme != "http" && scheme != "https") return false
+            if (url.host.isNullOrBlank()) return false
+            if (scheme == "http" && !ApiClient.isPrivateHost(url.host)) return false
+            return true
         }
     }
 }

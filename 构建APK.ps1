@@ -1,9 +1,11 @@
 ﻿param(
     [string]$SdkRoot = "",
     [string]$JdkHome = "",
-    [string]$VersionName = "4.12.0",
-    [string]$VersionCode = "6",
+    [string]$VersionName = "4.12.1",
+    [string]$VersionCode = "7",
     [string]$OutputPath = "",
+    # 留空时沿用 android\gradle.properties 的 wingwatch.serverUrl 默认服务器（https://115.29.162.197）；
+    # 本地局域网演示可传 -ServerUrl http://<局域网IP>:8000 覆盖。
     [string]$ServerUrl = ""
 )
 
@@ -146,10 +148,12 @@ $gradleArgs = @(
     "-Pwingwatch.keystore=$stagingKeystore",
     "-Pwingwatch.storePass=$storePass",
     "-PversionName=$VersionName",
-    "-PversionCode=$VersionCode",
-    "-Pwingwatch.serverUrl=$ServerUrl",
-    "--console=plain"
+    "-PversionCode=$VersionCode"
 )
+if (-not [string]::IsNullOrWhiteSpace($ServerUrl)) {
+    $gradleArgs += "-Pwingwatch.serverUrl=$ServerUrl"
+}
+$gradleArgs += "--console=plain"
 Invoke-Native -FilePath $gradleBat -Arguments $gradleArgs -Description "Gradle assembleRelease"
 
 $apkDir = Join-Path $stagingProject "app\build\outputs\apk\release"
