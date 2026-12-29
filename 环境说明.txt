@@ -121,6 +121,8 @@ pytest/行覆盖率 + 前端 lint + 单测覆盖率 + 构建 + 浏览器 E2E）:
   utils + composables + ai 行覆盖率 94.7%（门禁 ≥ 80%）；lint / 生产构建 / 浏览器 E2E 通过
 - Android: 25 项 JVM 单测通过（LogicTest 7 + OrderFormLogicTest 8 + FormatTest 6 + ServerDiscoveryTest 4）
 - 迁移: 最新 0025_ai_watch_director（0013~0025 明细见 README「版本化迁移」）
+- 真实源探活（2026-12-29 实测，live_probe.py --origin 福州 --destination 成都 --date 2027-02-14）:
+  OK，returned=10，min_price=860，parse_failures=0（真实 FlyAI CLI 输出；外部源可能波动）
 
 五、环境使用约束
 ----------------------------------------------------

@@ -202,6 +202,10 @@ C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\load_probe.py --base-url htt
 - `backend/scripts/live_probe.py`：真实票价源探活（需网络与 FlyAI）；`backend/scripts/anchor_audit_chain.py`：审计链锚点导出/比对；
 - 真机/试点记录与演示录屏请脱敏后单独归档，仓库内不放置伪造数据。
 
+> 最近一次真实源探活（2026-12-29，本机 conda `dasai` + FlyAI CLI）：
+> `python -X utf8 scripts/live_probe.py --origin 福州 --destination 成都 --date 2027-02-14 --min-flights 1`
+> → `[OK] 福州->成都 2027-02-14: returned=10 min_price=860 parse_failures=0`（真实返回，第三方源可能波动，可随时重跑复核）。
+
 ## 诚实边界（不夸大）
 
 - “买票”是**真实比价盯守 + 官方链接直达 + 用户自行官方付款**，不是自动代付/出票（合规红线：先问后买、不代付、不绕过登录/验证码、只走官方渠道）。
