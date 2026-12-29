@@ -2,7 +2,7 @@
 // 1) 离线应用壳（版本化缓存）：导航网络优先回退缓存；/assets 哈希静态资源缓存优先；
 //    /api 与 /ws 永不缓存，避免展示过期业务数据或缓存凭据请求。
 // 2) 系统分享目标（POST /share-target）与 Web Push 通知/深链（保持原行为）。
-const SHELL_CACHE = 'ww-shell-4.11'
+const SHELL_CACHE = 'ww-shell-4.12'
 const SHELL_CACHE_PREFIX = 'ww-shell-'
 const PRECACHE_URLS = [
   '/u',

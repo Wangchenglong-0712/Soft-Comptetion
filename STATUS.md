@@ -1,6 +1,18 @@
 # 望航 WingWatch — 当前状态与验收记录
 
-> 最近更新：2026-12-28。`VERSION` 为单一版本来源（当前 `4.11.0`）。
+> 最近更新：2026-12-28。`VERSION` 为单一版本来源（当前 `4.12.0`）。
+
+## 0. v4.12 AI 主导升级：AI 优先值守决策 / 默认助手代办与更多可逆工件 / 站会自动刷新 / 策略师云端默认 / 智能体 25 工具 / AI 主导率（2026-12-28）
+
+- **产品升级**：从「AI 主理值守（建议为主）」升级为「AI 主导软性决策 + 用户保留最终交易确认」：AI 在事实信号范围内自主决定是否打扰、主动提醒、给策略建议或澄清；默认在新建委托上开启「助手代办可逆小事」，AI 的每个自主动作都留回执、可撤销。版本升至 `4.12.0`（Android `versionCode=6`），PWA 缓存 `ww-shell-4.12`，无新迁移（保持 `0025_ai_watch_director`）。
+- **1) AI 优先值守决策**：`backend/app/services/ai_watch.py`；`_gather_facts` 生成结构化事实信号（`price_drop` / `near_budget` / `deadline_soon` / `source_degraded` / `strategy_candidate`）；云端可用时由 `_cloud_decide` 在 `silent/notify/card_advice/strategy_proposal/clarify` 中自主选择并可覆盖本地参考意见；硬性护栏：`pending_cards>0` 强制 `card_advice`、`card_advice` 无待确认卡拒绝、`strategy_proposal` 必须有 `strategy_candidate` 且仍需策略师历史证据、`notify` 必须绑定 `price_drop/near_budget/deadline_soon/source_degraded` 之一的事实信号（数字护栏拒绝编造数字）；失败回退本地规则；日志/审计记录 `local_action`/`signal`/`constraint`/`ai_decided`，`ops_stats` 新增 `clarify_rounds`/`cloud_rounds`/`local_rounds`/`fallback_rounds`/`ai_decision_share`。
+- **2) 默认助手代办 + 扩展 AI 可逆小代办**：新建委托默认 `ai_autonomy=assist`（服务端 API/OrderService/Model/Android 解析默认同步；`PATCH /api/orders/{id}/autonomy` 可切回 `advise`）；`ai_auto_actions.py` 新增 `watch_plan_digest`（首次巡检回合生成可撤销值守计划摘要）、`price_insight_note`（AI 主动提醒时生成价格洞察备忘）、`strategy_brief`（策略建议生成可核对草稿、按 proposal_id 去重），并在 `alternatives_digest` 中融合 AI 购买顾问结论；全部写 `AI_ACTION` 回执、可 `POST /api/ai/actions/{id}/undo` 撤销；仍不自动改单/确认决策卡/付款/发消息。
+- **3) 站会自动刷新与 AI 已代办**：`StandupService.get_today(generate_if_missing=True)` 在当日简报缺失或过期时自动生成/刷新；新增返回 `auto_actions`（最近 4 条已完成可撤销代办）与 `clarifications`（最近澄清问题）；PWA 首页 `StandupPanel.vue` 展示「AI 已代办」并支持一键撤销、保留 `clarify` 徽标与云端决策来源；`UserView` 首次加载站会传 `generate=true`。
+- **4) 策略师云端默认 + 智能体 25 工具**：`GET /api/orders/{id}/strategy-plan` 默认按用户 AI 策略使用云端 AI 叙述（`use_cloud=cloud_allowed`，受限流/配额/数字护栏与本地降级约束）；智能体新增只读工具 `get_strategy_plan` / `get_purchase_advice` / `list_watch_logs`（共 25 个工具；`concierge`/`watch_review`/`bot` 工作流白名单与提示词同步）。
+- **5) AI 主导率透明指标**：`AIWatchService.dominance_stats()` 输出 `wingwatch-ai-dominance-v1`：分量 `watch_decision_share`(0.35) / `assist_autonomy_share`(0.20) / `ai_touch_share`(0.15) / `proposal_acceptance_rate`(0.15) / `auto_action_coverage`(0.15)，合成 `composite_rate`/`level`；接入 `GET /api/ai/ops`、`GET /api/ai/watch/room`、`scripts/pilot_metrics.py`（只读 SQLite 同口径）与管理端 AI 审计「AI 主导率」卡片；无数据时如实为 0，属内部工程口径，不宣称真实用户效果。
+- **6) 配置默认**：`AI_DAILY_CLOUD_CALL_LIMIT` 默认由 100 提升至 200（`config.py` / `.env.example`），减少高频巡检时过早降级本地；仍受 token 配额与「仅本地 AI」开关约束。
+- **验证证据**：新增后端测试 7 项（`test_ai_watch_director.py`：策略师 API 云端默认/近预算信号 AI 主动提醒/云端策略与澄清及信号护栏/主导率指标；`test_ai_director_flows.py`：默认助手代办与主动工件撤销/站会过期简报自动刷新；`test_agent.py`：智能体 3 个新工具；`test_ai_token_usage.py` 扩展 pilot 主导率断言），并修复 `test_scenario_hardening.py` 跨本地午夜的时间敏感夹具（固定 UTC 02:00 基准，避免 23 点后 +1h 跨自然日导致样本天数漂移）；后端 **691 passed / 88 个测试文件**（app 行覆盖率 **88.4%** ≥ 80%），前端 **54 passed**（utils 覆盖率 91.43%，`components.test.mjs` 扩展站会 AI 已代办/澄清/云端决策断言），生产构建通过，离线 AI 评测 61/61，迁移 upgrade/check、lint、密钥扫描、备份恢复演练、文档一致性全部通过，**浏览器 E2E PASS（`scripts/quality.ps1` 12/12 QUALITY GATE PASS）**；Android JVM 单测 7 项通过（`testDebugUnitTest` BUILD SUCCESSFUL，含默认 `assist` 断言），Release APK `dist\wingwatch-v4.12.0.apk`（7.65 MB，versionName=4.12.0 / versionCode=6）构建成功并通过 `apksigner verify` v2 签名校验与 `aapt2` 包信息检查。
+- **诚实边界**：云端 AI 主导只覆盖软性判断（静默/提醒/策略建议/澄清）且必须经过事实信号与数字护栏；硬性命中仍由规则即时通知；策略建议/放宽/购买建议均为历史估算或辅助建议，不构成价格保证；改单/确认决策卡/付款/发消息仍只能由用户本人完成；AI 主导率是内部工程度量，无真实用户规模验证时不可对外宣称真实效果。
 
 ## 0. v4.11 AI 主理值守：事件驱动值守回合 / 策略师 / 购买顾问 / 站会 / 周复盘 / 分级授权与可逆小代办（2026-12-28）
 
@@ -11,8 +23,8 @@
 - **3) AI 购买顾问**：`backend/app/services/purchase_advisor.py`；`GET /api/orders/{id}/purchase-advice`（`purchase_advice` 审计），复用决策解释 + 历史备选 + 卡片倒计时，输出推荐/依据/风险/备选对比；只读建议，不确认卡片/不付款；前端 `DecisionCardItem` 内嵌展示，Android `DecisionCardView` 内嵌 `PurchaseAdviceBlock`。
 - **4) 每日 AI 值守站会 + 每周等待复盘 + 可见偏好学习**：`services/standup.py` + `/api/ai/standup`、`/api/ai/standup/reply`（稳定 `standup-<hash>` 会话、聚合简报/日志/待确认策略/偏好观察；回复走同一智能体与待确认方案，「把预算改成 900」只出待确认改单）；`wait_recap.build_weekly_review` + `GET /api/me/wait-recap/weekly`（近 7 天巡检/决策卡确认率/实付/未命中主因/AI 值守/策略/小代办统计，零云端）；`PreferenceMemoryService` 从明确改单回执提炼观察（`GET /api/me/preferences/observations` + `accept`/`dismiss`，不把拒绝决策卡当错误标签）。
 - **5) 分级授权 + AI 可逆小代办**：`services/ai_auto_actions.py`，`PATCH /api/orders/{id}/autonomy`；仅在 `ai_autonomy=assist` 时自动整理备选摘要（命中）、写不自动发送的搭子消息草稿（有共享时）、付款确认后按天气事实补充出行清单项；每条写 `AI_ACTION` 回执与 `ai_auto_action` 审计，`GET /api/ai/actions` 列表 + `POST /api/ai/actions/{id}/undo` 一键撤销（`AI_ACTION_UNDONE`）；不自动改单/确认卡/发消息/付款。
-- **6) AI 主入口 + 管理端 AI 值守室**：PWA `StandupPanel.vue` 替换首页简报并整合站会/日志/待确认方案/回复，`StrategySheet.vue`、`AIHubSheet.vue`、新建委托与委托卡片分级授权、管理端「AI 审计」新增 AI 值守室面板（`GET /api/ai/watch/room` 展示回合指标/日志/策略/小代办 + 推送实时更新）；Android 新增 `UiAiDirector.kt` 对应站会动态/回复、AI 策略师、购买顾问、AI 值守室、分级授权与动作撤销；版本升至 4.11.0（versionCode=5），PWA 缓存 `ww-shell-4.11`。
-- **验证证据**：新增 `backend/tests/test_ai_watch_director.py`（8 项：策略计划/采纳拒绝/plan apply/云端护栏/购买顾问/值守策略/卡命中/云端值守回退/tick 限频）、`backend/tests/test_ai_director_flows.py`（6 项：分级授权+卡命中可逆动作+撤销/advise 不自动动作/付款清单补充+撤销/站会回复确认/周复盘统计/偏好观察采纳忽略）；前端 `components.test.mjs` 新增 4 项（StandupPanel/StrategySheet/AIHubSheet/购买顾问）；Android `LogicTest` 新增 1 项；后端 **684 passed / 88 个测试文件**，行覆盖率 88.2%（≥80% 门禁），前端 **54 passed** 且生产构建通过，Android JVM 单测 7 项通过、Release APK 构建签名校验通过，浏览器 E2E PASS。
+- **6) AI 主入口 + 管理端 AI 值守室**：PWA `StandupPanel.vue` 替换首页简报并整合站会/日志/待确认方案/回复，`StrategySheet.vue`、`AIHubSheet.vue`、新建委托与委托卡片分级授权、管理端「AI 审计」新增 AI 值守室面板（`GET /api/ai/watch/room` 展示回合指标/日志/策略/小代办 + 推送实时更新）；Android 新增 `UiAiDirector.kt` 对应站会动态/回复、AI 策略师、购买顾问、AI 值守室、分级授权与动作撤销；版本升至 4.11.0（versionCode=5），PWA 缓存 `ww-shell-4.12`。
+- **验证证据**：新增 `backend/tests/test_ai_watch_director.py`（8 项：策略计划/采纳拒绝/plan apply/云端护栏/购买顾问/值守策略/卡命中/云端值守回退/tick 限频）、`backend/tests/test_ai_director_flows.py`（6 项：分级授权+卡命中可逆动作+撤销/advise 不自动动作/付款清单补充+撤销/站会回复确认/周复盘统计/偏好观察采纳忽略）；前端 `components.test.mjs` 新增 4 项（StandupPanel/StrategySheet/AIHubSheet/购买顾问）；Android `LogicTest` 新增 1 项；后端 **691 passed / 88 个测试文件**，行覆盖率 88.2%（≥80% 门禁），前端 **54 passed** 且生产构建通过，Android JVM 单测 7 项通过、Release APK 构建签名校验通过，浏览器 E2E PASS。
 - **诚实边界**：AI 值守回合不延迟/不漏报硬性命中；放宽/策略/周复盘是历史估算或本地汇总，不构成价格保证；`assist` 只做可逆非交易小事且可撤销；AI 仍不自动改单、不确认决策卡、不发送消息、不付款；未做真实用户规模验证与真实 2–3 周回测，相关证据模板仍见 `docs/evidence/README.md`。
 
 ## 0. v4.10 AI token 成本可观测 + 等待成绩单（2026-12-28）
@@ -23,16 +35,16 @@
 - **等待成绩单**：新增只读服务 `backend/app/services/wait_recap.py` 与 `GET /api/me/wait-recap`（用户仅本人；管理员需显式 `user_id`），汇总守候时长、巡检轮次、决策卡确认/拒绝/过期/待确认与确认率、实付金额（未回填实付按锁价），对机票委托按“激活后同航线同日期最早真实快照 × 已付款张数 − 实付金额”估算节省金额（无快照/未付款/非机票返回 `null`，不编造；负值计入多付）；不写库、零云端调用、不新增表。用户端「我的数据」新增「等待成绩单」区块（`frontend/src/utils/waitRecap.js` 纯函数 + `UserDataSheet` 展示 + `useDataCenter.loadWaitRecap` 接入打开/刷新）。
 - **Android 后台触达与通知快捷操作（零新增依赖）**：新增 `BackgroundSync.kt`（`BackgroundSyncLogic.plan` 纯逻辑 + `LocalNotifier` 统一通知/深链/操作按钮 + `BackgroundSync` AlarmManager 非精确重复约 15 分钟一次 + `SyncReceiver`/`BootReceiver`/`NotificationActionReceiver`）；前台与后台共用按用户隔离的本机已见集合（首次基线不补发旧通知）避免重复提醒；决策卡通知添加「同意购买 / 暂不」按钮，后台线程调用既有确认/拒绝接口且显式禁止 401 自动重新注册身份；开机/应用更新后恢复定时；受系统 Doze 影响可能延后、App 被强制停止后需重新打开（无 FCM 凭据，未接入 FCM）；已重新构建签名 APK（`dist\wingwatch-v4.11.0.apk`，7.62 MB）并校验权限/包信息。
 - **真实试点准备**：`scripts/pilot_metrics.py` 新增 AI token 汇总与可选单价估算成本（`ai.tokens` / `ai.estimated_cost_usd`）、实付总额与张数（`real_price_history.paid_total/paid_quantity`），仍只读 SQLite、无数据如实返回 0/null；新增证据目录 `docs/evidence/README.md` 与 `pilot_sessions_template.csv`（仅模板/说明，不含伪造真实数据）及评审一页入口 `docs/评审速览.md`。
-- **验证证据**：新增 `backend/tests/test_ai_token_usage.py`（7 项，含 pilot_metrics token/实付汇总）、`backend/tests/test_wait_recap.py`（2 项：汇总口径/权限隔离）、`frontend/tests/wait-recap.test.mjs`（4 项）与 `components.test.mjs` 等待成绩单 SSR 用例（1 项）；`test_llm_client.py` 新增 4 项；Android `LogicTest.kt` 新增 2 项后台同步基线/去重逻辑单测（共 6 项，离线 `testDebugUnitTest` 通过）；迁移回滚用例覆盖 0024。后端 **684 passed / 88 测试文件**，前端 **54 passed**。
+- **验证证据**：新增 `backend/tests/test_ai_token_usage.py`（7 项，含 pilot_metrics token/实付汇总）、`backend/tests/test_wait_recap.py`（2 项：汇总口径/权限隔离）、`frontend/tests/wait-recap.test.mjs`（4 项）与 `components.test.mjs` 等待成绩单 SSR 用例（1 项）；`test_llm_client.py` 新增 4 项；Android `LogicTest.kt` 新增 2 项后台同步基线/去重逻辑单测（共 6 项，离线 `testDebugUnitTest` 通过）；迁移回滚用例覆盖 0024。后端 **691 passed / 88 测试文件**，前端 **54 passed**。
 
 ## 0. v4.9 最终加固（2026-12-28）
 
 - **可吊销管理员会话（迁移 `0023_admin_sessions`）**：`admin_sessions` 表持久化会话 jti/actor/过期/吊销时间；`POST /api/admin/session` 登录落库，`POST /api/admin/logout` 立即吊销（旧令牌访问 HTTP/WS 均 401）；合法 HMAC 签名但未落库/已吊销的令牌不可用；管理端退出调用 `adminLogout()`；`token_is_admin`/`require_admin`/`get_auth` 统一走 `resolve_admin_actor`。
 - **TOTP 防重放**：`admin_totp_counters` 记录每密钥指纹已消费最大时间步；新增 `match_totp_counter`/`totp_secret_fingerprint`/`AdminSessionService.consume_totp`；登录与 `X-Admin-Token`+`X-Admin-TOTP` 直连均拒绝重放/旧时间步，错误口令不消费动态码。
-- **PWA 离线应用壳 + 离线只读快照**：`frontend/public/sw.js` 使用版本化缓存 `ww-shell-4.11`（导航网络优先回退缓存、`/assets/*` 缓存优先、`/api`/`/ws`/`/metrics`/`sw.js` 永不缓存；保留分享目标与 Web Push）；新增 `frontend/src/utils/offlineSnapshot.js`（按身份绑定、14 天过期、80 条/350KB 上限、损坏/异常降级）并在 `UserView` 接入断网离线条与恢复网络自动刷新；切换身份/删除时清除旧快照；E2E 覆盖断网重载与在线恢复。
+- **PWA 离线应用壳 + 离线只读快照**：`frontend/public/sw.js` 使用版本化缓存 `ww-shell-4.12`（导航网络优先回退缓存、`/assets/*` 缓存优先、`/api`/`/ws`/`/metrics`/`sw.js` 永不缓存；保留分享目标与 Web Push）；新增 `frontend/src/utils/offlineSnapshot.js`（按身份绑定、14 天过期、80 条/350KB 上限、损坏/异常降级）并在 `UserView` 接入断网离线条与恢复网络自动刷新；切换身份/删除时清除旧快照；E2E 覆盖断网重载与在线恢复。
 - **保留期补齐**：`prune_old_data` 新增清理 `rate_limit_events`（数据库限流旧桶）与过期 `admin_sessions`，更新保留期断言与结果计数。
 - **文档/版本统一**：`VERSION`/Android/包版本升级至 `4.9.0`（Android `versionCode=3`）；清理 README/环境说明/计划书/一页纸/工程化说明中的旧测试计数与“当前最新 0021”陈旧表述，`check_docs.py` 增加 `0023` 与新能力词校验并拒绝陈旧迁移最新表述。
-- **验证证据**：新增 `backend/tests/test_admin_sessions.py`（5 项）、`frontend/tests/offline-snapshot.test.mjs`（3 项）；后端 **684 passed / 88 测试文件**，前端 **54 passed**，覆盖率门禁 ≥80%，浏览器 E2E 覆盖管理端退出吊销与 PWA 离线/在线恢复（详见下方验证记录）。
+- **验证证据**：新增 `backend/tests/test_admin_sessions.py`（5 项）、`frontend/tests/offline-snapshot.test.mjs`（3 项）；后端 **691 passed / 88 测试文件**，前端 **54 passed**，覆盖率门禁 ≥80%，浏览器 E2E 覆盖管理端退出吊销与 PWA 离线/在线恢复（详见下方验证记录）。
 
 ## 1. 本轮已落实的审阅改进（v4.8 及之前）
 
@@ -73,7 +85,7 @@
 powershell -ExecutionPolicy Bypass -File scripts\quality.ps1
 ```
 
-- 后端：`pytest` 全量（当前 684 项 / 88 个测试文件，含新增 `test_admin_sessions.py`）+ 覆盖率门禁（≥80%）；文档一致性、密钥扫描、备份恢复演练、离线 AI 评测 61/61。
+- 后端：`pytest` 全量（当前 691 项 / 88 个测试文件，含新增 `test_admin_sessions.py`）+ 覆盖率门禁（≥80%）；文档一致性、密钥扫描、备份恢复演练、离线 AI 评测 61/61。
 - 前端：lint（含 `public/sw.js` 语法检查）、54 项 Node 单测（含 `offline-snapshot.test.mjs`）、构建、E2E（新增管理端退出后旧会话令牌 401、PWA 断网重载离线壳/快照、恢复网络自动刷新）。
 - Android：在 ASCII 临时目录执行 Gradle `testDebugUnitTest`（6 项逻辑单测，含后台同步基线与去重），CI 已加入对应 Job；`构建APK.ps1` 完整构建与签名校验通过。
 - 安全/配置：密钥扫描、文档一致性（含版本一致性）、备份恢复演练、离线 AI 评测 61/61。

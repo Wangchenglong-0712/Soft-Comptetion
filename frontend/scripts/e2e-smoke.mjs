@@ -559,7 +559,7 @@ async function main() {
       `(async () => {
         if (!('serviceWorker' in navigator)) return false
         const reg = await navigator.serviceWorker.ready
-        const cache = await caches.open('ww-shell-4.11')
+        const cache = await caches.open('ww-shell-4.12')
         return Boolean(reg.active) && Boolean(await cache.match('/u'))
       })()`
     )

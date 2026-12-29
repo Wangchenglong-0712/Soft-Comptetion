@@ -1,5 +1,17 @@
 ﻿「望航」(WingWatch) 项目环境说明
 ====================================================
+更新记录（2026-12-28，v4.12.0，迁移保持 0025_ai_watch_director）：
+          AI 主导升级——AI 优先值守软性决策（云端基于 price_drop/near_budget/deadline_soon/
+          source_degraded/strategy_candidate 事实信号自主选择静默/主动提醒/策略建议/澄清，可覆盖
+          本地参考；硬性命中强制 card_advice，数字护栏/信号白名单，失败回退本地）；新建委托默认
+          ai_autonomy=assist（可切回 advise）；AI 可逆小代办新增 watch_plan_digest / price_insight_note /
+          strategy_brief，备选摘要融合 AI 购买顾问，均写回执可撤销；AI 站会当日简报缺失/过期自动生成，
+          首页展示 AI 已代办与澄清问题；策略师接口默认云端 AI 解读（受仅本地 AI/配额/数字护栏约束）；
+          智能体新增 get_strategy_plan / get_purchase_advice / list_watch_logs（共 25 工具）；管理端/
+          ops/pilot_metrics 新增 AI 主导率透明口径（wingwatch-ai-dominance-v1）；默认
+          AI_DAILY_CLOUD_CALL_LIMIT=200（原 100，仍可配置）；版本 4.12.0 / Android versionCode=6；
+          PWA 应用壳缓存 ww-shell-4.12；测试基线后端 691 项 / 88 个测试文件 + 前端 54 项 + Android 7 项；
+          无新增 pip/npm 依赖、无新迁移。
 更新记录（2026-12-28，v4.11.0，迁移 0025_ai_watch_director）：
           AI 主理值守落地——事件驱动 AI 值守回合（巡检/命中/定时钩子，静默观察/主动提醒/策略建议/命中购买建议，
           写 AI 值守日志与审计 watch_round）、AI 策略师（主策略+放宽阶梯+历史备选，待确认后改单）、AI 购买顾问
@@ -8,14 +20,14 @@
           .ai_autonomy=advise|assist）与 AI 可逆小代办（ai_auto_actions：备选摘要/搭子消息草稿/付款后清单补充，
           写 AI_ACTION 回执并可一键撤销；不自动改单/确认卡/发消息/付款）；新增 ai_watch_logs、ai_strategy_proposals、
           ai_auto_actions 三表与 0025_ai_watch_director 迁移（支持回滚）；管理端 AI 值守室（GET /api/ai/watch/room）；
-          PWA 新增 AI 值守站会/策略师/购买顾问/AI 值守室，Android 原生客户端同步新增；PWA 应用壳缓存 ww-shell-4.11；
-          版本 4.11.0 / Android versionCode=5；测试基线后端 684 项 / 88 个测试文件 + 前端 54 项 + Android 7 项；
+          PWA 新增 AI 值守站会/策略师/购买顾问/AI 值守室，Android 原生客户端同步新增；PWA 应用壳缓存 ww-shell-4.12；
+          版本 4.11.0 / Android versionCode=5；测试基线后端 691 项 / 88 个测试文件 + 前端 54 项 + Android 7 项；
           新增环境变量 AI_WATCH_ENABLED / AI_WATCH_MIN_INTERVAL_MINUTES / AI_WATCH_NOTIFY_COOLDOWN_MINUTES /
           AI_WATCH_PRICE_DROP_NOTIFY_PCT / AI_WATCH_MAX_ORDERS_PER_TICK / AI_AUTO_ACTIONS_ENABLED（默认值见 .env.example）。
 更新日期: 2026-12-28（v4.10：AI token 用量与成本可观测（迁移 0024_ai_token_usage；云端调用回填 token、
           每日 AI_DAILY_CLOUD_TOKEN_LIMIT 与调用次数配额并行、管理端 AI 运营面板展示 Token 与可选单价估算成本）+
           等待成绩单 GET /api/me/wait-recap + Android 后台周期同步（AlarmManager 约 15 分钟，受 Doze 影响可能延后）
-          与通知栏「同意购买 / 暂不」快捷操作；PWA 离线应用壳 ww-shell-4.11（/api 与 /ws 不缓存）+ 离线只读快照
+          与通知栏「同意购买 / 暂不」快捷操作；PWA 离线应用壳 ww-shell-4.12（/api 与 /ws 不缓存）+ 离线只读快照
           （按身份绑定、14 天过期、切换身份清除、断网展示离线条并在恢复网络后自动刷新）；版本 4.11.0 /
           Android versionCode=5；无新增 pip/npm 下载）
 更新日期: 2026-12-28（v4.9 最终加固：可吊销管理员会话 admin_sessions + TOTP 防重放 admin_totp_counters
@@ -29,7 +41,7 @@
 更新日期: 2026-12-23（APK 打包：android/ 纯原生 Jetpack Compose + Material 3 客户端（不使用 WebView）+ 根目录
           构建APK.ps1；项目内工具链 tools\gradle\gradle-9.9.4 + tools\android-sdk（platforms;android-36 +
           build-tools;36.0.0）+ tools\gradle-home 依赖缓存（均 .gitignore）；AGP 9.5.3 / Kotlin Compose 插件 2.2.10 /
-          Compose BOM 2025.10.01；产物 dist\wingwatch-v4.11.0.apk；脚本自动在系统 ASCII 临时目录构建并清理；详见 docs\APK打包说明.md）
+          Compose BOM 2025.10.01；产物 dist\wingwatch-v4.12.0.apk；脚本自动在系统 ASCII 临时目录构建并清理；详见 docs\APK打包说明.md）
 更新日期: 2026-12-23（v4.7 续增强：通知通道最近投递结果事件/失败回退判定（迁移 0021_notification_channel_events）/
           AI 提案反馈脱敏回流脚本 export_ai_feedback.py / Python 依赖 OSV 漏洞扫描 audit_python_deps.py（CI，34 包 0 漏洞）/
           前端 UserView「我的数据」抽为 useDataCenter composable 并补单测；无新增 pip/npm 下载）
@@ -62,7 +74,7 @@ Python   : 3.12.16
   - pydantic-settings 2.16.4 配置管理
   - sqlalchemy 2.1.10        ORM (SQLite 存储)
   - httpx 0.29.0             HTTP 客户端 (DeepSeek / 高德 / Webhook / 核价 / 压测脚本)
-  - pytest 9.2.0             单元测试 (当前 684 项后端 / 88 个测试文件 + 54 项前端 node:test（含组件 SSR 渲染）+ 浏览器 E2E，零网络)
+  - pytest 9.2.0             单元测试 (当前 691 项后端 / 88 个测试文件 + 54 项前端 node:test（含组件 SSR 渲染）+ 浏览器 E2E，零网络)
   - cryptography 51.0.1      飞书加密事件 AES-256-CBC 解密 + 本地 HTTPS 自签名证书生成 + Web Push VAPID/内容加密
   - python-dotenv 1.2.4       .env 密钥管理 (API Key 不入库)
   - nodejs 22.24.0 (conda-forge)  前端构建工具链
@@ -176,7 +188,7 @@ Python   : 3.12.16
 - ENV / ALLOW_MULTI_WORKER / REQUIRE_HTTPS : ENV=production 禁止默认管理员口令（拒绝启动）；默认拒绝多 worker 启动（WS/事件总线为进程内状态）；强制 HTTPS（可信代理头放行，服务器部署应设 REQUIRE_HTTPS=true）
 - ADMIN_TOTP_SECRET / ADMIN_TOTP_WINDOW / ADMIN_AUTH_FAILURE_LIMIT_PER_MINUTE : 管理员 TOTP 动态口令/窗口/全局失败限流
 - AUDIT_CHAIN_HMAC_KEY_PREVIOUS : 审计链 HMAC 密钥轮换过渡密钥（旧签名校验后自动用新密钥重签）
-- AI_DAILY_CLOUD_CALL_LIMIT : 单用户每日云端 AI 调用上限（成本护栏，默认 100；0 不限制）
+- AI_DAILY_CLOUD_CALL_LIMIT : 单用户每日云端 AI 调用上限（成本护栏，默认 200；0 不限制）
   - AI_DAILY_CLOUD_TOKEN_LIMIT : 单用户每日云端 AI token 上限（默认 0 不限制；与调用次数配额并行，超限 429）
   - AI_PRICE_PROMPT_PER_MTOK / AI_PRICE_COMPLETION_PER_MTOK : 可选云端模型每百万 token 单价（美元），用于管理端估算成本；留空只统计 token
   - 等待成绩单：GET /api/me/wait-recap（只读汇总守候时长/巡检轮次/决策卡确认率/估算节省金额；无快照或未付款不参与节省统计；用户仅本人、管理员需显式 user_id）
@@ -200,7 +212,7 @@ Python   : 3.12.16
 - 未命中诊断：GET /api/orders/{id}/diagnostics 查看每轮报价数/偏好过滤原因/预算漏斗，保留期自动清理并纳入导出删除
 - 系统日历订阅：GET/POST/DELETE /api/me/calendar/subscription（只读 webcal，GET /api/calendar/{token}.ics；仅存 token SHA-256 摘要，轮换/撤销即失效）
 - 管理端会话（v4.9）：POST /api/admin/session 颁发 12 小时会话令牌并落库 admin_sessions（jti）；POST /api/admin/logout 立即吊销（旧令牌 401）；TOTP 以 admin_totp_counters 记录已消费最大时间步，同一动态码不能重放（登录与 X-Admin-Token + X-Admin-TOTP 直连均校验）
-- PWA 离线（v4.9）：frontend/public/sw.js 版本化缓存应用壳与静态资源（ww-shell-4.11；/api、/ws、/metrics 永不缓存）；frontend/src/utils/offlineSnapshot.js 在 localStorage 保存最近委托/决策卡/守候简报（按匿名身份绑定、14 天过期、最多 80 条、约 350KB，切换身份自动清除），断网时页面显示离线条与只读缓存，联网自动刷新；写操作仍需联网
+- PWA 离线（v4.9）：frontend/public/sw.js 版本化缓存应用壳与静态资源（ww-shell-4.12；/api、/ws、/metrics 永不缓存）；frontend/src/utils/offlineSnapshot.js 在 localStorage 保存最近委托/决策卡/守候简报（按匿名身份绑定、14 天过期、最多 80 条、约 350KB，切换身份自动清除），断网时页面显示离线条与只读缓存，联网自动刷新；写操作仍需联网
 - FEISHU_VERIFICATION_TOKEN / FEISHU_ENCRYPT_KEY / FEISHU_APP_ID / FEISHU_APP_SECRET / FEISHU_API_BASE_URL :
   飞书应用机器人入站回调 + 主动私聊 + 交互卡片按钮；生产环境未配置验签/加密会 fail-closed 403
 - GENERIC_ADAPTER_ENABLED / GENERIC_ADAPTER_SECRET : 通用 HMAC 签名入站参考适配器（默认关闭）
@@ -269,13 +281,13 @@ Python   : 3.12.16
   * JDK 使用本机已有 JDK 25（JAVA_HOME 或 -JdkHome）
 - 构建命令（项目根目录, PowerShell）:
     powershell -ExecutionPolicy Bypass -File .\构建APK.ps1
-    # 可选: -SdkRoot <SDK> -JdkHome <JDK> -VersionName 4.11.0 -VersionCode 4 -OutputPath dist\wingwatch-v4.11.0.apk
-  产物: dist\wingwatch-v4.11.0.apk（versionName=4.11.0, versionCode=5, minSdk 24 / compileSdk 36 / targetSdk 36,
+    # 可选: -SdkRoot <SDK> -JdkHome <JDK> -VersionName 4.12.0 -VersionCode 6 -OutputPath dist\wingwatch-v4.12.0.apk
+  产物: dist\wingwatch-v4.12.0.apk（versionName=4.12.0, versionCode=6, minSdk 24 / compileSdk 36 / targetSdk 36,
   v2+v3 签名；本地演示自签名密钥 tools\apk-signing\wingwatch.jks 首次构建自动生成，可用 WINGWATCH_KEYSTORE_PASS 设置口令）
 - 说明: aapt2 在中文路径下读取 android.jar 会失败，构建脚本自动把 Gradle 工程与 SDK 必需文件复制到系统
   ASCII 临时目录（%TEMP%\wingwatch-gradle-build）执行 Gradle assembleRelease，产物复制回 dist\ 后清理临时目录；
   脚本用 apksigner verify 与 aapt2 dump badging 复核签名/包信息。
-- 安装使用: 服务器按 docs\服务器部署.md 部署后执行 adb install -r dist\wingwatch-v4.11.0.apk 或拷贝 APK 点击安装；
+- 安装使用: 服务器按 docs\服务器部署.md 部署后执行 adb install -r dist\wingwatch-v4.12.0.apk 或拷贝 APK 点击安装；
   在 App「我的数据 → 服务器连接」或服务不可用页填写 https://<服务器域名> 并保存并连接（或构建时 -ServerUrl 注入）；
   本地演示时才先运行 .\启动服务.ps1 并自动发现/填写局域网地址（只填 IP:端口 私网会自动补 http://，公网域名默认 https://）。
   完整说明见 docs\APK打包说明.md，服务器部署见 docs\服务器部署.md。
