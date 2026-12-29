@@ -332,8 +332,13 @@ class ServerDiscovery(context: Context) {
     companion object {
         /** 规范化用户输入的服务器地址：无协议时公网域名默认 https，本机/私网地址默认 http。 */
         fun normalizeServerUrl(raw: String): String {
-            val text = raw.trim().trimEnd('/')
-            if (text.isEmpty()) return ""
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return ""
+            // 仅填写协议（如 http://、https://、http:）时不能把协议本身误当主机名
+            if (Regex("^[a-zA-Z][a-zA-Z0-9+.-]*:/*$").matches(trimmed)) {
+                throw IllegalArgumentException("服务器地址格式不正确")
+            }
+            val text = trimmed.trimEnd('/')
             val withScheme = if (text.contains("://")) text else {
                 val hostPart = text.substringBefore("/").substringBefore(":").lowercase(Locale.ROOT)
                 val scheme = if (isPrivateOrLocalHost(hostPart)) "http" else "https"
