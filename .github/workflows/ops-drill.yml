@@ -3,12 +3,12 @@ name: Ops Drill
 on:
   workflow_dispatch:
   schedule:
-    # 每周一 03:00 UTC 自动执行离线运维演练（备份恢复演练 / AI 评测 / 文档一致性）
+    # 每周一 03:00 UTC 自动执行离线运维演练（备份恢复演练 / AI 评测）
     - cron: "0 3 * * 1"
 
 jobs:
   drill:
-    name: Backup drill + AI eval + docs consistency
+    name: Backup drill + AI eval
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -36,6 +36,3 @@ jobs:
 
       - name: Offline AI evaluation set
         run: python -X utf8 scripts/eval_ai.py --min-accuracy 0.9
-
-      - name: Documentation consistency check
-        run: python -X utf8 scripts/check_docs.py

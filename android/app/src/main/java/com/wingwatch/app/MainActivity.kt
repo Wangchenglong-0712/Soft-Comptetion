@@ -566,7 +566,7 @@ class MainActivity : ComponentActivity() {
             append("。\n")
             if (detail.isNotBlank()) append("原因：$detail\n")
             append("\n请确认：\n")
-            append("• 已在服务器上部署并启动望航后端（见 docs/服务器部署.md）\n")
+            append("• 已在服务器上部署并启动望航后端\n")
             append("• 填写的服务器地址正确且手机可访问（正式环境请用 HTTPS 域名）\n")
             append("• 若使用本机 / 局域网演示（模拟服务器运行）：电脑已运行「启动服务.ps1」、手机与电脑同一 Wi-Fi、防火墙允许 8000 端口\n\n")
             append("可在下方填写服务器地址并点「保存并连接」；应用也会自动重试。")

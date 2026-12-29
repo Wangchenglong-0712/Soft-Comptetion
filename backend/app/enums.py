@@ -1,6 +1,6 @@
 """全局枚举：委托单/事件/决策卡/回执的状态与类别。
 
-存储与 API JSON 统一使用枚举的 value（小写蛇形），与《docs/设计方案.md》§5 对齐。
+存储与 API JSON 统一使用枚举的 value（小写蛇形）。
 """
 
 from enum import Enum

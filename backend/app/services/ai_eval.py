@@ -2,7 +2,7 @@
 
 - 零网络：使用规则解析器、本地意图模型、回复护栏与本地规划器（无云端 LLM Key 也可运行）；
 - 结果按 suite 输出总数/通过数/准确率与失败明细，用于回归对比而非“只测 happy path”；
-- 脚本入口：`python -X utf8 scripts/eval_ai.py`（见 docs/工程化说明.md）。
+- 脚本入口：`python -X utf8 scripts/eval_ai.py`。
 """
 
 from __future__ import annotations

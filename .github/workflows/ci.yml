@@ -54,9 +54,6 @@ jobs:
       - name: Backup/restore drill (isolated temp dir)
         run: python -X utf8 scripts/backup_drill.py
 
-      - name: Documentation consistency check
-        run: python -X utf8 scripts/check_docs.py
-
       - name: Run pytest + line coverage gate (zero network, in-memory SQLite)
         run: python -X utf8 scripts/coverage_check.py --min 80 --show 10 -q -p no:cacheprovider
 

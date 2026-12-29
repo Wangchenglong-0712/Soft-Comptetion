@@ -84,10 +84,6 @@ def test_server_production_deployment_files_enforce_https_proxy_and_single_worke
     assert "--no-proxy-headers" in service
     assert "EnvironmentFile=" in service
 
-    guide = (ROOT / "docs" / "服务器部署.md").read_text(encoding="utf-8")
-    assert "docker-compose.prod.yml" in guide and "REQUIRE_HTTPS=true" in guide
-    assert "局域网" in guide and "模拟服务器运行" in guide
-
     dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
     assert "X-Forwarded-Proto" in dockerfile  # 健康检查兼容 REQUIRE_HTTPS=true
 
