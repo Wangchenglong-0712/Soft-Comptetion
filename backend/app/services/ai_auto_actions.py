@@ -1,7 +1,10 @@
-"""AI 可逆小代办：在用户授予「助手代办」档位（ai_autonomy=assist）后，AI 可自主完成
+"""AI 可逆小代办：在「助手代办」档位（ai_autonomy=assist，默认档位）下，AI 可自主完成
 可逆、非交易的小事并留回执，用户可一键撤销：
 
-- ``alternatives_digest``：命中时自动整理比价/备选摘要；
+- ``watch_plan_digest``：委托激活后立即生成 AI 值守计划摘要（策略师主策略/放宽阶梯）；
+- ``price_insight_note``：AI 值守决定主动提醒时整理一条价格洞察备忘；
+- ``strategy_brief``：AI 值守生成待确认策略建议时整理一份可核对的策略草稿；
+- ``alternatives_digest``：命中时自动整理比价/备选摘要，并融合 AI 购买顾问建议；
 - ``share_message_draft``：有搭子共享时自动写好协调消息草稿（只保存草稿，绝不自动发送）；
 - ``checklist_add``：付款确认后按目的地天气/行程事实自动补充出行清单条目（可撤销删除）。
 
@@ -39,6 +42,9 @@ DISCLAIMER = (
 )
 
 _ACTION_LABELS = {
+    "watch_plan_digest": "AI 值守计划",
+    "price_insight_note": "价格洞察备忘",
+    "strategy_brief": "策略建议草稿",
     "alternatives_digest": "备选摘要",
     "share_message_draft": "搭子消息草稿",
     "checklist_add": "出行清单补充",
@@ -79,6 +85,8 @@ class AIAutoActionService:
         *,
         reminder_assistant=None,
         alternatives=None,
+        strategy=None,
+        advisor=None,
         ws_notifier=None,
         audit: AIAuditService | None = None,
         now_fn=None,
@@ -87,6 +95,8 @@ class AIAutoActionService:
         self._settings = settings
         self._reminders = reminder_assistant
         self._alternatives = alternatives
+        self._strategy = strategy
+        self._advisor = advisor
         self._ws = ws_notifier
         self._audit = audit
         self._now_fn = now_fn or now_utc
@@ -185,6 +195,174 @@ class AIAutoActionService:
                 stmt = stmt.where(AIAutoAction.status == status)
             return session.scalars(stmt.limit(1)).first() is not None
 
+    def _exists_payload_value(
+        self, order_id: int, action_type: str, key: str, value: object
+    ) -> bool:
+        with self._session_factory() as session:
+            rows = list(
+                session.scalars(
+                    select(AIAutoAction).where(
+                        AIAutoAction.order_id == order_id,
+                        AIAutoAction.action_type == action_type,
+                    )
+                ).all()
+            )
+        return any(str((row.payload or {}).get(key)) == str(value) for row in rows)
+
+    # ---- 钩子：委托首次巡检/值守（AI 接管计划） ----
+
+    def on_order_activated(self, order_id: int) -> dict | None:
+        """委托首次巡检/值守回合生成一份可撤销的 AI 值守计划摘要（仅助手代办档位）。"""
+        if not self.enabled:
+            return None
+        with self._session_factory() as session:
+            order = session.get(DelegationOrder, order_id)
+            if (
+                order is None
+                or order.category is not OrderCategory.FLIGHT
+                or str(getattr(order, "ai_autonomy", "assist")) != "assist"
+            ):
+                return None
+            user_id = order.user_id
+            order_target = order.target
+            cond = dict(order.conditions or {})
+            fallback_summary = (
+                f"AI 已接管 #{order_id}「{order_target}」的盯守：将按预算与偏好持续巡检；"
+                "命中预算会立即生成决策卡并附上购买建议，等待你本人确认与付款。"
+            )
+            if order.budget_max is not None:
+                fallback_summary = (
+                    f"AI 已接管 #{order_id}「{order_target}」的盯守：预算 ¥{order.budget_max} × "
+                    f"{order.quantity} 张；命中预算立即生成决策卡并附购买建议，"
+                    "需要改单/确认/付款时仍由你本人决定。"
+                )
+            route = str(cond.get("route") or order_target)
+        if self._exists_recent(order_id, "watch_plan_digest", status=None):
+            return None
+        plan = None
+        summary = fallback_summary
+        if self._strategy is not None:
+            try:
+                plan = self._strategy.build_plan(order_id, use_cloud=False, user_id=user_id)
+            except Exception:  # noqa: BLE001
+                plan = None
+        if isinstance(plan, dict):
+            headline = str(plan.get("headline") or "").strip()
+            plan_summary = str(plan.get("summary") or "").strip()
+            ladder = list(plan.get("relaxation_ladder") or [])
+            parts = [headline or fallback_summary]
+            if plan_summary:
+                parts.append(plan_summary)
+            if ladder:
+                top = ladder[0]
+                parts.append(
+                    f"优先放宽建议：{top.get('title')}（历史估算 +{top.get('delta_hits')} 次，需你确认才改单）"
+                )
+            summary = " ".join(part for part in parts if part)[:500]
+        return self._create_action(
+            user_id=user_id,
+            order_id=order_id,
+            action_type="watch_plan_digest",
+            title=f"AI 已为 #{order_id} 生成值守计划：{order_target}"[:200],
+            summary=summary,
+            payload={
+                "route": route,
+                "plan": plan or {},
+                "source": (plan or {}).get("source") if isinstance(plan, dict) else "local_model",
+            },
+            undo_payload={},
+        )
+
+    # ---- 钩子：AI 值守主动提醒 / 策略建议 ----
+
+    def on_watch_notify(
+        self, order_id: int, *, facts: dict, decision: dict, log_id: int | None = None
+    ) -> dict | None:
+        """AI 值守决定主动提醒时，在助手代办档位整理一条可撤销的价格洞察备忘。"""
+        if not self.enabled:
+            return None
+        with self._session_factory() as session:
+            order = session.get(DelegationOrder, order_id)
+            if (
+                order is None
+                or order.category is not OrderCategory.FLIGHT
+                or str(getattr(order, "ai_autonomy", "assist")) != "assist"
+            ):
+                return None
+            user_id = order.user_id
+        parts: list[str] = []
+        price = facts.get("price") or {}
+        signal = decision.get("signal")
+        if price.get("latest_min_price") is not None:
+            parts.append(f"当前同航线最低价 ¥{price['latest_min_price']}")
+        if facts.get("budget_max") is not None:
+            parts.append(f"你的预算 ¥{facts['budget_max']}")
+        if price.get("change_pct") is not None and price.get("previous_min_price") is not None:
+            parts.append(
+                f"较上次 ¥{price['previous_min_price']} 变化 {price['change_pct']}%"
+            )
+        if facts.get("hours_to_expiry") is not None:
+            parts.append(f"委托剩余约 {facts['hours_to_expiry']} 小时")
+        summary = str(decision.get("summary") or "").strip()
+        if parts:
+            summary = (summary + "；" if summary else "") + "；".join(parts)
+        summary += "。此备忘仅为 AI 主动提醒的要点记录，不改变委托条件、不代付、不自动下单。"
+        return self._create_action(
+            user_id=user_id,
+            order_id=order_id,
+            action_type="price_insight_note",
+            title=f"AI 主动提醒要点 #{order_id}：{facts.get('route') or order_id}"[:200],
+            summary=summary[:500],
+            payload={
+                "log_id": log_id,
+                "signal": signal,
+                "summary": decision.get("summary"),
+                "reason": decision.get("reason"),
+                "price": price,
+                "budget_max": facts.get("budget_max"),
+                "hours_to_expiry": facts.get("hours_to_expiry"),
+            },
+            undo_payload={},
+        )
+
+    def on_strategy_proposal(self, order_id: int, proposal: dict) -> dict | None:
+        """AI 生成待确认策略建议时，在助手代办档位整理一份可核对的策略草稿（不自动采纳）。"""
+        if not self.enabled or not isinstance(proposal, dict):
+            return None
+        proposal_id = proposal.get("id")
+        with self._session_factory() as session:
+            order = session.get(DelegationOrder, order_id)
+            if (
+                order is None
+                or order.category is not OrderCategory.FLIGHT
+                or str(getattr(order, "ai_autonomy", "assist")) != "assist"
+            ):
+                return None
+            user_id = order.user_id
+        if proposal_id is not None and self._exists_payload_value(
+            order_id, "strategy_brief", "proposal_id", proposal_id
+        ):
+            return None
+        summary = str(proposal.get("summary") or "").strip()
+        if not summary:
+            summary = "AI 策略师根据历史等待体检整理了一条待确认放宽建议。"
+        summary += " 是否采纳仍需你在站会/策略面板中确认，AI 不会自动改单。"
+        return self._create_action(
+            user_id=user_id,
+            order_id=order_id,
+            action_type="strategy_brief",
+            title=f"AI 已整理待确认策略：{proposal.get('title') or '放宽建议'}"[:200],
+            summary=summary[:500],
+            payload={
+                "proposal_id": proposal_id,
+                "option_id": proposal.get("option_id"),
+                "patch": proposal.get("patch") or {},
+                "evidence": proposal.get("evidence") or {},
+                "summary": proposal.get("summary"),
+            },
+            undo_payload={},
+        )
+
     # ---- 钩子：命中决策卡 ----
 
     def on_card_hit(self, order_id: int, card_id: int | None = None) -> list[dict]:
@@ -196,7 +374,7 @@ class AIAutoActionService:
             if (
                 order is None
                 or order.category is not OrderCategory.FLIGHT
-                or str(getattr(order, "ai_autonomy", "advise")) != "assist"
+                or str(getattr(order, "ai_autonomy", "assist")) != "assist"
             ):
                 return []
             user_id = order.user_id
@@ -245,6 +423,28 @@ class AIAutoActionService:
                 parts.append(f"目的地天气：{card_data['weather']}")
             if card_data["alternatives"]:
                 parts.append(f"其他选择 {len(card_data['alternatives'])} 项")
+            advice_payload = None
+            if self._advisor is not None:
+                try:
+                    advice = self._advisor.advice(
+                        order_id, card_id=card_data["id"], user_id=user_id
+                    )
+                    advice_payload = {
+                        "recommendation": advice.get("recommendation"),
+                        "recommendation_label": advice.get("recommendation_label"),
+                        "headline": advice.get("headline"),
+                        "summary": advice.get("summary"),
+                        "source": advice.get("source"),
+                        "mode": advice.get("mode"),
+                    }
+                    if advice.get("recommendation_label"):
+                        parts.append(
+                            f"AI 购买顾问：{advice.get('recommendation_label')}"
+                            f"（{str(advice.get('headline') or '')[:60]}）"
+                        )
+                except Exception:  # noqa: BLE001  # 购买顾问失败不影响基础摘要
+                    logger.info("决策卡摘要融合 AI 购买顾问失败（忽略）: order=%s", order_id)
+                    advice_payload = None
             summary = "；".join(parts) + "。已整理为决策摘要，供你确认前快速对照。"
             results.append(
                 self._create_action(
@@ -253,7 +453,7 @@ class AIAutoActionService:
                     action_type="alternatives_digest",
                     title=f"已整理 #{order_id} 决策卡备选摘要",
                     summary=summary[:500],
-                    payload={"card": card_data},
+                    payload={"card": card_data, "advice": advice_payload},
                     undo_payload={},
                 )
             )
@@ -431,7 +631,7 @@ class AIAutoActionService:
         return {
             "enabled": self.enabled,
             "actions": list(_ACTION_LABELS),
-            "note": "仅 ai_autonomy=assist 的委托会触发；只做可逆非交易小事，均可在「我的」里撤销",
+            "note": "新建委托默认 ai_autonomy=assist（助手代办可逆小事，可随时切换为 advise）；只做可逆非交易小事，均可在「我的」里撤销",
             "disclaimer": DISCLAIMER,
         }
 

@@ -17,8 +17,11 @@ from app.enums import (
 )
 from app.models import (
     AIAutoAction,
+    DailyBrief,
     DecisionCard,
     DelegationOrder,
+    FlightOfferSnapshot,
+    FlightPriceSnapshot,
     FlightReminder,
     MonitorEvent,
     OrderPollDiagnostic,
@@ -129,6 +132,13 @@ def test_autonomy_patch_and_card_hit_auto_actions_undo(user_client, runtime):
     assert "飞猪官方页面" in draft["payload"]["text"]
     digest = next(item for item in actions if item["action_type"] == "alternatives_digest")
     assert "MF2001" in digest["summary"] or "780" in digest["summary"]
+    assert digest["payload"]["advice"]["recommendation"] in (
+        "buy_now",
+        "compare",
+        "wait",
+        "watch",
+        "insufficient",
+    )
     # 每条动作都写回执（审计链）与 AI 审计
     with runtime.session_factory() as session:
         receipts = session.scalars(
@@ -260,6 +270,8 @@ def test_standup_view_and_reply_creates_pending_proposal_confirm(user_client, ru
     again = user_client.get("/api/ai/standup", headers=headers).json()
     assert again["session_id"] == session_id
     assert again["runs"]
+    assert "auto_actions" in again
+    assert "clarifications" in again
 
 
 # ---------- 每周等待复盘 ----------
@@ -375,3 +387,150 @@ def test_preference_observation_from_order_edit_accept_and_dismiss(user_client, 
     # 每周复盘也带出偏好观察
     weekly = user_client.get("/api/me/wait-recap/weekly", headers=headers).json()
     assert "preference_observations" in weekly
+
+
+# ---------- 默认 AI 主导 / 激活即接管 / 主动提醒与策略草稿 / 站会自动刷新 ----------
+
+
+def test_default_assist_and_proactive_artifacts_with_undo(user_client, runtime):
+    user_id, headers = _register(user_client)
+    # 不显式传 ai_autonomy：服务端默认 assist（AI 主导，可撤销）
+    payload = {
+        "user_id": headers["X-User-Id"],
+        "target": "福州-成都",
+        "category": "flight",
+        "conditions": {"route": "福州-成都", "date": "2027-02-14"},
+        "quantity": 1,
+        "budget_max": 800,
+    }
+    resp = user_client.post("/api/orders", json=payload, headers=headers)
+    assert resp.status_code == 200, resp.text
+    order = resp.json()["order"]
+    assert order["ai_autonomy"] == "assist"
+    order_id = order["id"]
+    act = user_client.post(f"/api/orders/{order_id}/activate", headers=headers)
+    assert act.status_code == 200, act.text
+    actions = user_client.get("/api/ai/actions", headers=headers).json()["actions"]
+    assert actions == []
+
+    # 价格下降触发 AI 主动提醒（本地兜底路径）→ 首次值守生成值守计划 + 价格洞察备忘
+    with runtime.session_factory.begin() as session:
+        for idx, price in enumerate((1000, 900)):
+            session.add(
+                FlightPriceSnapshot(
+                    route="福州-成都",
+                    date="2027-02-14",
+                    min_price=price,
+                    flight_no=f"CZ{idx}",
+                    price_basis="final",
+                    checked_at=now_utc() - timedelta(hours=2 - idx),
+                )
+            )
+    log_notify = runtime.ai_watch.evaluate_order(order_id, trigger="poll", allow_cloud=False)
+    assert log_notify["action"] == "notify"
+    actions = user_client.get("/api/ai/actions", headers=headers).json()["actions"]
+    plan = next(a for a in actions if a["action_type"] == "watch_plan_digest")
+    assert "AI" in plan["title"]
+    assert plan["payload"]["route"] == "福州-成都"
+    # 撤销值守计划摘要（仅标记撤销，不改委托）
+    undone = user_client.post(f"/api/ai/actions/{plan['id']}/undo", headers=headers)
+    assert undone.status_code == 200, undone.text
+    assert undone.json()["action"]["status"] == "undone"
+    note = next(a for a in actions if a["action_type"] == "price_insight_note")
+    assert note["payload"]["signal"] in (None, "price_drop")
+    assert "900" in note["summary"] and "800" in note["summary"]
+    note_undo = user_client.post(f"/api/ai/actions/{note['id']}/undo", headers=headers)
+    assert note_undo.status_code == 200, note_undo.text
+
+    # 历史候选 + 未命中诊断 → AI 值守生成策略建议 → 助手代办生成策略草稿（去重）
+    with runtime.session_factory.begin() as session:
+        session.add(
+            FlightOfferSnapshot(
+                route="福州-成都",
+                date="2027-02-14",
+                flight_no="CA1001",
+                airline="国航",
+                journey_type="直达",
+                depart_time="20:00",
+                cabin_class="经济舱",
+                seats=9,
+                price=850,
+                price_basis="final",
+                source="test",
+                observed_at=now_utc() - timedelta(days=1),
+            )
+        )
+        session.add(
+            OrderPollDiagnostic(
+                order_id=order_id,
+                route="福州-成都",
+                query_dates="2027-02-14",
+                total_quotes=3,
+                eligible=2,
+                in_budget=0,
+                outcome="over_budget",
+                rejected={},
+                created_at=now_utc(),
+            )
+        )
+    log_strategy = runtime.ai_watch.evaluate_order(
+        order_id, trigger="manual", allow_cloud=False
+    )
+    assert log_strategy["action"] == "strategy_proposal"
+    assert log_strategy["strategy_proposal"]["id"]
+    actions = user_client.get("/api/ai/actions", headers=headers).json()["actions"]
+    brief = next(a for a in actions if a["action_type"] == "strategy_brief")
+    assert brief["payload"]["proposal_id"] == log_strategy["strategy_proposal"]["id"]
+    # 同一策略建议不会重复生成草稿
+    runtime.auto_actions.on_strategy_proposal(order_id, log_strategy["strategy_proposal"])
+    actions2 = user_client.get("/api/ai/actions", headers=headers).json()["actions"]
+    assert sum(1 for a in actions2 if a["action_type"] == "strategy_brief") == 1
+    brief_undo = user_client.post(f"/api/ai/actions/{brief['id']}/undo", headers=headers)
+    assert brief_undo.status_code == 200, brief_undo.text
+
+    # advise 档位不触发任何自主动作（激活也不生成值守计划）
+    _other, other_headers = _register(user_client)
+    advised = _create_order(
+        user_client, other_headers, autonomy="advise", route="上海-北京", date="2027-03-01"
+    )
+    advised_actions = user_client.get(
+        f"/api/ai/actions?order_id={advised['id']}", headers=other_headers
+    ).json()["actions"]
+    assert advised_actions == []
+
+
+def test_standup_auto_generates_today_brief_when_stale(user_client, runtime):
+    user_id, headers = _register(user_client)
+    order = _create_order(user_client, headers, budget=800)
+    with runtime.session_factory.begin() as session:
+        session.add(
+            DailyBrief(
+                user_id=user_id,
+                brief_date="2000-01-01",
+                source="local_model",
+                payload={
+                    "brief_date": "2000-01-01",
+                    "headline": "旧简报",
+                    "summary": "旧简报",
+                    "order_count": 1,
+                },
+                created_at=now_utc() - timedelta(days=30),
+            )
+        )
+    # 首次值守回合（本地静默）→ 默认助手代办生成可撤销的值守计划摘要
+    order_id = order["id"]
+    assert (
+        user_client.post(
+            "/api/ai/watch/run", json={"order_id": order_id}, headers=headers
+        ).status_code
+        == 200
+    )
+    res = user_client.get("/api/ai/standup?generate=true", headers=headers)
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["brief"] is not None
+    assert body["brief"]["brief_date"] != "2000-01-01"
+    assert body["brief_is_today"] is True
+    # 默认助手代办：首次值守生成的值守计划已进入站会「AI 已代办」
+    assert any(a["action_type"] == "watch_plan_digest" for a in body["auto_actions"])
+    assert body["clarifications"] == []

@@ -261,7 +261,7 @@ class Settings(BaseSettings):
     voice_rate_limit_per_minute: int = Field(default=12, ge=1, le=10_000)
 
     # AI 成本护栏：单用户每日云端 AI 调用上限与 token 上限（0 表示不限制；超限自动拒绝并提示改用本地能力）
-    ai_daily_cloud_call_limit: int = Field(default=100, ge=0, le=100_000)
+    ai_daily_cloud_call_limit: int = Field(default=200, ge=0, le=100_000)
     ai_daily_cloud_token_limit: int = Field(default=0, ge=0, le=100_000_000)
     # 可选：云端模型每百万 token 单价（美元），用于管理端估算成本；均留空/0 时只统计 token、不估算金额
     ai_price_prompt_per_mtok: float = Field(default=0.0, ge=0.0, le=10_000.0)

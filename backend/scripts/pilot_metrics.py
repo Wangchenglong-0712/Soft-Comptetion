@@ -51,6 +51,132 @@ def _scalar(conn: sqlite3.Connection, sql: str, params: tuple = ()) -> int:
         return 0
 
 
+def _ai_dominance(conn: sqlite3.Connection, orders_total: int) -> dict:
+    """与 AIWatchService.dominance_stats 同口径的只读 AI 主导率（无数据返回 0）。"""
+    assist_orders = 0
+    touched_orders = 0
+    auto_done_orders = 0
+    watch_rounds_total = 0
+    watch_rounds_cloud = 0
+    accepted = 0
+    rejected = 0
+    auto_total = 0
+    auto_done = 0
+    try:
+        assist_orders = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM delegation_orders "
+                "WHERE COALESCE(ai_autonomy, 'assist') = 'assist'"
+            ).fetchone()[0]
+            or 0
+        )
+    except sqlite3.Error:
+        pass
+    try:
+        touched_rows = conn.execute(
+            "SELECT order_id FROM ai_watch_logs WHERE order_id IS NOT NULL "
+            "UNION SELECT order_id FROM ai_strategy_proposals WHERE order_id IS NOT NULL "
+            "UNION SELECT order_id FROM ai_auto_actions WHERE order_id IS NOT NULL "
+            "UNION SELECT order_id FROM ai_invocations WHERE order_id IS NOT NULL"
+        ).fetchall()
+        touched_ids = {int(r[0]) for r in touched_rows if r[0] is not None}
+        if touched_ids:
+            existing_ids = {
+                int(r[0])
+                for r in conn.execute("SELECT id FROM delegation_orders").fetchall()
+                if r[0] is not None
+            }
+            touched_orders = len(touched_ids & existing_ids)
+    except sqlite3.Error:
+        touched_orders = 0
+    try:
+        auto_done_orders = int(
+            conn.execute(
+                "SELECT COUNT(DISTINCT order_id) FROM ai_auto_actions "
+                "WHERE status = 'done' AND order_id IS NOT NULL"
+            ).fetchone()[0]
+            or 0
+        )
+    except sqlite3.Error:
+        pass
+    try:
+        for (detail,) in conn.execute("SELECT detail FROM ai_watch_logs").fetchall():
+            watch_rounds_total += 1
+            try:
+                parsed = json.loads(detail or "{}")
+            except (TypeError, ValueError):
+                parsed = {}
+            if isinstance(parsed, dict) and str(parsed.get("mode") or "local") == "cloud":
+                watch_rounds_cloud += 1
+    except sqlite3.Error:
+        watch_rounds_total = 0
+        watch_rounds_cloud = 0
+    try:
+        for (status_value,) in conn.execute(
+            "SELECT status FROM ai_strategy_proposals"
+        ).fetchall():
+            if status_value == "accepted":
+                accepted += 1
+            elif status_value == "rejected":
+                rejected += 1
+    except sqlite3.Error:
+        pass
+    try:
+        auto_total = int(conn.execute("SELECT COUNT(*) FROM ai_auto_actions").fetchone()[0] or 0)
+        auto_done = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM ai_auto_actions WHERE status = 'done'"
+            ).fetchone()[0]
+            or 0
+        )
+    except sqlite3.Error:
+        pass
+    resolved = accepted + rejected
+    components = {
+        "watch_decision_share": round(watch_rounds_cloud / watch_rounds_total, 4)
+        if watch_rounds_total
+        else 0.0,
+        "assist_autonomy_share": round(assist_orders / orders_total, 4)
+        if orders_total
+        else 0.0,
+        "ai_touch_share": round(touched_orders / orders_total, 4) if orders_total else 0.0,
+        "proposal_acceptance_rate": round(accepted / resolved, 4) if resolved else 0.0,
+        "auto_action_coverage": round(auto_done_orders / orders_total, 4)
+        if orders_total
+        else 0.0,
+    }
+    weights = {
+        "watch_decision_share": 0.35,
+        "assist_autonomy_share": 0.2,
+        "ai_touch_share": 0.15,
+        "proposal_acceptance_rate": 0.15,
+        "auto_action_coverage": 0.15,
+    }
+    composite = round(
+        sum(components[key] * weight for key, weight in weights.items()), 4
+    )
+    return {
+        "format": "wingwatch-ai-dominance-v1",
+        "composite_rate": composite,
+        "composite_percent": round(composite * 100, 1),
+        "weights": weights,
+        "components": components,
+        "inputs": {
+            "orders_total": orders_total,
+            "assist_orders": assist_orders,
+            "ai_touched_orders": touched_orders,
+            "auto_action_covered_orders": auto_done_orders,
+            "watch_rounds_total": watch_rounds_total,
+            "watch_rounds_cloud": watch_rounds_cloud,
+            "strategy_proposals_accepted": accepted,
+            "strategy_proposals_rejected": rejected,
+            "auto_actions_total": auto_total,
+            "auto_actions_done": auto_done,
+        },
+        "note": "内部工程口径（AI 主导率），只读数据库真实记录；无数据时如实返回 0，不代表真实用户效果或外部基准",
+    }
+
+
 def collect_metrics(db_path: Path) -> dict:
     conn = sqlite3.connect(
         f"file:{quote(str(db_path), safe='/')}?mode=ro", uri=True
@@ -120,6 +246,7 @@ def collect_metrics(db_path: Path) -> dict:
         )
         total_notification_events = sum(int(v) for v in channel_by_ok.values())
         channel_ok = int(channel_by_ok.get("1", channel_by_ok.get("true", 0)))
+        ai_dominance = _ai_dominance(conn, orders_total)
     finally:
         conn.close()
 
@@ -183,6 +310,7 @@ def collect_metrics(db_path: Path) -> dict:
                 "未配置 AI_PRICE_PROMPT_PER_MTOK / AI_PRICE_COMPLETION_PER_MTOK 时只统计 token，不估算金额"
             ),
         },
+        "ai_dominance": ai_dominance,
         "real_price_history": {
             "price_snapshot_rows": snapshot_rows,
             "price_snapshot_days": snapshot_days,

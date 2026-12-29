@@ -39,9 +39,10 @@ class DelegationOrder(Base):
     notify_policy: Mapped[NotifyPolicy] = mapped_column(
         str_enum(NotifyPolicy), default=NotifyPolicy.ASK_FIRST
     )
-    # AI 分级授权：advise=只提醒/建议；assist=允许 AI 自主完成可逆小事（改单/付款始终需本人确认）
+    # AI 分级授权：assist=允许 AI 自主完成可逆小事（默认，AI 主导）；advise=只提醒/建议
+    # 改单/确认决策卡/付款/发消息始终需本人确认，不随授权档位放开
     ai_autonomy: Mapped[str] = mapped_column(
-        String(16), default="advise", server_default="advise"
+        String(16), default="assist", server_default="assist"
     )
     # 合规红线：默认只允许官方渠道（黄牛事件会被规则引擎拦截）
     allowed_channels: Mapped[list] = mapped_column(

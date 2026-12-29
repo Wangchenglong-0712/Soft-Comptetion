@@ -583,6 +583,8 @@ def build_runtime(
         settings,
         reminder_assistant=reminder_assistant,
         alternatives=alternatives,
+        strategy=watch_strategy,
+        advisor=purchase_advisor,
         ws_notifier=ws_notifier,
         audit=ai_audit,
     )
@@ -627,6 +629,9 @@ def build_runtime(
         history_memory=history_memory,
         audit=ai_audit,
         fare_probe=fare_probe,
+        watch_strategy=watch_strategy,
+        purchase_advisor=purchase_advisor,
+        ai_watch=ai_watch,
     )
     agent_service = AgentService(
         agent_deps,
@@ -643,6 +648,7 @@ def build_runtime(
         watch_strategy=watch_strategy,
         preferences=preferences,
         ai_watch=ai_watch,
+        auto_actions=auto_actions,
     )
     channel_bot = ChannelBotService(
         session_factory,

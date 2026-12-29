@@ -613,3 +613,262 @@ def test_watch_tick_rate_limit_and_local_policy(runtime, session_factory):
     # 冷却期内再次 tick：不重复评估
     stats2 = svc.tick()
     assert stats2["evaluated"] == 0
+
+
+# ---------- AI 主导软性决策 / 云端优先策略 / 主导率指标 ----------
+
+
+def test_strategy_plan_api_uses_cloud_ai_by_default(user_client, runtime):
+    user_id, headers = _register_headers(user_client)
+    order = _create_flight_order(user_client, headers, budget=800)
+    order_id = order["id"]
+    _seed_offer(runtime, price=850)
+    good = FakeLLM(
+        {
+            "headline": "福州-成都预算 800 的盯守策略",
+            "summary": "近 14 天有候选报价，可按放宽阶梯考虑预算调整；是否改单由你确认。",
+            "option_notes": [{"id": "budget_up_10", "note": "历史估算可命中"}],
+        }
+    )
+    runtime.watch_strategy._llm = good
+    resp = user_client.get(f"/api/orders/{order_id}/strategy-plan", headers=headers)
+    assert resp.status_code == 200, resp.text
+    plan = resp.json()["plan"]
+    assert good.calls == 1
+    assert plan["source"] == "cloud_llm"
+    assert plan["mode"] == "cloud"
+    assert plan["headline"].startswith("福州-成都预算 800")
+
+
+def test_cloud_watch_can_notify_on_near_budget_signal_when_local_silent(runtime):
+    now = now_utc()
+    with runtime.session_factory.begin() as session:
+        order = make_order(
+            user_id="u_watch_near",
+            category=OrderCategory.FLIGHT,
+            status=OrderStatus.WATCHING,
+            target="成都-北京",
+            conditions={"route": "成都-北京", "date": "2027-03-01"},
+            quantity=1,
+            budget_max=800,
+            valid_until=now + timedelta(days=7),
+        )
+        session.add(order)
+        session.flush()
+        order_id = order.id
+    _seed_snapshots(runtime, route="成都-北京", prices=(850,))
+    good = FakeLLM(
+        {
+            "action": "notify",
+            "signal": "near_budget",
+            "summary": "同航线最低价 ¥850 仅比预算 ¥800 高 ¥50，是否考虑放宽预算？",
+            "reason": "near_budget 信号显示价格已接近预算",
+            "notify_title": "接近预算：成都-北京",
+            "notify_body": "最低价 ¥850，仅高于预算 ¥800 共 50 元；尚未命中，是否调整由你决定。",
+        }
+    )
+    svc = AIWatchService(
+        runtime.session_factory,
+        runtime.settings,
+        notifier=runtime.notifier,
+        ws_notifier=runtime.ws_notifier,
+        forecast=runtime.forecast,
+        wait_insight=runtime.wait_insight,
+        strategy=runtime.watch_strategy,
+        advisor=runtime.purchase_advisor,
+        llm=good,
+        audit=runtime.ai_audit,
+        ai_policy=runtime.ai_policy,
+    )
+    log = svc.evaluate_order(order_id, trigger="poll")
+    assert good.calls == 1
+    assert log["action"] == "notify"
+    assert log["mode"] == "cloud"
+    assert log["signal"] == "near_budget"
+    assert log["local_action"] == "silent"
+    assert "850" in log["summary"] and "放宽预算" in log["summary"]
+    row = next(
+        i
+        for i in runtime.ai_audit.list_invocations(user_id="u_watch_near")["invocations"]
+        if i["purpose"] == "watch_round"
+    )
+    assert row["mode"] == "cloud"
+    assert row["checks_passed"] is True
+    assert row["detail"]["local_action"] == "silent"
+    assert row["detail"]["signal"] == "near_budget"
+
+
+def test_cloud_watch_strategy_clarify_and_signal_guardrails(runtime):
+    now = now_utc()
+
+    def _make(user_id: str, target: str, route: str, date: str):
+        with runtime.session_factory.begin() as session:
+            order = make_order(
+                user_id=user_id,
+                category=OrderCategory.FLIGHT,
+                status=OrderStatus.WATCHING,
+                target=target,
+                conditions={"route": route, "date": date},
+                quantity=1,
+                budget_max=800,
+                valid_until=now + timedelta(days=7),
+            )
+            session.add(order)
+            session.flush()
+            return order.id
+
+    svc = AIWatchService(
+        runtime.session_factory,
+        runtime.settings,
+        notifier=runtime.notifier,
+        ws_notifier=runtime.ws_notifier,
+        forecast=runtime.forecast,
+        wait_insight=runtime.wait_insight,
+        strategy=runtime.watch_strategy,
+        advisor=runtime.purchase_advisor,
+        llm=None,
+        audit=runtime.ai_audit,
+        ai_policy=runtime.ai_policy,
+    )
+    # 1) 云端在 local 沉默时自主选择 strategy_proposal（有 strategy_candidate 信号）
+    order_strategy = _make("u_watch_ai2", "福州-成都", "福州-成都", "2027-02-14")
+    _seed_offer(runtime, price=850)
+    svc._llm = FakeLLM(
+        {
+            "action": "strategy_proposal",
+            "signal": "strategy_candidate",
+            "summary": "历史候选显示放宽预算可能有更多命中，是否看看建议？",
+            "reason": "signals.strategy_candidate 存在且尚无待确认策略",
+            "notify_title": "",
+            "notify_body": "",
+        }
+    )
+    log_strategy = svc.evaluate_order(order_strategy, trigger="poll")
+    assert log_strategy["action"] == "strategy_proposal"
+    assert log_strategy["mode"] == "cloud"
+    assert log_strategy["local_action"] == "silent"
+    assert log_strategy["signal"] == "strategy_candidate"
+    assert log_strategy["strategy_proposal"] is not None
+    assert log_strategy["strategy_proposal"]["status"] == "pending"
+
+    # 2) 云端可提出澄清问题（记入值守日志，不冒充已执行的交易动作）
+    order_clarify = _make("u_watch_ai2", "南京-重庆", "南京-重庆", "2027-03-02")
+    svc._llm = FakeLLM(
+        {
+            "action": "clarify",
+            "signal": "",
+            "summary": "你更在意价格更低，还是出发时段更合适？",
+            "reason": "当前没有可提醒的价格变化，但可先确认偏好",
+            "notify_title": "",
+            "notify_body": "",
+        }
+    )
+    log_clarify = svc.evaluate_order(order_clarify, trigger="poll")
+    assert log_clarify["action"] == "clarify"
+    assert log_clarify["mode"] == "cloud"
+    assert log_clarify["local_action"] == "silent"
+    assert svc.ops_stats()["clarify_rounds"] >= 1
+
+    # 3) 云端无事实信号却选择 notify：护栏拒绝并回退本地 silent
+    order_bad = _make("u_watch_ai3", "厦门-长沙", "厦门-长沙", "2027-03-03")
+    svc._llm = FakeLLM(
+        {
+            "action": "notify",
+            "signal": "",
+            "summary": "价格有变化，建议关注",
+            "reason": "主理想提醒",
+            "notify_title": "提醒",
+            "notify_body": "看看最新价格",
+        }
+    )
+    log_bad = svc.evaluate_order(order_bad, trigger="poll")
+    assert log_bad["action"] == "silent"
+    assert log_bad["mode"] == "fallback"
+    assert "缺少有效的事实信号" in (log_bad["fallback_reason"] or "")
+    row = next(
+        i
+        for i in runtime.ai_audit.list_invocations(user_id="u_watch_ai3")["invocations"]
+        if i["purpose"] == "watch_round"
+    )
+    assert row["mode"] == "fallback"
+    assert row["checks_passed"] is False
+
+    # 4) 云端在没有待确认决策卡时选择 card_advice：同样被护栏拒绝
+    order_bad2 = _make("u_watch_ai4", "青岛-武汉", "青岛-武汉", "2027-03-04")
+    svc._llm = FakeLLM(
+        {
+            "action": "card_advice",
+            "signal": "",
+            "summary": "已命中，请查看决策卡",
+            "reason": "主理想提醒",
+            "notify_title": "",
+            "notify_body": "",
+        }
+    )
+    log_bad2 = svc.evaluate_order(order_bad2, trigger="poll")
+    assert log_bad2["action"] == "silent"
+    assert log_bad2["mode"] == "fallback"
+    assert "没有待确认决策卡" in (log_bad2["fallback_reason"] or "")
+
+
+def test_ai_dominance_metrics_and_default_assist_api(user_client, runtime):
+    user_id, headers = _register_headers(user_client)
+    payload = {
+        "user_id": headers["X-User-Id"],
+        "target": "福州-成都",
+        "category": "flight",
+        "conditions": {"route": "福州-成都", "date": "2027-02-14"},
+        "quantity": 1,
+        "budget_max": 800,
+    }
+    resp = user_client.post("/api/orders", json=payload, headers=headers)
+    assert resp.status_code == 200, resp.text
+    order = resp.json()["order"]
+    assert order["ai_autonomy"] == "assist"
+    order_id = order["id"]
+    act = user_client.post(f"/api/orders/{order_id}/activate", headers=headers)
+    assert act.status_code == 200, act.text
+
+    runtime.ai_watch._llm = FakeLLM(
+        {
+            "action": "silent",
+            "signal": "",
+            "summary": "暂无新变化，静默观察",
+            "reason": "没有可提醒的事实信号",
+            "notify_title": "",
+            "notify_body": "",
+        }
+    )
+    run = user_client.post("/api/ai/watch/run", json={"order_id": order_id}, headers=headers)
+    assert run.status_code == 200, run.text
+    log = run.json()["log"]
+    assert log["mode"] == "cloud"
+    assert log["action"] == "silent"
+    actions = user_client.get("/api/ai/actions", headers=headers).json()["actions"]
+    assert any(a["action_type"] == "watch_plan_digest" for a in actions)
+
+    ops = user_client.get("/api/ai/ops", headers=runtime_admin_headers(runtime)).json()
+    dom = ops["dominance"]
+    assert dom["format"] == "wingwatch-ai-dominance-v1"
+    assert dom["components"]["watch_decision_share"] == 1.0
+    assert dom["components"]["assist_autonomy_share"] == 1.0
+    assert dom["components"]["ai_touch_share"] == 1.0
+    assert dom["components"]["auto_action_coverage"] == 1.0
+    assert dom["components"]["proposal_acceptance_rate"] == 0.0
+    assert dom["composite_rate"] == 0.85
+    assert dom["level"] == "high"
+    assert dom["inputs"]["watch_rounds_cloud"] == 1
+
+    room = user_client.get(
+        "/api/ai/watch/room", headers=runtime_admin_headers(runtime)
+    ).json()
+    assert room["dominance"]["composite_rate"] == 0.85
+    assert room["stats"]["cloud_rounds"] >= 1
+    assert room["stats"]["ai_decision_share"] == 1.0
+
+    # 显式切回只提醒档位：可关闭自主动作
+    patched = user_client.patch(
+        f"/api/orders/{order_id}/autonomy", json={"ai_autonomy": "advise"}, headers=headers
+    )
+    assert patched.status_code == 200, patched.text
+    assert patched.json()["order"]["ai_autonomy"] == "advise"

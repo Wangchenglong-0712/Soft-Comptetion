@@ -712,7 +712,8 @@ def test_history_low_trend_forecast_filter_by_cabin_direct(session_factory):
         session.flush()
         order_id = order.id
 
-    base = now_utc() - timedelta(days=3)
+    # 固定到 UTC 02:00（上海 10:00）再回溯 3 天，避免本地 23 点后 +1h 跨自然日导致样本天数漂移
+    base = now_utc().replace(hour=2, minute=0, second=0, microsecond=0) - timedelta(days=3)
     # 经济舱更便宜，但不是用户要的商务舱直飞
     _offer(session_factory, route="福州-成都", date="2027-02-14", flight_no="ECO1", price=500, observed_at=base, cabin="经济舱")
     _offer(session_factory, route="福州-成都", date="2027-02-14", flight_no="BUS1", price=1500, observed_at=base + timedelta(hours=1), cabin="商务舱")

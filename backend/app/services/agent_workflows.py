@@ -26,6 +26,9 @@ READ_TOOLS: tuple[str, ...] = (
     "search_my_history",
     "probe_fare_total",
     "parse_order_request",
+    "get_strategy_plan",
+    "get_purchase_advice",
+    "list_watch_logs",
 )
 PROPOSAL_TOOLS: tuple[str, ...] = (
     "propose_create_order",
@@ -51,6 +54,9 @@ BOT_TOOLS: tuple[str, ...] = (
     "search_my_history",
     "probe_fare_total",
     "create_order_draft",
+    "get_strategy_plan",
+    "get_purchase_advice",
+    "list_watch_logs",
 )
 
 
@@ -91,6 +97,9 @@ _WORKFLOW_INSTRUCTIONS: dict[str, str] = {
         "用户要蹲票则用 propose_create_order；改条件用 propose_order_update；"
         "问待确认决策卡用 list_pending_cards/get_decision_card；"
         "问时机用 get_price_forecast；问为什么没蹲到用 get_wait_insight；"
+        "问策略/要不要放宽条件用 get_strategy_plan（只读，改单需用户确认）；"
+        "问命中后该不该买/对比备选用 get_purchase_advice（只读，不确认卡片不付款）；"
+        "问 AI 值守在做什么/为什么没打扰我用 list_watch_logs；"
         "问真实费用/税费/基建燃油/模拟下单核价用 probe_fare_total（只读打开官方下单页观察，不登录不下单）；"
         "问行程/清单用 plan_trip / get_trip_reminder；如需补充个性化清单项可调用 propose_reminder_item（最多 3 项，并说明理由）；"
         "用户想取消/停止蹲守用 propose_cancel_order；想把草稿开始盯守用 propose_activate_order；"
@@ -108,6 +117,7 @@ _WORKFLOW_INSTRUCTIONS: dict[str, str] = {
     "watch_review": (
         "当前是蹲守复盘工作流：先定位委托（list_orders/get_order），"
         "按需调用 list_pending_cards / get_decision_card / get_price_forecast / get_wait_insight / "
+        "get_strategy_plan / get_purchase_advice / list_watch_logs / "
         "get_price_trend / get_share_consensus / mediate_share_consensus / search_my_history / probe_fare_total，用数据解释现状并给出是否放宽条件/继续等待/是否值得确认的建议；"
         "费用口径以 probe_fare_total 的费用来源为准（官方页面实测/数据源结算价/AI 模拟估算/本地规则），不要把估算说成官方结算价。"
         "搭子共识需要改单时用 propose_apply_share_consensus；明确估算不等于保证，决策卡必须由用户本人确认。"

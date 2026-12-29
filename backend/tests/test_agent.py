@@ -273,6 +273,53 @@ def test_agent_local_offline_create_confirm_forecast_update_and_audit(user_clien
 # ---------- 3. 云端工具调用循环、降级与护栏 ----------
 
 
+def test_agent_ai_director_read_tools_strategy_purchase_watch(user_client, runtime):
+    reg, headers = _register(user_client)
+    payload = {
+        "user_id": headers["X-User-Id"],
+        "target": "福州-成都",
+        "category": "flight",
+        "conditions": {"route": "福州-成都", "date": "2027-02-14"},
+        "quantity": 1,
+        "budget_max": 800,
+    }
+    order = user_client.post("/api/orders", json=payload, headers=headers).json()["order"]
+    order_id = order["id"]
+    assert (
+        user_client.post(f"/api/orders/{order_id}/activate", headers=headers).status_code
+        == 200
+    )
+    runtime.ai_watch.evaluate_order(order_id, trigger="manual", allow_cloud=False)
+    fake = ScriptedLLM(
+        [
+            _tool_call("t1", "get_strategy_plan", {"order_id": order_id}),
+            _tool_call("t2", "get_purchase_advice", {"order_id": order_id}),
+            _tool_call("t3", "list_watch_logs", {"order_id": order_id}),
+            _final("已查看 AI 策略、购买建议与值守日志。"),
+        ]
+    )
+    runtime.agent._llm = fake  # noqa: SLF001
+    res = user_client.post(
+        "/api/agent/run",
+        json={"text": "看看策略、购买建议和 AI 值守日志", "order_id": order_id},
+        headers=headers,
+    )
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["mode"] == "cloud"
+    assert body["status"] == "completed"
+    step_names = {step.get("name") for step in body["steps"] if step.get("type") == "tool"}
+    assert {"get_strategy_plan", "get_purchase_advice", "list_watch_logs"} <= step_names
+    tool_names = [tool["function"]["name"] for tool in fake.calls[0]["tools"]]
+    assert {"get_strategy_plan", "get_purchase_advice", "list_watch_logs"} <= set(tool_names)
+    # 工具结果以 role=tool 回传给模型（包含策略/建议/值守日志事实）
+    tool_messages = [
+        m for m in fake.calls[-1]["messages"] if m.get("role") == "tool"
+    ]
+    assert len(tool_messages) == 3
+    assert any("AI 已为" in str(m.get("content")) or "plan" in str(m.get("content")) for m in tool_messages)
+
+
 def test_agent_cloud_tool_calling_and_guardrails(user_client, runtime):
     reg, headers = _register(user_client)
     # 云端：先调用 propose_create_order 工具，再总结答复

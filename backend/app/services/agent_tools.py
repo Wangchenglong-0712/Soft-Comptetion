@@ -79,6 +79,9 @@ class AgentToolDeps:
     history_memory: Any = None
     audit: Any = None
     fare_probe: Any = None
+    watch_strategy: Any = None
+    purchase_advisor: Any = None
+    ai_watch: Any = None
 
 
 def _int_arg(
@@ -1051,6 +1054,103 @@ def build_agent_tools(deps: AgentToolDeps, *, user_id: str, channel: str = "api"
             "summary": f"已创建委托草稿 #{order.id}：{order.target}",
         }
 
+    def get_strategy_plan(args: dict) -> dict:
+        if deps.watch_strategy is None:
+            raise AgentToolError("AI 策略师能力不可用")
+        order_id = _int_arg(args, "order_id", required=True, minimum=1)
+        with deps.session_factory() as session:
+            _load_owned_order(session, user_id, order_id)
+        try:
+            plan = deps.watch_strategy.build_plan(order_id, use_cloud=False, user_id=user_id)
+        except Exception as exc:  # noqa: BLE001
+            raise AgentToolError(f"AI 策略师暂不可用：{str(exc)[:120]}") from exc
+        ladder = [
+            {
+                "id": item.get("id"),
+                "title": item.get("title"),
+                "description": item.get("description"),
+                "hits": item.get("hits"),
+                "delta_hits": item.get("delta_hits"),
+                "patch": item.get("patch"),
+            }
+            for item in (plan.get("relaxation_ladder") or [])[:3]
+        ]
+        return {
+            "plan": {
+                "headline": plan.get("headline"),
+                "summary": plan.get("summary"),
+                "primary": plan.get("primary"),
+                "current": plan.get("current"),
+                "relaxation_ladder": ladder,
+                "backups": (plan.get("backups") or [])[:3],
+                "source": plan.get("source"),
+                "is_estimate": True,
+                "disclaimer": plan.get("disclaimer"),
+            },
+            "summary": str(plan.get("headline") or "已生成 AI 盯守策略"),
+        }
+
+    def get_purchase_advice(args: dict) -> dict:
+        if deps.purchase_advisor is None:
+            raise AgentToolError("AI 购买顾问能力不可用")
+        order_id = _int_arg(args, "order_id", required=True, minimum=1)
+        card_id = _int_arg(args, "card_id", minimum=1)
+        with deps.session_factory() as session:
+            _load_owned_order(session, user_id, order_id)
+        try:
+            advice = deps.purchase_advisor.advice(
+                order_id, card_id=card_id, user_id=user_id
+            )
+        except Exception as exc:  # noqa: BLE001
+            raise AgentToolError(f"AI 购买顾问暂不可用：{str(exc)[:120]}") from exc
+        return {
+            "advice": {
+                "card_id": advice.get("card_id"),
+                "recommendation": advice.get("recommendation"),
+                "recommendation_label": advice.get("recommendation_label"),
+                "headline": advice.get("headline"),
+                "summary": advice.get("summary"),
+                "reasons": (advice.get("reasons") or [])[:4],
+                "risks": (advice.get("risks") or [])[:4],
+                "alternatives": (advice.get("alternatives") or [])[:3],
+                "price_vs_budget": advice.get("price_vs_budget"),
+                "source": advice.get("source"),
+                "mode": advice.get("mode"),
+                "disclaimer": advice.get("disclaimer"),
+            },
+            "summary": str(advice.get("summary") or advice.get("headline") or "已生成 AI 购买建议"),
+        }
+
+    def list_watch_logs(args: dict) -> dict:
+        if deps.ai_watch is None:
+            raise AgentToolError("AI 值守日志能力不可用")
+        order_id = _int_arg(args, "order_id", minimum=1)
+        if order_id is not None:
+            with deps.session_factory() as session:
+                _load_owned_order(session, user_id, order_id)
+        limit = _int_arg(args, "limit", minimum=1, maximum=20) or 8
+        payload = deps.ai_watch.list_logs(user_id=user_id, order_id=order_id, limit=limit)
+        logs = []
+        for row in payload.get("logs") or []:
+            detail = row.get("detail") or {}
+            logs.append(
+                {
+                    "id": row.get("id"),
+                    "order_id": row.get("order_id"),
+                    "action": row.get("action"),
+                    "action_label": row.get("action_label"),
+                    "summary": row.get("summary"),
+                    "reason": row.get("reason"),
+                    "trigger": row.get("trigger"),
+                    "mode": detail.get("mode"),
+                    "created_at_local": row.get("created_at_local"),
+                }
+            )
+        return {
+            "logs": logs,
+            "summary": f"最近 {len(logs)} 轮 AI 值守判断（硬性命中仍由规则即时提醒）",
+        }
+
     tools = {
         "list_orders": AgentTool(
             name="list_orders",
@@ -1240,6 +1340,53 @@ def build_agent_tools(deps: AgentToolDeps, *, user_id: str, channel: str = "api"
                 "required": ["text"],
             },
             handler=parse_order_request,
+            kind="read",
+        ),
+        "get_strategy_plan": AgentTool(
+            name="get_strategy_plan",
+            description=(
+                "AI 策略师（只读）：为主策略/放宽阶梯/历史备选生成盯守策略解读；"
+                "命中次数均为历史 What-if 估算，改单必须用户确认。"
+            ),
+            parameters={
+                "type": "object",
+                "properties": {"order_id": {"type": "integer", "minimum": 1}},
+                "required": ["order_id"],
+            },
+            handler=get_strategy_plan,
+            kind="read",
+        ),
+        "get_purchase_advice": AgentTool(
+            name="get_purchase_advice",
+            description=(
+                "AI 购买顾问（只读）：结合决策卡倒计时、价格预测、等待体检与历史备选给出"
+                "时机判断/依据/风险；不确认卡片、不付款，最终由用户本人决定。"
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "order_id": {"type": "integer", "minimum": 1},
+                    "card_id": {"type": "integer", "minimum": 1},
+                },
+                "required": ["order_id"],
+            },
+            handler=get_purchase_advice,
+            kind="read",
+        ),
+        "list_watch_logs": AgentTool(
+            name="list_watch_logs",
+            description=(
+                "查看当前离线委托最近的 AI 值守回合日志（静默/提醒/策略建议/澄清及依据），"
+                "用于解释 AI 值守在做什么、为什么没有打扰你。"
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "order_id": {"type": "integer", "minimum": 1},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 20},
+                },
+            },
+            handler=list_watch_logs,
             kind="read",
         ),
         "propose_create_order": AgentTool(

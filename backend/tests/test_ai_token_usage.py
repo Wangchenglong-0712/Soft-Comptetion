@@ -290,6 +290,11 @@ def test_pilot_metrics_includes_tokens_and_paid_totals(tmp_path, monkeypatch):
     assert metrics["ai"]["estimated_cost_usd"] == round((100 * 2 + 50 * 8) / 1_000_000, 6)
     assert metrics["real_price_history"]["paid_total"] == 2260
     assert metrics["real_price_history"]["paid_quantity"] == 3
+    dominance = metrics["ai_dominance"]
+    assert dominance["format"] == "wingwatch-ai-dominance-v1"
+    assert dominance["components"]["assist_autonomy_share"] == 1.0
+    assert dominance["inputs"]["orders_total"] == 1
+    assert 0.0 <= dominance["composite_rate"] <= 1.0
 
 
 def test_agent_engine_cloud_failure_keeps_usage_collected_so_far():

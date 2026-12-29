@@ -228,14 +228,22 @@ def run_watch_round(
 @router.get("/orders/{order_id}/strategy-plan")
 def order_strategy_plan(
     order_id: int,
+    request: Request,
     auth: AuthContext = Depends(get_auth),
     rt: Runtime = Depends(get_runtime),
 ) -> dict:
-    """AI 盯守策略师：主策略 + 放宽阶梯（历史 What-if 估算）+ 备选对比。只读不改单。"""
+    """AI 盯守策略师：主策略 + 放宽阶梯（历史 What-if 估算）+ 备选对比。只读不改单。
+
+    云端可用且用户未开启「仅本地 AI」时，默认由云端 AI 生成策略解读（数字护栏失败自动降级）。
+    """
     order = load_owned_order(rt, order_id, auth)
+    enforce_rate_limit(request, rt, "llm", limit=rt.settings.llm_rate_limit_per_minute)
+    cloud_allowed = rt.ai_policy.cloud_allowed(order.user_id)
+    if cloud_allowed:
+        enforce_ai_quota(rt, order.user_id, request)
     try:
         plan = rt.watch_strategy.build_plan(
-            order_id, use_cloud=False, user_id=order.user_id
+            order_id, use_cloud=cloud_allowed, user_id=order.user_id
         )
     except StrategyError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -393,6 +401,7 @@ def ai_watch_room(rt: Runtime = Depends(get_runtime)) -> dict:
         auto_actions = rt.auto_actions.list_actions(limit=40)["actions"]
     return {
         "stats": rt.ai_watch.ops_stats(),
+        "dominance": rt.ai_watch.dominance_stats(),
         "status": {
             "watch": rt.ai_watch.status(),
             "strategy": rt.watch_strategy.status(),

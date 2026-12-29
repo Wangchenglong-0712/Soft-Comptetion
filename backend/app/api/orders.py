@@ -119,8 +119,8 @@ class CreateOrderRequest(ParsedOrderSpec):
     alternatives: list[str] = Field(default_factory=list, max_length=10)
     raw_text: str = Field(default="", max_length=_MAX_TEXT_LENGTH)
     valid_until: datetime | None = None
-    # AI 分级授权：advise=只提醒/建议（默认）；assist=允许 AI 自动完成可逆小事
-    ai_autonomy: str = Field(default="advise", pattern="^(advise|assist)$")
+    # AI 分级授权：assist=助手代办可逆小事（默认，AI 主导）；advise=只提醒/建议
+    ai_autonomy: str = Field(default="assist", pattern="^(advise|assist)$")
 
     @field_validator("target")
     @classmethod

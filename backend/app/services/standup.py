@@ -48,6 +48,7 @@ class StandupService:
         watch_strategy=None,
         preferences=None,
         ai_watch=None,
+        auto_actions=None,
         now_fn=None,
     ) -> None:
         self._session_factory = session_factory
@@ -57,6 +58,7 @@ class StandupService:
         self._watch_strategy = watch_strategy
         self._preferences = preferences
         self._ai_watch = ai_watch
+        self._auto_actions = auto_actions
         self._now_fn = now_fn or now_utc
 
     @property
@@ -91,10 +93,11 @@ class StandupService:
         )
 
     def get_today(self, user_id: str, *, generate_if_missing: bool = False) -> dict:
-        """站会聚合视图：今日简报 + 值守动态 + 待确认事项（只读）。"""
-        brief = self._daily_brief.latest_for_user(user_id)
+        """站会聚合视图：今日简报 + 值守动态 + 待确认事项 + AI 已代办（只读/按需自动生成今日简报）。"""
         local_today = utc_to_local(self._now_fn()).date().isoformat()
-        if generate_if_missing and brief is None:
+        brief = self._daily_brief.latest_for_user(user_id)
+        if generate_if_missing and (brief is None or brief.get("brief_date") != local_today):
+            # 每天首次打开站会时由 AI 自动生成/刷新当日简报（仅当云端可用时走 LLM，其余本地模板）
             try:
                 brief = self._daily_brief.generate_for_user(
                     user_id, force=True, persist=True, push=False
@@ -123,6 +126,19 @@ class StandupService:
         watch_logs = []
         if self._ai_watch is not None:
             watch_logs = self._ai_watch.list_logs(user_id=user_id, limit=6)["logs"]
+        auto_actions = []
+        if self._auto_actions is not None:
+            try:
+                auto_actions = self._auto_actions.list_actions(
+                    user_id=user_id, status="done", limit=4
+                )["actions"]
+            except Exception:  # noqa: BLE001
+                auto_actions = []
+        clarifications = [
+            log
+            for log in watch_logs
+            if log.get("action") == "clarify" and log.get("summary")
+        ][:2]
         quick_prompts = [
             "为什么还没蹲到",
             "帮我看看备选",
@@ -139,6 +155,8 @@ class StandupService:
             "strategy_proposals": strategy_proposals,
             "preference_observations": observations,
             "watch_logs": watch_logs,
+            "auto_actions": auto_actions,
+            "clarifications": clarifications,
             "quick_prompts": quick_prompts,
             "disclaimer": DISCLAIMER,
         }
@@ -172,7 +190,7 @@ class StandupService:
     def status(self) -> dict:
         return {
             "enabled": self.enabled,
-            "note": "每日值守站会：聚合简报/值守动态/待确认方案，支持自然语言对话（修改类动作只出待确认方案）",
+            "note": "每日值守站会：AI 自动生成/刷新当日简报并聚合值守动态、待确认方案、AI 已代办与澄清问题，支持自然语言对话（修改类动作只出待确认方案）",
             "disclaimer": DISCLAIMER,
         }
 

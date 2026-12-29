@@ -87,6 +87,9 @@ def ai_status(rt: Runtime = Depends(get_runtime)) -> dict:
             "ai_weekly_review",
             "ai_tiered_autonomy",
             "ai_reversible_actions",
+            "ai_first_watch_decisions",
+            "ai_dominance_metrics",
+            "ai_standup_auto_refresh",
         ],
     }
 
@@ -185,6 +188,7 @@ def ai_ops(rt: Runtime = Depends(get_runtime)) -> dict:
             "standup": rt.standup.status() if rt.standup is not None else None,
         },
         "watch": rt.ai_watch.ops_stats(),
+        "dominance": rt.ai_watch.dominance_stats(),
     }
 
 
