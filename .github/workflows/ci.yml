@@ -48,6 +48,9 @@ jobs:
       - name: Secret scan (zero-dependency)
         run: python -X utf8 scripts/check_secrets.py
 
+      - name: Docs consistency (README links, env notes, version, migration, test counts)
+        run: python -X utf8 scripts/check_docs.py
+
       - name: Offline AI evaluation set (zero network)
         run: python -X utf8 scripts/eval_ai.py --min-accuracy 0.9
 

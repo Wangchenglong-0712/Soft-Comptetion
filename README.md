@@ -11,7 +11,7 @@
 # 1) 本地演示（conda dasai 环境；自动按需构建前端）
 .\启动服务.ps1                       # → 用户端 http://<本机IP>:8000/u · 管理员端 /admin（口令见 backend/.env）
 
-# 2) 一键质量门禁（11 步，零网络；约 8 分钟，主要是后端 691 项 pytest）
+# 2) 一键质量门禁（12 步，零网络；约 8 分钟，主要是后端 691 项 pytest）
 powershell -ExecutionPolicy Bypass -File scripts\quality.ps1
 
 # 3) 可选：构建 Android APK（需要本机 JDK 17+ 与 tools\ 下的 Gradle/SDK）
@@ -137,7 +137,7 @@ flowchart LR
 ## 工程化与质量门禁
 
 ```powershell
-# 完整质量门禁（11 步：编译 + 迁移 + 后端 lint + 密钥扫描 + 离线 AI 评测 + 备份演练 + pytest/行覆盖率>=80% + 前端 lint/单测覆盖率>=80% + 构建 + 浏览器 E2E）
+# 完整质量门禁（12 步：编译 + 迁移 + 后端 lint + 密钥扫描 + 文档一致性 + 离线 AI 评测 + 备份演练 + pytest/行覆盖率>=80% + 前端 lint/单测覆盖率>=80% + 构建 + 浏览器 E2E）
 powershell -ExecutionPolicy Bypass -File scripts\quality.ps1
 
 # 单独运行（backend/ 目录）
@@ -224,7 +224,7 @@ backend/     FastAPI 后端：engines / api / services / models / data（机场�
 frontend/    Vue3 + Vite 双端：views（UserView/AdminView）、composables（useDataCenter/useUserOrderActions）、components、utils、ai（本地意图模型权重模块）、tests（66 项）、scripts（e2e/lint）
 android/     纯原生 Android 客户端 Gradle 工程（Kotlin + Jetpack Compose + Material 3；app/src/main/java/...；JVM 单测 25 项）；本地 Gradle/SDK 在 tools/（不入库）
 deploy/      Caddyfile / nginx.conf / wingwatch.service / env.production.example（服务器生产部署）
-scripts/     quality.ps1 11 步本地一键门禁；start.sh Linux/macOS 启动脚本
+scripts/     quality.ps1 12 步本地一键门禁；start.sh Linux/macOS 启动脚本
 构建APK.ps1  Android APK 一键构建脚本（Gradle assembleRelease + apksigner verify，产物 dist\wingwatch-v4.12.0.apk；支持 -ServerUrl 注入服务器默认地址）
 启动服务.ps1 本地演示一键启动（用局域网模拟服务器运行，支持 -Https，可参数化 Python/npm 路径）
 Dockerfile / docker-compose.yml  单镜像本地演示交付（Node 构建前端 + Python 运行时，数据命名卷）

@@ -86,9 +86,12 @@ Android 工具链（位于项目 tools/，已 .gitignore，不写全局 ~/.gradl
     运行: tools\gradle\gradle-9.9.4\bin\gradle.bat --no-daemon -p <临时工程> testDebugUnitTest --offline
     测试完成后删除 %TEMP%\wingwatch-unit-test（构建 APK 时 .\构建APK.ps1 已自动处理临时目录）
 
-一键本地质量门禁（项目根目录；11 步：编译 + 临时库迁移 + 后端 lint + 密钥扫描 + AI 离线评测 + 备份恢复演练 +
+一键本地质量门禁（项目根目录；12 步：编译 + 临时库迁移 + 后端 lint + 密钥扫描 + 文档一致性 + AI 离线评测 + 备份恢复演练 +
 pytest/行覆盖率 + 前端 lint + 单测覆盖率 + 构建 + 浏览器 E2E）:
   powershell -ExecutionPolicy Bypass -File scripts\quality.ps1
+
+文档一致性检查（零依赖，校验 README 链接/锚点、脚本引用、VERSION/迁移版本与前后端测试数量口径；CI 与门禁均执行）:
+  C:\miniconda3\envs\dasai\python.exe -X utf8 scripts\check_docs.py
 
 运维 / 数据脚本（backend/ 目录）:
   迁移:      python -X utf8 -m app.migrate status|upgrade|check
