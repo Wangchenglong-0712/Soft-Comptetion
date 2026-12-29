@@ -139,6 +139,6 @@ pytest/行覆盖率 + 前端 lint + 单测覆盖率 + 构建 + 浏览器 E2E）:
 - 脚本自动将工程与 SDK 复制到系统 ASCII 临时目录执行 Gradle assembleRelease，结束后清理临时目录；并用 apksigner verify 与 aapt2 dump badging 复核签名/包信息。
 - 签名: 本地演示密钥 tools\apk-signing\wingwatch.jks（首次构建自动生成；口令默认 wingwatch-demo，可用环境变量 WINGWATCH_KEYSTORE_PASS 覆盖）。
   注意: 该密钥目录不入库，换机器或删除后会重新生成，签名不一致将无法覆盖安装；正式发布请固定同一 release keystore 并设置强口令。
-- 分发: dist/ 被 .gitignore 忽略，仓库不存 APK；对外请通过 GitHub Releases 或本地文件分发，并在 README 说明。
+- 分发: dist/ 被 .gitignore 忽略，仓库不存 APK；推送 v* 标签或手动触发 .github/workflows/android-release.yml 可在 GitHub Actions 构建 debug 签名预览 APK 并上传 artifact / 附到 GitHub Release；对外请通过 GitHub Releases 或本地文件分发。
 - 安装使用: 按 README「服务器部署」部署后端后安装 APK；在 App「我的数据 → 服务器连接」或服务不可用页填写 https://<服务器域名> 并保存并连接
   （或构建时 -ServerUrl 注入）。本地演示时才先运行 .\启动服务.ps1 并自动发现/填写局域网地址。

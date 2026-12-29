@@ -111,6 +111,9 @@ $keystoreDir = Join-Path $projectRoot "tools\apk-signing"
 $keystoreSource = Join-Path $keystoreDir "wingwatch.jks"
 $stagingKeystore = Join-Path $stagingRoot "wingwatch.jks"
 $storePass = if ($env:WINGWATCH_KEYSTORE_PASS) { $env:WINGWATCH_KEYSTORE_PASS } else { "wingwatch-demo" }
+if (-not $env:WINGWATCH_KEYSTORE_PASS) {
+    Write-Host "[提示] 未设置 WINGWATCH_KEYSTORE_PASS，将使用演示签名口令 wingwatch-demo；正式发布请固定 tools\apk-signing\wingwatch.jks 并通过环境变量设置强口令。" -ForegroundColor Yellow
+}
 if (Test-Path $keystoreSource) {
     Copy-Item -Force $keystoreSource $stagingKeystore
 } else {
