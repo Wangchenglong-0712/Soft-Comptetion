@@ -708,9 +708,19 @@ onUnmounted(() => {
             <div><span>护栏拦截</span><b>{{ aiOps.agent.guardrail_blocked }}</b></div>
             <div><span>每日 Token 上限</span><b>{{ (aiOps.quota && aiOps.quota.daily_cloud_token_limit > 0) ? formatTokens(aiOps.quota.daily_cloud_token_limit) : '不限' }}</b></div>
           </div>
+          <div v-if="aiOps && aiOps.dominance" class="ai-stats-grid" data-testid="admin-ai-dominance">
+            <div><span>AI 主导率（内部口径）</span><b>{{ aiPercent(aiOps.dominance.composite_rate) }}</b></div>
+            <div><span>AI 值守决策占比</span><b>{{ aiPercent(aiOps.dominance.components && aiOps.dominance.components.watch_decision_share) }}</b></div>
+            <div><span>助手代办授权率</span><b>{{ aiPercent(aiOps.dominance.components && aiOps.dominance.components.assist_autonomy_share) }}</b></div>
+            <div><span>AI 触达委托率</span><b>{{ aiPercent(aiOps.dominance.components && aiOps.dominance.components.ai_touch_share) }}</b></div>
+            <div><span>策略采纳率</span><b>{{ aiPercent(aiOps.dominance.components && aiOps.dominance.components.proposal_acceptance_rate) }}</b></div>
+            <div><span>AI 代办覆盖率</span><b>{{ aiPercent(aiOps.dominance.components && aiOps.dominance.components.auto_action_coverage) }}</b></div>
+            <div><span>AI 主导等级</span><b>{{ aiOps.dominance.level || 'no_data' }}</b></div>
+          </div>
           <div v-if="aiWatchRoom && aiWatchRoom.stats" class="watch-room" data-testid="admin-ai-watch-room">
             <div class="watch-room-title">🛰️ AI 值守室（事件驱动主理）</div>
             <div class="ai-stats-grid">
+              <div v-if="aiWatchRoom.dominance"><span>AI 主导率</span><b>{{ aiPercent(aiWatchRoom.dominance.composite_rate) }}</b></div>
               <div><span>值守回合</span><b>{{ aiWatchRoom.stats.total_rounds }}</b></div>
               <div><span>静默观察</span><b>{{ aiWatchRoom.stats.silent_rounds }}</b></div>
               <div><span>主动提醒</span><b>{{ aiWatchRoom.stats.notify_rounds }}</b></div>

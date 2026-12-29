@@ -26,7 +26,7 @@ data class OrderItem(
     val hasBookedLegs: Boolean,
     val payment: PaymentInfo?,
     val createdAtLocal: String,
-    val aiAutonomy: String = "advise"
+    val aiAutonomy: String = "assist"
 )
 
 data class CardPassengerLine(val count: Int, val label: String, val subtotal: Int)

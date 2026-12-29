@@ -534,6 +534,23 @@ test('StandupPanel renders brief, watch logs, strategy proposals and reply input
         reason: '基于等待体检的历史 What-if 估算',
         created_at_local: '12-28 20:00',
         mode: 'local',
+      }, {
+        id: 8,
+        action: 'clarify',
+        action_label: '需要澄清',
+        summary: '你更在意价格更低，还是出发时段更合适？',
+        reason: '当前没有可提醒的事实信号',
+        created_at_local: '12-28 20:05',
+        mode: 'cloud',
+      }],
+      auto_actions: [{
+        id: 11,
+        action_type: 'watch_plan_digest',
+        action_label: 'AI 值守计划',
+        title: 'AI 已为 #1 生成值守计划',
+        summary: '已生成主策略与放宽阶梯，可按需确认',
+        created_at_local: '12-28 19:58',
+        status: 'done',
       }],
       strategy_proposals: [{
         id: 3,
@@ -557,6 +574,11 @@ test('StandupPanel renders brief, watch logs, strategy proposals and reply input
   assert.match(html, /直接跟站会说话/)
   assert.match(html, /把预算改成 900/)
   assert.match(html, /关键操作需本人确认/)
+  assert.match(html, /AI 已代办/)
+  assert.match(html, /AI 已为 #1 生成值守计划/)
+  assert.match(html, /需要澄清/)
+  assert.match(html, /你更在意价格更低，还是出发时段更合适/)
+  assert.match(html, /AI 云端决策/)
 })
 
 test('StrategySheet renders strategy ladder, backups and pending proposals', async () => {

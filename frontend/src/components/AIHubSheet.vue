@@ -83,7 +83,7 @@ const percent = (rate) => `${Math.round(Number(rate || 0) * 100)}%`
 
       <section class="hub-block" data-testid="ai-actions-block">
         <h3>🤖 AI 可逆小代办</h3>
-        <p class="hub-hint">只有在委托设为「助手代办」时，AI 才会自动整理备选摘要、写搭子消息草稿、付款后补充清单项；每件都留回执且可一键撤销。</p>
+        <p class="hub-hint">新建委托默认开启「助手代办」：AI 会自动生成值守计划、整理价格提醒要点与备选摘要、写策略草稿/搭子消息草稿、付款后补充清单项；每件都留回执且可一键撤销，改单/确认/付款始终由你本人操作。</p>
         <div v-if="!actions.length" class="r-empty">还没有 AI 小代办记录</div>
         <div v-for="action in actions" :key="action.id" class="hub-action" :class="{ undone: action.status === 'undone' }">
           <div class="hub-action-top">

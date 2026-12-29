@@ -446,7 +446,7 @@ internal fun MainActivity.CreateOrderSheet() {
                     small = true
                 )
             }
-            FormHint("「助手代办」只允许 AI 自动整理比价摘要、写搭子消息草稿、付款后按天气补充出行清单项，均可一键撤销；改单、确认决策卡、付款始终必须由你本人操作。")
+            FormHint("默认「助手代办」：AI 会自动生成值守计划、整理价格提醒要点与备选摘要、写策略草稿/搭子消息草稿、付款后按天气补充出行清单项，均可一键撤销；改单、确认决策卡、付款始终必须由你本人操作。")
         }
 
         Surface(color = WwPrimarySoft, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {

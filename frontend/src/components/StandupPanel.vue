@@ -7,6 +7,7 @@ const props = defineProps({
   replyBusy: { type: Boolean, default: false },
   replyResult: { type: Object, default: null },
   error: { type: String, default: '' },
+  busyId: { type: String, default: '' },
 })
 const emit = defineEmits([
   'generate-brief',
@@ -15,11 +16,13 @@ const emit = defineEmits([
   'reject-proposal',
   'accept-strategy',
   'reject-strategy',
+  'undo-action',
 ])
 
 const draft = ref('')
 const brief = computed(() => (props.standup && props.standup.brief) || null)
 const watchLogs = computed(() => ((props.standup && props.standup.watch_logs) || []).slice(0, 4))
+const autoActions = computed(() => ((props.standup && props.standup.auto_actions) || []).slice(0, 3))
 const strategyProposals = computed(() => (props.standup && props.standup.strategy_proposals) || [])
 const pendingProposals = computed(() => (props.standup && props.standup.pending_proposals) || [])
 const quickPrompts = computed(() => (props.standup && props.standup.quick_prompts) || [])
@@ -35,11 +38,11 @@ const sourceLabel = computed(() => {
 const ordersPreview = computed(() => ((brief.value && brief.value.orders) || []).slice(0, 4))
 
 const actionClass = (action) =>
-  `st-log-${action === 'strategy_proposal' ? 'strategy' : action === 'card_advice' ? 'card' : action === 'notify' ? 'notify' : 'silent'}`
+  `st-log-${action === 'strategy_proposal' ? 'strategy' : action === 'card_advice' ? 'card' : action === 'notify' ? 'notify' : action === 'clarify' ? 'clarify' : 'silent'}`
 const modeLabel = (log) => {
   if (!log) return ''
-  if (log.mode === 'cloud') return '云端判断'
-  if (log.mode === 'fallback') return '云端降级·本地判断'
+  if (log.mode === 'cloud' || (log.detail && log.detail.mode === 'cloud')) return 'AI 云端决策'
+  if (log.mode === 'fallback' || (log.detail && log.detail.mode === 'fallback')) return '云端降级·本地判断'
   return '本地判断'
 }
 
@@ -81,6 +84,25 @@ function sendDraft() {
         </ul>
       </template>
       <p v-else class="st-empty">还没有今日简报：点「生成简报」或等每日定时汇总，AI 会主动整理给你。</p>
+    </div>
+
+    <div v-if="autoActions.length" class="st-block" data-testid="standup-ai-actions">
+      <div class="st-block-title">AI 已代办（可撤销，不涉及改单/付款）</div>
+      <div v-for="action in autoActions" :key="action.id" class="st-action">
+        <div class="st-action-top">
+          <b>{{ action.action_label || 'AI 代办' }} · {{ action.title }}</b>
+          <span class="st-action-time">{{ action.created_at_local }}</span>
+        </div>
+        <p>{{ action.summary }}</p>
+        <div class="st-proposal-actions">
+          <button
+            class="st-mini ghost"
+            type="button"
+            :disabled="busyId === 'action:' + action.id"
+            @click="emit('undo-action', action)"
+          >{{ busyId === 'action:' + action.id ? '撤销中…' : '撤销' }}</button>
+        </div>
+      </div>
     </div>
 
     <div v-if="watchLogs.length" class="st-block">
@@ -214,6 +236,11 @@ function sendDraft() {
 .st-log-badge.st-log-strategy { background: #fff7ed; color: #c2410c; }
 .st-log-badge.st-log-card { background: #ecfdf5; color: #047857; }
 .st-log-badge.st-log-notify { background: #eff6ff; color: #1d4ed8; }
+.st-log-badge.st-log-clarify { background: #fdf2f8; color: #be185d; }
+.st-action { background: #fff; border-radius: 10px; padding: 8px 10px; margin-bottom: 6px; }
+.st-action-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 6px; font-size: 12px; }
+.st-action p { font-size: 11.5px; color: var(--text-2); line-height: 1.5; margin: 3px 0 0; }
+.st-action-time { font-size: 10.5px; color: var(--text-3); flex: none; }
 .st-log-time { font-size: 10.5px; color: var(--text-3); }
 .st-log-summary { font-size: 12px; color: var(--text); line-height: 1.5; margin-top: 3px; }
 .st-log-reason { font-size: 11px; color: var(--text-3); line-height: 1.45; margin-top: 2px; }

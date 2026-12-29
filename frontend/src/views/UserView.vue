@@ -1551,7 +1551,8 @@ async function loadStandup({ generate = false } = {}) {
 }
 
 async function loadDailyBrief() {
-  await loadStandup({ generate: false })
+  // AI 主入口：每天首次打开自动生成/刷新当日站会简报（后端仅在缺失或非今日时触发生成）
+  await loadStandup({ generate: true })
   if (!offlineMode.value) persistOfflineSnapshot()
 }
 
@@ -1726,7 +1727,7 @@ async function toggleAutonomy(order) {
   const next = order.ai_autonomy === 'assist' ? 'advise' : 'assist'
   if (typeof window !== 'undefined') {
     const tip = next === 'assist'
-      ? '开启「助手代办」后，AI 可自动整理比价摘要、写搭子消息草稿、付款后补充清单项（均可撤销）；改单和付款仍需你确认。确定开启吗？'
+      ? '开启「助手代办」后，AI 可自动生成值守计划、整理比价摘要、写搭子消息草稿、付款后补充清单项（均可撤销）；改单和付款仍需你确认。确定开启吗？'
       : '关闭后 AI 只提醒与建议，不再自动做可逆小事。确定关闭吗？'
     if (!window.confirm(tip)) return
   }
@@ -1799,6 +1800,7 @@ async function undoAiAction(action) {
     const removed = res && res.removed_items ? `，并移除 ${res.removed_items} 条清单项` : ''
     showToast(`已撤销「${action.title}」${removed}`)
     await loadAIHub()
+    await loadStandup({ generate: false })
     await refresh()
   } catch (e) {
     showToast(e.message || '撤销失败')
@@ -3054,12 +3056,14 @@ onUnmounted(() => {
       :reply-busy="standupReplyBusy"
       :reply-result="standupReplyResult"
       :error="standupError"
+      :busy-id="aiHubBusyId"
       @generate-brief="generateDailyBrief"
       @reply="submitStandupReply"
       @confirm-proposal="confirmAgentProposal"
       @reject-proposal="rejectAgentProposal"
       @accept-strategy="acceptStrategyFromStandup"
       @reject-strategy="rejectStrategyFromStandup"
+      @undo-action="undoAiAction"
     />
 
     <section v-if="pendingCards.length" class="m-section">

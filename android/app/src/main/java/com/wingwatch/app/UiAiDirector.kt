@@ -408,7 +408,7 @@ internal fun MainActivity.StrategySheet(order: OrderItem) {
 internal fun MainActivity.AiHubSheet() {
     WwSheet(title = "✨ AI 值守室", onClose = { aiHubOpen = false }, maxHeightFraction = 0.93f) {
         Text(
-            "每周复盘、AI 可逆小代办与值守日志都在这里：所有 AI 判断与自主动作都可核对、可撤销；改单/确认卡片/付款始终需要你本人操作。",
+            "每周复盘、AI 可逆小代办与值守日志都在这里：所有 AI 判断与自主动作都可核对、可撤销（默认助手代办：值守计划/价格提醒要点/策略草稿/备选摘要/清单补充）；改单/确认卡片/付款始终需要你本人操作。",
             fontSize = 12.sp,
             color = WwTextMuted,
             lineHeight = 17.sp
